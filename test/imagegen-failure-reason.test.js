@@ -74,13 +74,17 @@ test('级别编号：主站缺 Key 被跳过，备用1 仍是第2级（不是第
   assert.deepEqual(tiers.map((t) => t.label), ['备用1（第2级）'])
 })
 
-test('时间分配：主站优先，后面每级留 25 秒保底（250s / 3 级 ≈ 200 / 25 / 25）', () => {
-  assert.equal(allocateTierBudget(250000, 3), 200000)
-  assert.equal(allocateTierBudget(50000, 2), 25000)
-  assert.equal(allocateTierBudget(250000, 1), 250000)
-  // 预算已经很小时不再按保底切，但至少给 5 秒
-  assert.equal(allocateTierBudget(20000, 3), 15000)
-  assert.equal(allocateTierBudget(3000, 3), 5000)
+test('时间分配：每级固定 1 分半，剩余不够就按剩余（不把后面的时间吃光）', () => {
+  // 正常情况：每级都给满 90 秒
+  assert.equal(allocateTierBudget(270000, 3, 90000), 90000)
+  assert.equal(allocateTierBudget(250000, 3, 90000), 90000)
+  assert.equal(allocateTierBudget(250000, 1, 90000), 90000)
+  // 只剩 50 秒：这一级最多用 50 秒
+  assert.equal(allocateTierBudget(50000, 2, 90000), 50000)
+  // 配置了别的每级上限就按它来
+  assert.equal(allocateTierBudget(270000, 3, 120000), 120000)
+  // 极小的剩余也要给一个 5 秒下限，便于快速失败切下一级
+  assert.equal(allocateTierBudget(3000, 3, 90000), 5000)
 })
 
 test('要不要换下一级：临时性 400 换，审核/参数 400 不换，其它错换', () => {

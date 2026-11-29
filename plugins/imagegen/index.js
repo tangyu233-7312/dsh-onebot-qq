@@ -333,27 +333,23 @@ export function buildRemoteTiers(primary, fallbacks, log) {
 }
 
 /**
- * 每一级能用多少时间（2026-11-29 修）。
+ * 每一级能用多少时间（2026-11-29 第二次改：**每级固定 1 分半**）。
  *
- * 以前是「把总超时按剩余级数**均分**」：250 秒 / 3 级 = 主站只有 83 秒。
- * 线上就撞上了 —— ArityFlow 那次正好 1 分 23 秒出图（83 秒），我们却在第 83 秒 abort，
- * 结果"图其实画出来了、还被计费，我们却说超时并换了备用"。
+ * 历史：① 先按级**平均分**（250s/3≈83s）→ 主站 83 秒刚出图就被 abort；
+ *      ② 改成**主站优先**（留 25s 保底）→ 用户指出"前面 200 秒太长、后面 25 秒根本画不完"。
+ * 现在：每个接口各自有 `perTierMs`（默认 90 秒），超时就换下一级；
+ *       总预算 = max(生图总超时, 每级 × 级数)，所以后面不会被前面的等待挤没时间。
  *
- * 现在改成**主站优先**：先给后面每级留 `reserveMs`（默认 25 秒）的保底，剩下的全给当前级；
- * 最后一级拿剩余全部。这样 250 秒 / 3 级 ≈ 200 / 25 / 25。
- *
- * @param {number} remainingMs 还剩多少总预算
+ * @param {number} remainingMs 整条链还剩多少
  * @param {number} tiersLeft 含当前级还有几级
- * @param {number} [reserveMs=25000] 给后面每一级留的保底
- * @returns {number} 当前级可用毫秒
+ * @param {number} [perTierMs=90000] 每级上限
+ * @returns {number}
  */
-export function allocateTierBudget(remainingMs, tiersLeft, reserveMs = 25000) {
+export function allocateTierBudget(remainingMs, tiersLeft, perTierMs = 90000) {
   const remaining = Math.max(0, Number(remainingMs) || 0)
-  const left = Math.max(1, Number(tiersLeft) || 1)
-  if (left === 1) return Math.max(5000, remaining)
-  const reserve = Math.max(0, Number(reserveMs) || 0) * (left - 1)
-  const budget = Math.min(remaining, Math.max(15000, remaining - reserve))
-  return Math.max(5000, budget)
+  const per = Math.max(5000, Number(perTierMs) || 90000)
+  if (!remaining) return per
+  return Math.max(5000, Math.min(per, remaining))
 }
 
 /**
@@ -411,18 +407,19 @@ export function summarizeTierFailures(fails) {
 
 /**
  * 顺序降级调用：主站 → 备用1 → 备用2 …
- * 时间分配见 allocateTierBudget：**主站优先**（后面每级只留保底），不再平均分。
- * 注意：**超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费；
- * 线上实例：主站 83 秒刚好出图，我们第 83 秒 abort，于是"图有了、钱扣了、提示说超时"。
+ * 时间分配见 allocateTierBudget：**每级固定 1 分半**（可配），超时就换下一级；
+ * 总预算取 max(生图总超时, 每级 × 级数)，前面卡住也不会把后面的时间吃光。
+ * 注意：**超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费。
  */
-async function remoteGenerateChain({ tiers, prompt, refs, size, extras, timeoutMs, tmp, log }) {
-  const total = Math.max(10000, Number(timeoutMs) || 240000)
+async function remoteGenerateChain({ tiers, prompt, refs, size, extras, timeoutMs, perTierMs, tmp, log }) {
+  const per = Math.max(5000, Number(perTierMs) || 90000)
+  const total = Math.max(Math.max(10000, Number(timeoutMs) || 240000), per * Math.max(1, tiers.length))
   const started = Date.now()
   const fails = []
   for (let i = 0; i < tiers.length; i += 1) {
     const left = tiers.length - i
     const remaining = total - (Date.now() - started)
-    const budget = allocateTierBudget(remaining, left)
+    const budget = allocateTierBudget(remaining, left, per)
     const t0 = Date.now()
     try {
       const file = await gptGenerate({ prompt, refs, size, extras, timeoutMs: budget, creds: tiers[i].creds, tmp })
@@ -858,7 +855,8 @@ export default {
     },
     cooldownMs: { type: 'int', unit: '秒', scale: 1000, default: 60, group: '生图', label: '全局冷却', hint: '两次生图之间至少隔多久（所有群共用），防止连刷烧额度。' },
     ackCooldownMs: { type: 'int', unit: '秒', scale: 1000, default: 30, group: '生图', label: '「在画了」冷却', hint: '同一会话几秒内只说一次「在画了」，避免每张图都刷这句。' },
-    timeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 240, group: '生图', label: '生图超时', hint: '单次生图最多等多久；超时就放弃并回一句失败说明。' },
+    timeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 240, group: '生图', label: '生图总超时', hint: '整条链路最多等多久（下限）；小于「每级超时 × 接口数」时以后者为准。' },
+    tierTimeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 90, group: '生图', label: '每级生图超时', hint: '每一级最多等多久，超时就换下一级。默认 90 秒（1 分半）：主站卡住也不会把后面的时间吃光。' },
     optimizePrompt: {
       type: 'bool', default: true, group: '生图', label: '先让大模型优化提示词',
       hint: '开：每次生成/改图前，先让**你的聊天模型**把需求改写成"画面要素齐全"的生图提示词（主体/外观/动作/场景/光线/构图/画风），再交给生图模型 —— '
@@ -939,6 +937,8 @@ export default {
     const cdMs = () => toMs(cfg.cooldownMs, 60000)
     const ackCdMs = () => toMs(cfg.ackCooldownMs, 30000)
     const timeoutMs = () => toMs(cfg.timeoutMs, 240000)
+    // 每级最多等多久（2026-11-29：默认 90 秒 = 1 分半；超时就换下一级）
+    const tierTimeoutMs = () => Math.max(10000, Math.min(600000, toMs(cfg.tierTimeoutMs, 90000)))
     // 额外请求字段：每次现读（控制台改完下一张就生效）；非法 JSON 由 parseExtraBody 抛清晰错误
     const extrasNow = () => parseExtraBody(cfg.extraBody)
     const inCooldown = () => lastGenAt > 0 && Date.now() - lastGenAt < cdMs()
@@ -1226,7 +1226,8 @@ export default {
             })
           } else {
             const chain = await remoteGenerateChain({
-              tiers: remoteTiers, prompt: finalPrompt, refs, size, extras, timeoutMs: timeoutMs(), tmp: bot.core?.tmp, log,
+              tiers: remoteTiers, prompt: finalPrompt, refs, size, extras,
+              timeoutMs: timeoutMs(), perTierMs: tierTimeoutMs(), tmp: bot.core?.tmp, log,
             })
             file = chain.file
             usedCreds = chain.creds
