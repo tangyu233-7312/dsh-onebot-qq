@@ -611,20 +611,13 @@ export const PROMPT_TEXT_DEFS = [
   },
 ]
 
-/** id → def。 */
-export const PROMPT_TEXT_BY_ID = new Map(PROMPT_TEXT_DEFS.map((d) => [d.id, d]))
+/** id → def（内部索引；对外只需要 PROMPT_TEXT_DEFS / DEFAULTS）。 */
+const PROMPT_TEXT_BY_ID = new Map(PROMPT_TEXT_DEFS.map((d) => [d.id, d]))
 
 /** id → 出厂文案。 */
 export const PROMPT_TEXT_DEFAULTS = Object.freeze(
   Object.fromEntries(PROMPT_TEXT_DEFS.map((d) => [d.id, d.default])),
 )
-
-/** 配置点路径：默认 `promptTexts.<id>`；少数老键（主动开口四条）沿用自己声明的 path。 */
-export function promptTextPath(id) {
-  const def = PROMPT_TEXT_BY_ID.get(String(id))
-  if (!def) return ''
-  return def.path || `promptTexts.${def.id}`
-}
 
 /**
  * 取一条模板的**生效文案**（按文件头的三条语义）。

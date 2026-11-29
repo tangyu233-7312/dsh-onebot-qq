@@ -44,7 +44,7 @@ import { createDshDriver } from './kernel/dsh-driver.js'
 import { createTextCompletion } from './kernel/llm-text.js'
 import { startCompatServer } from './kernel/compat-server.js'
 import { loadConfig, validateConfig, resolveRuntimePaths, saveConfig } from './kernel/config-store.js'
-import { renderText, promptTextValue, resolvePromptTexts } from './kernel/prompt-texts.js'
+import { renderText, promptTextValue } from './kernel/prompt-texts.js'
 import { ensureDir, resolveTmpDir, normForCompare } from './platform/paths.js'
 import { DEFAULT_PERSONA_NAME, ensureDefaultPersona } from './platform/persona-seed.js'
 import { newestVersionOf } from './platform/persona-ref.js'
@@ -287,8 +287,6 @@ export async function apply(ctx, bundleConfig = {}) {
    * @param {Record<string, unknown>} [vars] 模板占位符
    */
   const promptText = (id, vars = {}) => renderText(promptTextValue(runtime, id), vars)
-  /** 一次性拷出全部生效文案（控制台预览/自检/测试用）。 */
-  const allPromptTexts = () => resolvePromptTexts(runtime)
   // 「待配置模式」：全新安装只有 adminQq 未填（其余都有通用默认值）→ 不拖垮整行激活，
   // 控制台/工具照常可用，等用户在「QQ 控制台 → 新手向导」里填完再自动连接。
   // 其它任何必填项错误仍然直接抛（真正跑不起来的配置不能静默半启动）。
@@ -921,8 +919,6 @@ export async function apply(ctx, bundleConfig = {}) {
      * @param {Record<string, unknown>} [vars]
      */
     prompt: (id, vars = {}) => promptText(id, vars),
-    /** 全部生效文案（自检/诊断/测试用；别在热路径每轮调）。 */
-    promptTexts: () => allPromptTexts(),
     deliver: (target, text, opts = {}) => deliver(target, text, { turnCtx: resolveCurrentTurn(target), ...opts }),
     sendMedia: (target, cqBody, caption = '') => deliver.media(target, cqBody, caption),
     currentTurn: (target) => resolveCurrentTurn(target),
