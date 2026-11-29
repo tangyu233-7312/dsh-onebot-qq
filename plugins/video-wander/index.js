@@ -30,6 +30,41 @@ const STATE_FILE = 'video-wander-state.json'
 const STATE_KEEP_DAYS = 30
 
 /**
+ * 把「用户/模型给的一串东西」认成 B 站视频（2026-11-29）。
+ *
+ * 为什么要它：`watch_now` 原来只会看**这条消息里贴的**视频；但先搜一遍再决定看不看是更自然的用法
+ * （先看到标题和简介，再决定值不值得花几十秒下载抽帧）。这里只做"认链接"，
+ * 认不出就返回 null，由调用方如实说"这不是 B 站视频链接"，绝不猜一个 bvid 去下载。
+ *
+ * 接受：`https://www.bilibili.com/video/BVxxxxxxxxxx`、带 query 的、`b23.tv` 短链以外的直链、
+ *      以及裸 `BV1xx411c7mD`。
+ * @param {string} input
+ * @returns {{bvid:string, url:string}|null}
+ */
+function biliTargetOf(input) {
+  const raw = String(input || '').trim()
+  if (!raw) return null
+  // 先按 URL 解析：是 URL 就**只认 B 站域名**（不要让 example.com/xxx/BV… 混进来）
+  let parsed = null
+  try { parsed = new URL(raw) } catch { parsed = null }
+  if (parsed) {
+    const host = parsed.hostname.toLowerCase()
+    if (!/(^|\.)bilibili\.com$/.test(host)) {
+      // b23.tv 是 B 站自己的短链，原样交给侧车解析
+      return /(^|\.)b23\.tv$/.test(host) ? { bvid: raw, url: raw } : null
+    }
+    const m = parsed.pathname.match(/\/video\/(BV[0-9A-Za-z]{10})/)
+    if (m) return { bvid: m[1], url: 'https://www.bilibili.com/video/' + m[1] }
+    // 番剧 / 非 BV 形式：原样交给侧车，记账键用整条链接
+    if (/^\/(video|bangumi)\//.test(parsed.pathname)) return { bvid: raw, url: raw }
+    return null
+  }
+  const bare = (raw.match(/BV[0-9A-Za-z]{10}/) || [])[0]
+  if (bare) return { bvid: bare, url: 'https://www.bilibili.com/video/' + bare }
+  return null
+}
+
+/**
  * 挑视频用的接口。为什么不只用 ranking/v2：
  *   2026-10-29 实测 —— ranking/v2 连续请求会返回 code:-352（风控），**HTTP 仍是 200**，
  *   只看 res.ok 会以为成功、拿到空列表，于是"没候选"。而 popular / 旧版 ranking 当时都还通。
@@ -1181,8 +1216,18 @@ export default {
     //  「真的它自己干了什么，而不是点了一个按钮，然后就不是在做了，最后只是得到一个消息」。
     // 现在的做法：工具调用时**当场下载 + 抽帧**，把帧挂进**当前这一轮**的 imageParts，
     // 它就在同一个会话里看到画面、写出感想、自己说出那句「我刚看了个视频」。
-    const pickAndRead = async (reason) => {
+    const pickAndRead = async (reason, wantedUrl = '') => {
       const st = state()
+      // 指定了链接（2026-11-29）：直接看这条，不参与"挑热门"。
+      // 用途：先用搜索（platform_search 之类）拿到 B 站链接，看过标题/简介后自己决定要不要看画面。
+      if (String(wantedUrl || '').trim()) {
+        const target = biliTargetOf(wantedUrl)
+        if (!target) return { ok: false, code: 'bad_url', error: '这不是 B 站视频链接（要 bilibili.com/video/… 或 BV 号）' }
+        log.info('[看视频的地方] 指定视频 ' + target.bvid + '（' + reason + '）')
+        const got = await readViaSidecar(target.url)
+        if (!got.ok) return { ok: false, code: got.code || 'failed', error: got.error || '这个视频抽不到画面' }
+        return { ok: true, video: { bvid: target.bvid, title: String(got.title || '') }, data: got }
+      }
       const tried = new Set()
       const maxTries = Math.max(1, num(cfg().maxPickTries, 3))
       for (let i = 0; i < maxTries; i += 1) {
@@ -1202,8 +1247,13 @@ export default {
       description: '**真的在这个对话里看一个 B 站视频**：工具会当场下载并抽几帧，'
         + '下一轮你会直接看到那些画面（按时间顺序），然后你自己说看到了什么、想到什么 —— '
         + '就在这个对话里说，没有人替你转述。'
+        + '不传 url = 看你这条消息里贴的那个（或它刚分享的）；'
+        + '传 url（B 站链接或 BV 号）= 看那条——比如先搜到几个候选、看过标题和简介，'
+        + '觉得值得再花时间看画面，就把链接传进来。'
         + '主人叫你看的不占额度；只有你自己起的念头才占「每天自己看几次」。',
-      parameters: {},
+      parameters: {
+        url: { type: 'string', description: '可选：要看的 B 站视频链接或 BV 号。不传就看你这条消息里贴的那个。' },
+      },
       async execute(args, exec) {
         if (!pluginOn()) return { ok: false, reason: '看视频功能没启用' }
         if (!String(cfg().sidecarUrl || '').trim()) return { ok: false, reason: '侧车没配，看不了' }
@@ -1230,10 +1280,18 @@ export default {
 
         running = true
         try {
-          const got0 = await pickAndRead(channel === 'self' ? '它自己起的念头' : '主人叫它看')
+          // url 可选：模型先搜一遍、看过标题简介后自己决定要看哪条时传进来
+          const got0 = await pickAndRead(
+            channel === 'self' ? '它自己起的念头' : '主人叫它看',
+            String(args?.url || ''),
+          )
           if (!got0.ok) {
-            backoff(state())
-            return { ok: false, reason: got0.code === 'no_candidate' ? '这会儿没什么可看的' : '这段视频抽不到画面，换个时间吧' }
+            // 只有"从热门里挑"才需要退避；指定的某条链接失败不该影响自动漫游的节奏
+            if (got0.code !== 'bad_url') backoff(state())
+            const why = got0.code === 'no_candidate' ? '这会儿没什么可看的'
+              : got0.code === 'bad_url' ? '这个链接不是 B 站视频，看不了'
+                : '这段视频抽不到画面，换个时间吧'
+            return { ok: false, code: got0.code, reason: why }
           }
           const { video, data } = got0
           const imageParts = []

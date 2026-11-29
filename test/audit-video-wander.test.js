@@ -788,3 +788,27 @@ test('重置后：本来被冷却挡住的自看又能看了', async () => {
     assert.equal(ok.ok, true)
   } finally { s.restore() }
 })
+
+test('watch_now 传 url：直接看这条，不挑热门；非 B 站链接如实拒绝', async () => {
+  const s = setup({ turnCtx: { nextImageParts: [], _wakeKind: 'master' } })
+  try {
+    const exec = { agent: { session: { id: 'sess-test' } } }
+    const r = await s.tools.watch_now.execute({ url: 'https://www.bilibili.com/video/BV1GJ411x7h7?spm_id_from=333' }, exec)
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.equal(s.readBodies.length, 1, '只该打一次侧车 /read')
+    assert.equal(s.readBodies[0].url, 'https://www.bilibili.com/video/BV1GJ411x7h7', 'query 要剥掉、只用 BV 链接')
+    assert.ok(r.frames > 0)
+    assert.equal(r.bvid, 'BV1GJ411x7h7')
+
+    // 裸 BV 号也认
+    const r2 = await s.tools.watch_now.execute({ url: 'BV1GJ411x7h7' }, exec)
+    assert.equal(r2.ok, true)
+
+    // 不是 B 站链接：不下载、不猜，直接说清
+    const before = s.readBodies.length
+    const bad = await s.tools.watch_now.execute({ url: 'https://example.com/video/BV1GJ411x7h7' }, exec)
+    assert.equal(bad.ok, false)
+    assert.match(bad.reason, /不是 B 站视频/)
+    assert.equal(s.readBodies.length, before, '认不出的链接不该去打侧车')
+  } finally { s.restore() }
+})
