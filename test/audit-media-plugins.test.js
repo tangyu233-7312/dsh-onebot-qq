@@ -831,7 +831,7 @@ test('控制台「检查生图配置」：本地活着就报通过，即使中�
 
 const FB3 = { fallback1BaseUrl: 'https://relay2.invalid/v1', fallback1Model: 'gpt-image-2' }
 
-test('备用接口：主站 500 → 降到第3级并出图（回执标明 tier）', async (t) => {
+test('备用接口：主站 500 → 降到第2级并出图（回执标明 tier）', async (t) => {
   const h = await bootImagegen(t, { credentials: IMG_CREDS, imagegen: FB3 })
   const calls = installFetchMock(t, (url) => {
     if (url.startsWith('https://example.invalid')) return jsonResponse({ error: { message: 'upstream boom' } }, 500)
@@ -840,13 +840,13 @@ test('备用接口：主站 500 → 降到第3级并出图（回执标明 tier�
   const tool = h.ctx._registeredTools.get('mcp__qq__generate_image')
   const r = await tool.execute({ prompt: '画只胖鱼', target: 'group:' + GROUP_ID })
   assert.equal(r.ok, true)
-  assert.equal(r.tier, 3, '第3级 = 第一个备用接口')
+  assert.equal(r.tier, 2, '第2级 = 第一个备用接口（级别按实际尝试顺序数）')
   assert.equal(r.fallbackUsed, true)
   assert.equal(r.protocol, 'openai-images')
   assert.ok(calls.some((c) => c.url.startsWith('https://relay2.invalid')), '真的打了备用站')
 })
 
-test('备用接口：两级都填 → 第3级挂了继续第4级', async (t) => {
+test('备用接口：两级都填 → 第2级挂了继续第3级', async (t) => {
   const h = await bootImagegen(t, {
     credentials: IMG_CREDS,
     imagegen: { ...FB3, fallback2BaseUrl: 'https://relay3.invalid/v1' },
@@ -857,7 +857,7 @@ test('备用接口：两级都填 → 第3级挂了继续第4级', async (t) => 
   })
   const tool = h.ctx._registeredTools.get('mcp__qq__generate_image')
   const r = await tool.execute({ prompt: '画只胖鱼', target: 'group:' + GROUP_ID })
-  assert.equal(r.tier, 4)
+  assert.equal(r.tier, 3)
   assert.equal(calls.filter((c) => c.url.startsWith('https://relay3.invalid')).length, 1)
 })
 
@@ -893,7 +893,7 @@ test('备用接口：环境变量 QQ_IMAGEGEN_KEY_3 优先于输入框', async (
   })
   const tool = h.ctx._registeredTools.get('mcp__qq__generate_image')
   const r = await tool.execute({ prompt: '画鱼', target: 'group:' + GROUP_ID })
-  assert.equal(r.tier, 3)
+  assert.equal(r.tier, 2)
   const fbCall = calls.find((c) => c.url.startsWith('https://relay2.invalid'))
   assert.equal(fbCall.opts.headers.authorization, 'Bearer env-key-3', '环境变量优先于输入框')
 })
@@ -909,7 +909,7 @@ test('备用接口：没配 Key 也照打（自建站可能不要鉴权）', asy
   })
   const tool = h.ctx._registeredTools.get('mcp__qq__generate_image')
   const r = await tool.execute({ prompt: '画鱼', target: 'group:' + GROUP_ID })
-  assert.equal(r.tier, 3)
+  assert.equal(r.tier, 2)
   const fbCall = calls.find((c) => c.url.startsWith('https://relay2.invalid'))
   assert.equal(fbCall.opts.headers.authorization, 'Bearer ', '空 Key 也照发，交给服务端判断')
 })

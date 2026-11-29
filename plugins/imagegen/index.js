@@ -420,6 +420,27 @@ export function summarizeTierFailures(fails) {
 }
 
 /**
+ * 给整级套一个**硬截止**（2026-11-29）。
+ *
+ * 为什么需要：单次 HTTP 的超时只管一次请求，而一级里可能串两次（先拿 JSON、再下载图片），
+ * 线上就出现「本级预算 90 秒，实际跑了 147 秒」——第二次下载又吃了一份预算，后面的级被饿死。
+ * 这里按级包一层，时间到就抛超时，绝不越过本级预算。
+ */
+function withDeadline(promise, ms, label) {
+  const wait = Math.max(1000, Number(ms) || 90000)
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('The operation was aborted due to timeout')
+      err.name = 'TimeoutError'
+      err.message = `${label} 超过本级预算 ${Math.round(wait / 1000)} 秒`
+      reject(err)
+    }, wait)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+/**
  * 顺序降级调用：主站 → 备用1 → 备用2 …
  * 时间分配见 allocateTierBudget：**每级固定 1 分半**（可配），超时就换下一级；
  * 总预算取 max(生图总超时, 每级 × 级数)，前面卡住也不会把后面的时间吃光。
@@ -437,7 +458,7 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierM
     const budget = allocateTierBudget(remaining, left, Number(tiers[i].timeoutMs) || fallbackPer)
     const t0 = Date.now()
     try {
-      const file = await gptGenerate({ prompt, refs, size, extras, timeoutMs: budget, creds: tiers[i].creds, tmp })
+      const file = await withDeadline(gptGenerate({ prompt, refs, size, extras, timeoutMs: budget, creds: tiers[i].creds, tmp }), budget, tiers[i].label)
       if (i > 0 && log) log.info('[生图] ' + tiers[i].label + '出图成功（前面 ' + fails.length + ' 级失败）')
       return { file, creds: tiers[i].creds, tier: i + 1 }
     } catch (e) {
@@ -1275,9 +1296,11 @@ export default {
           const reason = /生图\([^)]*协议\)|全部生图接口都失败/.test(rawReason) || source === 'local'
             ? rawReason.slice(0, 360)
             : `生图(${usedCreds.protocol}协议)失败：${rawReason.slice(0, 360)}`
-          throw new Error(`${reason}｜给用户的原因：${summary}${canReply
-            ? '｜已把原因发到对话里，本轮不要再发任何消息，也不要重试、不要改提示词再调一次'
-            : '｜不要重试'}`)
+          // 这句"别再发/别重试"的指令现在也能在控制台「提示词」页改（2026-11-29 用户反馈写死）
+          const noteId = canReply ? 'imagegen.failNote' : 'imagegen.failNoteSilent'
+          let note = ''
+          try { note = typeof bot.prompt === 'function' ? String(bot.prompt(noteId) ?? '') : '' } catch { note = '' }
+          throw new Error(`${reason}｜给用户的原因：${summary}${note}`)
         }
 
         const buf = fs.readFileSync(file)
