@@ -273,6 +273,16 @@ async function gptGenerate(opts) {
 }
 
 /**
+ * 秒 → 毫秒，夹在 10s~10min（每级超时用；配置里存的是秒）。
+ * 2026-11-29：每一级各自配超时，所以换算放在模块层，collectFallbacks 也能用。
+ */
+function secToMs(value, defaultSec = 90) {
+  const n = Number(value)
+  const sec = Number.isFinite(n) && n > 0 ? n : defaultSec
+  return Math.max(10000, Math.min(600000, Math.round(sec * 1000)))
+}
+
+/**
  * 从控制台字段收集备用接口（第 3/4 级）。
  * 每级：baseUrl 非空才算配了；protocol/model 留空跟随主站；
  * Key 优先环境变量 QQ_IMAGEGEN_KEY_3 / _4，其次控制台输入框（secret，磁盘明文但面板脱敏）。
@@ -299,6 +309,8 @@ function collectFallbacks(cfg) {
       model: String(cfg['fallback' + n + 'Model'] || '').trim(),
       apiKey: envKey || String(cfg['fallback' + n + 'ApiKey'] || ''),
       apiKeyEnv: envKey ? 'QQ_IMAGEGEN_KEY_' + (n + 2) : '',
+      // 这一级自己的超时（配置里是秒）→ 毫秒；没配就用 90 秒
+      timeoutMs: secToMs(cfg['fallback' + n + 'TimeoutMs'], 90),
       label: '备用' + n,
     })
   }
@@ -313,14 +325,16 @@ function collectFallbacks(cfg) {
  * 是假设本机永远占第 1 级；可本机没开/没探通时整条链根本不碰本地，于是用户看到
  * 「只配了三个接口，主站却叫第2级、备用2叫第4级」——编号全错位。
  */
-export function buildRemoteTiers(primary, fallbacks, log) {
+export function buildRemoteTiers(primary, fallbacks, log, primaryTimeoutMs = 90000) {
   const tiers = []
-  if (primary.baseUrl && primary.apiKey) tiers.push({ label: '主站（第1级）', creds: primary })
+  if (primary.baseUrl && primary.apiKey) tiers.push({ label: '主站（第1级）', timeoutMs: Number(primaryTimeoutMs) || 90000, creds: primary })
   else if (primary.baseUrl && !primary.apiKey) log?.warn?.('[生图] 主站有地址但没 API Key，跳过（备用接口仍可尝试）')
   fallbacks.forEach((one, i) => {
     // Key 已在 collectFallbacks 里解析好（环境变量优先）；空 Key 也照打，交给服务端判断
     tiers.push({
-      label: '备用' + (i + 1) + '（第' + (i + 2) + '级）',
+      // 名字用控制台那一栏的名字（备用1 / 备用2），级别按实际尝试顺序数
+      label: (one.label || '备用' + (i + 1)) + '（第' + (i + 2) + '级）',
+      timeoutMs: Number(one.timeoutMs) || 90000,
       creds: {
         protocol: one.protocol || primary.protocol,
         baseUrl: one.baseUrl,
@@ -337,12 +351,12 @@ export function buildRemoteTiers(primary, fallbacks, log) {
  *
  * 历史：① 先按级**平均分**（250s/3≈83s）→ 主站 83 秒刚出图就被 abort；
  *      ② 改成**主站优先**（留 25s 保底）→ 用户指出"前面 200 秒太长、后面 25 秒根本画不完"。
- * 现在：每个接口各自有 `perTierMs`（默认 90 秒），超时就换下一级；
- *       总预算 = max(生图总超时, 每级 × 级数)，所以后面不会被前面的等待挤没时间。
+ * 现在：**每一级在控制台各自的栏位里配超时**（主站超时 / 备用接口1 超时 / 备用接口2 超时，默认都是 90 秒）；
+ *       超时就换下一级。总预算 = 各级超时之和，所以前面卡住不会吃掉后面几级的时间。
  *
  * @param {number} remainingMs 整条链还剩多少
  * @param {number} tiersLeft 含当前级还有几级
- * @param {number} [perTierMs=90000] 每级上限
+ * @param {number} [perTierMs=90000] 当前这一级的上限
  * @returns {number}
  */
 export function allocateTierBudget(remainingMs, tiersLeft, perTierMs = 90000) {
@@ -411,15 +425,16 @@ export function summarizeTierFailures(fails) {
  * 总预算取 max(生图总超时, 每级 × 级数)，前面卡住也不会把后面的时间吃光。
  * 注意：**超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费。
  */
-async function remoteGenerateChain({ tiers, prompt, refs, size, extras, timeoutMs, perTierMs, tmp, log }) {
-  const per = Math.max(5000, Number(perTierMs) || 90000)
-  const total = Math.max(Math.max(10000, Number(timeoutMs) || 240000), per * Math.max(1, tiers.length))
+async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierMs, tmp, log }) {
+  const fallbackPer = Math.max(5000, Number(perTierMs) || 90000)
+  // 总预算 = 每一级各自超时之和（每一级都能轮到自己那份，前面卡住也不会吃光后面）
+  const total = tiers.reduce((sum, t) => sum + (Number(t.timeoutMs) || fallbackPer), 0)
   const started = Date.now()
   const fails = []
   for (let i = 0; i < tiers.length; i += 1) {
     const left = tiers.length - i
     const remaining = total - (Date.now() - started)
-    const budget = allocateTierBudget(remaining, left, per)
+    const budget = allocateTierBudget(remaining, left, Number(tiers[i].timeoutMs) || fallbackPer)
     const t0 = Date.now()
     try {
       const file = await gptGenerate({ prompt, refs, size, extras, timeoutMs: budget, creds: tiers[i].creds, tmp })
@@ -774,9 +789,13 @@ export default {
       key: 'credentials.gptImage.apiKey', configPath: ['credentials', 'gptImage', 'apiKey'],
       hint: '保存后只回显占位符；环境变量 QQ_IMAGEGEN_API_KEY 优先于这个输入框。',
     },
+    primaryTimeoutMs: {
+      type: 'int', unit: '秒', scale: 1000, default: 90, group: '生图', label: '主站超时',
+      hint: '主站最多等多久（秒），超时就换下一级。默认 90 秒（1 分半）。',
+    },
     fallback1BaseUrl: {
       type: 'str', group: '生图', section: '备用接口 1', label: 'API 地址（填到 /v1）', default: '',
-      hint: '第 2 级。**顺序降级**：主站（第1级）失败才用它；留空 = 这一级不用。',
+      hint: '顺序降级：主站失败才用它；留空 = 这一级不用。',
     },
     fallback1Protocol: {
       type: 'enum', group: '生图', section: '备用接口 1', label: '生图协议', default: '',
@@ -795,9 +814,13 @@ export default {
       type: 'str', group: '生图', section: '备用接口 1', label: 'API Key', default: '', secret: true,
       hint: '保存后只回显占位符，留空 = 不修改。也可改用环境变量 QQ_IMAGEGEN_KEY_3（配了就优先于这里）。',
     },
+    fallback1TimeoutMs: {
+      type: 'int', unit: '秒', scale: 1000, default: 90, group: '生图', section: '备用接口 1', label: '超时',
+      hint: '这一级最多等多久（秒），超时就换下一级。默认 90 秒。',
+    },
     fallback2BaseUrl: {
       type: 'str', group: '生图', section: '备用接口 2', label: 'API 地址（填到 /v1）', default: '',
-      hint: '第 3 级。**顺序降级**：主站（第1级）失败才用它；留空 = 这一级不用。',
+      hint: '顺序降级：前两级都失败才用它；留空 = 这一级不用。',
     },
     fallback2Protocol: {
       type: 'enum', group: '生图', section: '备用接口 2', label: '生图协议', default: '',
@@ -815,6 +838,10 @@ export default {
     fallback2ApiKey: {
       type: 'str', group: '生图', section: '备用接口 2', label: 'API Key', default: '', secret: true,
       hint: '保存后只回显占位符，留空 = 不修改。也可改用环境变量 QQ_IMAGEGEN_KEY_4（配了就优先于这里）。',
+    },
+    fallback2TimeoutMs: {
+      type: 'int', unit: '秒', scale: 1000, default: 90, group: '生图', section: '备用接口 2', label: '超时',
+      hint: '这一级最多等多久（秒），超时就判定失败。默认 90 秒。',
     },
     enabled: { type: 'bool', default: true, group: '生图', label: '生图', hint: '开：群里叫它画图时调用生图模型出图并发出来；关：完全不出图。' },
     localFirst: {
@@ -855,8 +882,7 @@ export default {
     },
     cooldownMs: { type: 'int', unit: '秒', scale: 1000, default: 60, group: '生图', label: '全局冷却', hint: '两次生图之间至少隔多久（所有群共用），防止连刷烧额度。' },
     ackCooldownMs: { type: 'int', unit: '秒', scale: 1000, default: 30, group: '生图', label: '「在画了」冷却', hint: '同一会话几秒内只说一次「在画了」，避免每张图都刷这句。' },
-    timeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 240, group: '生图', label: '生图总超时', hint: '整条链路最多等多久（下限）；小于「每级超时 × 接口数」时以后者为准。' },
-    tierTimeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 90, group: '生图', label: '每级生图超时', hint: '每一级最多等多久，超时就换下一级。默认 90 秒（1 分半）：主站卡住也不会把后面的时间吃光。' },
+    timeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 240, group: '生图', label: '本机生图超时', hint: '只用于本机 ComfyUI；中转站的每一级在各自栏位里单独配超时。' },
     optimizePrompt: {
       type: 'bool', default: true, group: '生图', label: '先让大模型优化提示词',
       hint: '开：每次生成/改图前，先让**你的聊天模型**把需求改写成"画面要素齐全"的生图提示词（主体/外观/动作/场景/光线/构图/画风），再交给生图模型 —— '
@@ -937,8 +963,6 @@ export default {
     const cdMs = () => toMs(cfg.cooldownMs, 60000)
     const ackCdMs = () => toMs(cfg.ackCooldownMs, 30000)
     const timeoutMs = () => toMs(cfg.timeoutMs, 240000)
-    // 每级最多等多久（2026-11-29：默认 90 秒 = 1 分半；超时就换下一级）
-    const tierTimeoutMs = () => Math.max(10000, Math.min(600000, toMs(cfg.tierTimeoutMs, 90000)))
     // 额外请求字段：每次现读（控制台改完下一张就生效）；非法 JSON 由 parseExtraBody 抛清晰错误
     const extrasNow = () => parseExtraBody(cfg.extraBody)
     const inCooldown = () => lastGenAt > 0 && Date.now() - lastGenAt < cdMs()
@@ -1180,7 +1204,7 @@ export default {
         const extras = extrasNow()
         const fallbacks = collectFallbacks(cfg)
         // 中转站候选链：主站（第1级）+ 备用（第2/3级…）；本地能出图时整条链都不用
-        const remoteTiers = localReady ? [] : buildRemoteTiers(creds, fallbacks, log)
+        const remoteTiers = localReady ? [] : buildRemoteTiers(creds, fallbacks, log, secToMs(cfg.primaryTimeoutMs, 90))
         if (!localReady && !remoteTiers.length) {
           throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填'
             + (fallbacks.length ? '（已填的备用接口也缺主站级凭据：检查地址 / Key）' : '')
@@ -1227,7 +1251,7 @@ export default {
           } else {
             const chain = await remoteGenerateChain({
               tiers: remoteTiers, prompt: finalPrompt, refs, size, extras,
-              timeoutMs: timeoutMs(), perTierMs: tierTimeoutMs(), tmp: bot.core?.tmp, log,
+              timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90), tmp: bot.core?.tmp, log,
             })
             file = chain.file
             usedCreds = chain.creds

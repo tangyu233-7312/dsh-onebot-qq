@@ -68,6 +68,18 @@ test('级别编号：只配中转站时，主站=第1级，备用顺延', () => 
   assert.deepEqual(tiers.map((t) => t.label), ['主站（第1级）', '备用1（第2级）', '备用2（第3级）'])
 })
 
+test('每一级各带自己的超时：主站 210s，备用1 45s，备用2 120s', () => {
+  const primary = { baseUrl: 'https://relay/v1', apiKey: 'k', protocol: 'openai-images', model: 'm' }
+  const tiers = buildRemoteTiers(primary, [
+    { baseUrl: 'https://f1/v1', apiKey: '', protocol: 'openai-images', model: '', label: '备用1', timeoutMs: 45000 },
+    { baseUrl: 'https://f2/v1', apiKey: 'k2', protocol: 'openai-images', model: 'm2', label: '备用2', timeoutMs: 120000 },
+  ], null, 210000)
+  assert.deepEqual(tiers.map((t) => t.timeoutMs), [210000, 45000, 120000])
+  // 没配的级回落到 90 秒，不会因为漏填变成 0
+  const bare = buildRemoteTiers(primary, [{ baseUrl: 'https://f1/v1', apiKey: 'k' }], null)
+  assert.deepEqual(bare.map((t) => t.timeoutMs), [90000, 90000])
+})
+
 test('级别编号：主站缺 Key 被跳过，备用1 仍是第2级（不是第3级）', () => {
   const primary = { baseUrl: 'https://relay/v1', apiKey: '', protocol: 'openai-images', model: 'm' }
   const tiers = buildRemoteTiers(primary, [{ baseUrl: 'https://f1/v1', apiKey: 'k', protocol: 'openai-images', model: '' }], null)
