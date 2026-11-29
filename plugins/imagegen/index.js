@@ -278,6 +278,18 @@ async function gptGenerate(opts) {
   return imagesGenerate(opts)
 }
 
+/** 这一张图是哪个站出的：`主站 · api.example.com` / `备用1 · relay.xx` / `本机 ComfyUI`。
+ *  只进工具回执（控制台/轨迹里能看），不会发到 QQ。2026-11-29 用户要求：别再一个个站翻账单。 */
+function siteOf(creds, tier, source) {
+  if (source === 'local') return '本机 ComfyUI'
+  let host = ''
+  try { host = new URL(String(creds?.baseUrl || '')).host } catch {
+    host = String(creds?.baseUrl || '').replace(/^https?:\/\//i, '').split('/')[0]
+  }
+  const label = Number(tier) <= 1 ? '主站' : `备用${Number(tier) - 1}`
+  return host ? `${label} · ${host}` : label
+}
+
 /**
  * 秒 → 毫秒，夹在 10s~10min（每级超时用；配置里存的是秒）。
  * 2026-11-29：每一级各自配超时，所以换算放在模块层，collectFallbacks 也能用。
@@ -446,7 +458,7 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierM
     const t0 = Date.now()
     try {
       const file = await gptGenerate({
-        prompt, refs, size, extras, timeoutMs: budget, downloadTimeoutMs: downloadMs, creds: tiers[i].creds, tmp,
+        prompt, refs, size, extras, timeoutMs: budget, downloadTimeoutMs: downloadMs, creds: tiers[i].creds, tmp, log,
       })
       if (i > 0 && log) log.info('[生图] ' + tiers[i].label + '出图成功（前面 ' + fails.length + ' 级失败）')
       return { file, creds: tiers[i].creds, tier: i + 1 }
@@ -476,7 +488,7 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierM
 
 
 /** openai-images 协议：文生图 JSON，图生图 multipart（重复 `image` 字段 = 多张参考，顺序即传入顺序） */
-async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, downloadTimeoutMs, creds, tmp }) {
+async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, downloadTimeoutMs, creds, tmp, log }) {
   const dlMs = Math.max(5000, Number(downloadTimeoutMs) || 180000)
   const base = String(creds.baseUrl || '').replace(/\/+$/, '')
   if (!base) throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填')
@@ -484,14 +496,20 @@ async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, down
   if (!refs.length) {
     // 额外字段最后并进去：用户显式写的优先（比如关水印 {"watermark": false}）
     const body = { model: creds.model, prompt, n: 1, ...(size ? { size } : {}), ...extras }
+    const t0 = Date.now()
     const res = await fetchWithTimeout(`${base}/images/generations`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
     }, timeoutMs, '生图')
+    // 2026-11-29 阶段日志：分清「站点慢」和「取图慢」（这次 Prime 22 秒出图、我们却等了 173 秒）
+    if (log) log.info(`[生图] 生成请求已返回 ${Date.now() - t0}ms（开始取图，下载预算 ${Math.round(dlMs / 1000)}s）`)
     // 2026-11-29：**生成超时只管生成**；站点已经出图、只是我们要下载，就用独立的下载超时，
     // 不占用下一级的额度，也不因为下载慢就换站重复计费。
     try {
-      return await imagegenResult(res, '生图', dlMs, tmp)
+      const got = await imagegenResult(res, '生图', dlMs, tmp)
+      if (log) log.info(`[生图] 取图完成 ${Date.now() - t0}ms → ${got}`)
+      return got
     } catch (e) {
+      if (log) log.warn(`[生图] 取图失败 ${Date.now() - t0}ms：${e.message}`)
       if (/图片下载/.test(String(e.message))) e.noFallback = true
       throw e
     }
@@ -1327,20 +1345,17 @@ export default {
           bytes: buf.length,
           ms: Date.now() - t0,
           mode: refs.length ? 'edit' : 'generate',
-          // 走的哪条线：local = 本机 ComfyUI；remote = 中转站（protocol 仍描述中转站怎么说话）
+          // 走的哪条线：local = 本机 ComfyUI；remote = 中转站
           source,
           protocol: source === 'local' ? 'comfyui' : usedCreds.protocol,
-          // 实际生效的级：1=本机，2=主站，3+=备用接口（日志和排查用）
+          // 哪个站出的图（2026-11-29）：只在回执里给你看，不会发到 QQ
+          site: siteOf(usedCreds, usedTier, source),
+          // 实际生效的级：1=主站，2+=备用接口
           tier: usedTier,
           ...(usedTier > 1 ? { fallbackUsed: true } : {}),
-          size,
-          refs: refs.length,
           actualSize: px ? `${px.w}x${px.h}` : null,
-          // 提示词优化：原文 / 实际发给生图模型的提示词 / 有没有真优化成功
-          prompt: finalPrompt,
-          promptOptimized: opt.used,
-          promptOriginal: prompt,
-          ...(opt.used ? {} : { promptOptimizeNote: opt.reason }),
+          // 只留一个 bool；提示词原文/优化后全文都不再回传（模型自己知道，没必要占上下文）
+          promptOptimized: Boolean(opt.used),
         }
         log.info(`[生图] (${out.protocol}${source === 'local' ? '/本地' : `/第${out.tier}级`}) ${out.mode === 'edit' ? '图生图' : '生图'}完成 (${out.ms}ms, ${out.bytes}B, `
           + `请求尺寸=${size}, 实际=${out.actualSize || '?'}${refs.length ? `, ref=${refs.join(' + ')}` : ''}, `

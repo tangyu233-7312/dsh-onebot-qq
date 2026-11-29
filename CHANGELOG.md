@@ -35,6 +35,10 @@
   认不出来的退回「失败」，不猜。
 - 新增 `test/imagegen-failure-reason.test.js`（归类 + 多级拼句，4 条）。
 
+- **回执更短、并写明是哪个站出的图**：生图成功的工具回执里不再重复回传提示词原文、优化后全文和优化失败原因，
+  只留 `ok/file/bytes/ms/mode/source/protocol/site/tier/actualSize/promptOptimized`；
+  新增 `site`（如 `主站 · api.arityflow.top`），在控制台或轨迹里能直接看出是哪家响应的，不用挨个翻账单。
+
 ### 联网与搜索：接入方式写清楚（2026-11-29）
 
 - 新增 [`docs/联网与搜索.md`](docs/联网与搜索.md)：分清「工具层（dsh-tool-web）」与「引擎层（profile 级搜索插件）」，

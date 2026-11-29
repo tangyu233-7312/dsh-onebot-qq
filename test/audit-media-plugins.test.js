@@ -553,7 +553,7 @@ test('生图优化：开启时用优化后的提示词打生图上游，并回�
   assert.ok(llm.calls[0].prompt.includes('生图提示词'), '默认优化提示词是"把需求改写成生图提示词"')
   assert.equal(upstreamPrompt(calls), '一只圆滚滚的蓝色大肥鱼，面馆木桌，暖黄顶灯，近景侧光，厚涂质感', '生图模型收到的是优化后的提示词')
   assert.equal(r.promptOptimized, true)
-  assert.equal(r.promptOriginal, '画只胖鱼吃拉面', '回执里保留原文，便于排查')
+  assert.match(String(r.site || ''), /主站/, '回执里带站点，便于查是哪家出的图')
 })
 
 test('生图优化：优化失败（空回复/超时/没模型）→ 退回原文照画，不报错、不重试', async (t) => {
@@ -568,7 +568,7 @@ test('生图优化：优化失败（空回复/超时/没模型）→ 退回原�
   assert.equal(calls.length, 1, '生图照常打一次上游')
   assert.equal(upstreamPrompt(calls), '画只胖鱼吃拉面', '上游收到的是原文')
   assert.equal(r.promptOptimized, false)
-  assert.ok(r.promptOptimizeNote, '回执里说明为什么没用优化结果')
+  assert.equal(r.promptOptimizeNote, undefined, '回执不再回传优化失败原因（原文/原因都不再重复占上下文）')
 })
 
 test('生图优化：关掉开关 → 完全不打模型，直接原文生图（旧行为）', async (t) => {
