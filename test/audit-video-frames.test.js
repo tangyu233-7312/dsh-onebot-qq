@@ -40,6 +40,8 @@ test('两个视频插件把配置传至侧车，秒/旧毫秒超时均能用于�
       plugin.setup({ cfg: config, shared: {}, log: { info() {}, warn() {}, error() {}, debug() {} },
         // 注入提示词的渲染器是内核给的能力（bot.prompt）；这里用出厂文案那份顶上
         prompt: renderPromptText,
+        // 注册工具也是内核给的能力：这个夹具只测"请求参数对不对"，工具登记成 noop 即可
+        registerTool() {},
         state: { get: () => ({}) }, onebot: {}, on: (stage, fn) => { hooks[stage] = fn } })
       const ev = { chatKey: 'private:10001', isGroup: false, wake: { kind: 'private' },
         rawText: 'BV1xx411c7mD', text: 'BV1xx411c7mD', cards: [],

@@ -251,6 +251,82 @@ export default {
       return n >= 1000 ? Math.round(n) : Math.round(n * 1000)
     }
 
+    // ── 工具：搜 B 站（2026-11-29）──────────────────────────────────
+    //
+    // 为什么要有它：11-29 群里问「虹曙耳机」，机器人当时只有 web_fetch，只能手爬
+    //   `cn.bing.com/search?q=…` 的结果页 —— 生僻品牌被拆成单字，回来全是「虹」字释义和同名的人，
+    //   它只能如实说"搜不到"。而 B 站自己的搜索接口**公开、免登录、免 cookie**：
+    //   实测评出 20 条，第一条就是对上型号的评测视频。
+    //
+    // 为什么不复用 free-search 的 platform_search：那是 profile 级插件，QQ 会话的 preset
+    //   只放行 preset 里登记过的工具，拿不进来；而 B 站这个接口本来就不需要额外依赖。
+    //
+    // 纪律：只读（不发消息、不下载、不占看视频额度）；失败如实说，不猜内容。
+    const BILI_SEARCH_API = 'https://api.bilibili.com/x/web-interface/search/all/v2'
+    const BILI_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
+    const stripTags = (s) => String(s || '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'")
+      .replace(/\s+/g, ' ').trim()
+    const playText = (n) => {
+      const v = Number(n) || 0
+      if (v >= 100000000) return `${(v / 100000000).toFixed(1)}亿`
+      if (v >= 10000) return `${(v / 10000).toFixed(1)}万`
+      return String(v)
+    }
+
+    bot.registerTool('search_bilibili', {
+      description: '在 B 站搜视频（标题、UP 主、播放量、时长、链接）。'
+        + '想知道「B 站上有没有人做过 / 怎么评价某个牌子或型号」、或用户提到一个你不认识的牌子时用它，'
+        + '比拿网页搜索去猜准。只看视频标题与元信息，不会下载视频；'
+        + '要真的看画面，再把返回里的链接交给 watch_now 或让用户贴出来。',
+      parameters: {
+        keyword: { type: 'string', required: true, description: '搜索词（品牌 / 型号 / 人名，越具体越好，例如「虹曙 EH1 静电耳机」）' },
+        max: { type: 'integer', description: '最多返回几条，默认 8，上限 15' },
+      },
+      async execute(args = {}) {
+        const keyword = String(args.keyword || '').trim()
+        if (!keyword) return '要给一个搜索词才能搜 B 站'
+        const max = Math.max(1, Math.min(15, Number(args.max) || 8))
+        let data
+        try {
+          const res = await fetch(`${BILI_SEARCH_API}?keyword=${encodeURIComponent(keyword)}`, {
+            headers: { 'user-agent': BILI_UA, referer: 'https://www.bilibili.com' },
+            signal: AbortSignal.timeout(15000),
+          })
+          if (!res.ok) return `B 站搜索接口返回 HTTP ${res.status}，这次没搜到东西（过会儿再试）`
+          data = await res.json()
+        } catch (e) {
+          return `B 站搜索没连上（${e?.name === 'TimeoutError' ? '超时' : String(e?.message || e)}），这次没搜到东西`
+        }
+        if (Number(data?.code) !== 0) {
+          return `B 站搜索被挡了（code ${data?.code}${data?.message ? ' ' + data.message : ''}），这次没搜到东西`
+        }
+        const items = []
+        for (const section of data?.data?.result || []) {
+          for (const item of section?.data || []) {
+            if (!item || !item.arcurl) continue
+            const bv = String(item.bvid || '').trim()
+            items.push({
+              title: stripTags(item.title) || bv || '(无标题)',
+              author: stripTags(item.author),
+              play: Number(item.play) || 0,
+              duration: stripTags(item.duration),
+              url: String(item.arcurl).replace(/^http:/, 'https:'),
+            })
+            if (items.length >= max) break
+          }
+          if (items.length >= max) break
+        }
+        if (!items.length) return `B 站搜「${keyword}」没有视频结果（换个词试试，或本来就没这个牌子）`
+        const lines = items.map((it, i) => `${i + 1}. ${it.title}${it.author ? ` — UP：${it.author}` : ''}`
+          + ` ｜ 播放 ${playText(it.play)}${it.duration ? ` ｜ ${it.duration}` : ''}\n   ${it.url}`)
+        return `B 站搜「${keyword}」（${items.length} 条）：\n${lines.join('\n')}\n`
+          + '（只有标题和元信息；要真的看画面，把链接发给我或用 watch_now）'
+      },
+    })
+
     /**
      * 这条消息是不是"冲它来的"（=「只在被叫到时看」的判据）。
      *
