@@ -1354,7 +1354,9 @@ export default {
           tier: usedTier,
           ...(usedTier > 1 ? { fallbackUsed: true } : {}),
           actualSize: px ? `${px.w}x${px.h}` : null,
-          // 只留一个 bool；提示词原文/优化后全文都不再回传（模型自己知道，没必要占上下文）
+          // 实际发给生图模型的提示词全文（用户要求保留：群里看着不对时能直接对照）
+          prompt: finalPrompt,
+          // 只留一个 bool；提示词原文/优化失败原因都不再回传（模型自己知道，没必要占上下文）
           promptOptimized: Boolean(opt.used),
         }
         log.info(`[生图] (${out.protocol}${source === 'local' ? '/本地' : `/第${out.tier}级`}) ${out.mode === 'edit' ? '图生图' : '生图'}完成 (${out.ms}ms, ${out.bytes}B, `

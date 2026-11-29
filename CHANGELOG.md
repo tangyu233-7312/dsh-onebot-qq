@@ -35,8 +35,9 @@
   认不出来的退回「失败」，不猜。
 - 新增 `test/imagegen-failure-reason.test.js`（归类 + 多级拼句，4 条）。
 
-- **回执更短、并写明是哪个站出的图**：生图成功的工具回执里不再重复回传提示词原文、优化后全文和优化失败原因，
-  只留 `ok/file/bytes/ms/mode/source/protocol/site/tier/actualSize/promptOptimized`；
+- **回执更短、并写明是哪个站出的图**：生图成功的工具回执里去掉 `promptOriginal`、`promptOptimizeNote` 与 `refs`，
+  保留 `prompt`（**实际发给生图模型的提示词全文**，方便对照画得对不对）与
+  `ok/file/bytes/ms/mode/source/protocol/site/tier/actualSize/promptOptimized`；
   新增 `site`（如 `主站 · api.arityflow.top`），在控制台或轨迹里能直接看出是哪家响应的，不用挨个翻账单。
 
 ### 联网与搜索：接入方式写清楚（2026-11-29）

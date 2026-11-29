@@ -553,6 +553,7 @@ test('生图优化：开启时用优化后的提示词打生图上游，并回�
   assert.ok(llm.calls[0].prompt.includes('生图提示词'), '默认优化提示词是"把需求改写成生图提示词"')
   assert.equal(upstreamPrompt(calls), '一只圆滚滚的蓝色大肥鱼，面馆木桌，暖黄顶灯，近景侧光，厚涂质感', '生图模型收到的是优化后的提示词')
   assert.equal(r.promptOptimized, true)
+  assert.equal(r.prompt, '一只圆滚滚的蓝色大肥鱼，面馆木桌，暖黄顶灯，近景侧光，厚涂质感', '回执带实际发出去的提示词全文')
   assert.match(String(r.site || ''), /主站/, '回执里带站点，便于查是哪家出的图')
 })
 
