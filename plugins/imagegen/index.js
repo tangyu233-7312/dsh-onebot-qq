@@ -306,15 +306,21 @@ function collectFallbacks(cfg) {
 }
 
 
-/** 主站 + 备用 → 有序候选链；Key 只从环境变量名或内联取，缺 Key 的级直接跳过并留日志 */
-function buildRemoteTiers(primary, fallbacks, log) {
+/**
+ * 主站 + 备用 → 有序候选链；Key 只从环境变量名或内联取，缺 Key 的级直接跳过并留日志。
+ *
+ * 级别编号（2026-11-29 修）：**按实际尝试顺序**从 1 数。以前写死「主站=第2级」，
+ * 是假设本机永远占第 1 级；可本机没开/没探通时整条链根本不碰本地，于是用户看到
+ * 「只配了三个接口，主站却叫第2级、备用2叫第4级」——编号全错位。
+ */
+export function buildRemoteTiers(primary, fallbacks, log) {
   const tiers = []
-  if (primary.baseUrl && primary.apiKey) tiers.push({ label: '主站（第2级）', creds: primary })
+  if (primary.baseUrl && primary.apiKey) tiers.push({ label: '主站（第1级）', creds: primary })
   else if (primary.baseUrl && !primary.apiKey) log?.warn?.('[生图] 主站有地址但没 API Key，跳过（备用接口仍可尝试）')
   fallbacks.forEach((one, i) => {
     // Key 已在 collectFallbacks 里解析好（环境变量优先）；空 Key 也照打，交给服务端判断
     tiers.push({
-      label: '备用' + (i + 1) + '（第' + (i + 3) + '级）',
+      label: '备用' + (i + 1) + '（第' + (i + 2) + '级）',
       creds: {
         protocol: one.protocol || primary.protocol,
         baseUrl: one.baseUrl,
@@ -326,12 +332,45 @@ function buildRemoteTiers(primary, fallbacks, log) {
   return tiers
 }
 
-/** 这个错误值得换下一级吗：请求本身不合法（400/422）换站也一样，别多打一次 */
-function shouldFallbackTier(err) {
+/**
+ * 每一级能用多少时间（2026-11-29 修）。
+ *
+ * 以前是「把总超时按剩余级数**均分**」：250 秒 / 3 级 = 主站只有 83 秒。
+ * 线上就撞上了 —— ArityFlow 那次正好 1 分 23 秒出图（83 秒），我们却在第 83 秒 abort，
+ * 结果"图其实画出来了、还被计费，我们却说超时并换了备用"。
+ *
+ * 现在改成**主站优先**：先给后面每级留 `reserveMs`（默认 25 秒）的保底，剩下的全给当前级；
+ * 最后一级拿剩余全部。这样 250 秒 / 3 级 ≈ 200 / 25 / 25。
+ *
+ * @param {number} remainingMs 还剩多少总预算
+ * @param {number} tiersLeft 含当前级还有几级
+ * @param {number} [reserveMs=25000] 给后面每一级留的保底
+ * @returns {number} 当前级可用毫秒
+ */
+export function allocateTierBudget(remainingMs, tiersLeft, reserveMs = 25000) {
+  const remaining = Math.max(0, Number(remainingMs) || 0)
+  const left = Math.max(1, Number(tiersLeft) || 1)
+  if (left === 1) return Math.max(5000, remaining)
+  const reserve = Math.max(0, Number(reserveMs) || 0) * (left - 1)
+  const budget = Math.min(remaining, Math.max(15000, remaining - reserve))
+  return Math.max(5000, budget)
+}
+
+/**
+ * 这个错误值得换下一级吗：请求本身不合法（400/422）换站也一样，别多打一次。
+ *
+ * 2026-11-29 补一个例外：中转站**忙/限流**也常用 400 回「We're so sorry, try again later」，
+ * 这种换一级是有用的；而内容审核那种 400 换站也一样被拦，仍然不换（也避免重复计费）。
+ */
+export function shouldFallbackTier(err) {
   const status = Number(err && err.status)
-  // 400/422 = 请求本身不合法（参数/内容策略），换站也一样失败，只会多打一次
-  if (status === 400 || status === 422) return false
   const msg = String(err && err.message ? err.message : err)
+  if (status === 400 || status === 422) {
+    // 只有"明确的临时性 400"才换级；内容审核 / 参数错误的 400 不换
+    if (status === 400 && /sorry|try again|later|busy|overload|temporar|rate.?limit|稍后|繁忙|重试/i.test(msg)
+      && !/内容审核|审核未通过|moderation|content[_\s-]?policy|violat/i.test(msg)) return true
+    return false
+  }
   if (/未配置生图凭据|未知生图协议/.test(msg)) return false
   return true
 }
@@ -362,7 +401,7 @@ export function classifyTierFailure(msg) {
 /**
  * 把「哪条线 + 什么原因」拼成一句话，给用户看（也进工具错误）。
  * @param {Array<{label:string, reason?:string, kind?:string}>} fails
- * @returns {string} 例如「主站（第2级）：超时；备用1（第3级）：账号不支持这个模型」
+ * @returns {string} 例如「主站（第1级）：超时；备用1（第2级）：账号不支持这个模型」
  */
 export function summarizeTierFailures(fails) {
   return (Array.isArray(fails) ? fails : [])
@@ -372,8 +411,9 @@ export function summarizeTierFailures(fails) {
 
 /**
  * 顺序降级调用：主站 → 备用1 → 备用2 …
- * 总超时按剩余级数均分（单级至少 15 秒），避免第一级卡死把后面全饿死。
- * 注意：**超时也会降级** —— 对方可能其实已经出图了，极端情况下会多计一次费，已在文档写明。
+ * 时间分配见 allocateTierBudget：**主站优先**（后面每级只留保底），不再平均分。
+ * 注意：**超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费；
+ * 线上实例：主站 83 秒刚好出图，我们第 83 秒 abort，于是"图有了、钱扣了、提示说超时"。
  */
 async function remoteGenerateChain({ tiers, prompt, refs, size, extras, timeoutMs, tmp, log }) {
   const total = Math.max(10000, Number(timeoutMs) || 240000)
@@ -382,16 +422,16 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, timeoutM
   for (let i = 0; i < tiers.length; i += 1) {
     const left = tiers.length - i
     const remaining = total - (Date.now() - started)
-    const budget = remaining >= 15000 ? Math.max(15000, Math.floor(remaining / left)) : Math.max(5000, remaining)
+    const budget = allocateTierBudget(remaining, left)
     const t0 = Date.now()
     try {
       const file = await gptGenerate({ prompt, refs, size, extras, timeoutMs: budget, creds: tiers[i].creds, tmp })
       if (i > 0 && log) log.info('[生图] ' + tiers[i].label + '出图成功（前面 ' + fails.length + ' 级失败）')
-      return { file, creds: tiers[i].creds, tier: i + 2 }
+      return { file, creds: tiers[i].creds, tier: i + 1 }
     } catch (e) {
       const raw = String(e && e.message ? e.message : e).slice(0, 200)
       fails.push({ label: tiers[i].label, reason: raw, kind: classifyTierFailure(raw) })
-      if (log) log.warn('[生图] ' + tiers[i].label + '失败（' + (Date.now() - t0) + 'ms）：' + raw)
+      if (log) log.warn('[生图] ' + tiers[i].label + '失败（用时 ' + (Date.now() - t0) + 'ms / 本级预算 ' + budget + 'ms）：' + raw)
       if (!shouldFallbackTier(e)) break
     }
   }
@@ -739,7 +779,7 @@ export default {
     },
     fallback1BaseUrl: {
       type: 'str', group: '生图', section: '备用接口 1', label: 'API 地址（填到 /v1）', default: '',
-      hint: '第 3 级。**顺序降级**：主站（第2级）失败才用它；留空 = 这一级不用。',
+      hint: '第 2 级。**顺序降级**：主站（第1级）失败才用它；留空 = 这一级不用。',
     },
     fallback1Protocol: {
       type: 'enum', group: '生图', section: '备用接口 1', label: '生图协议', default: '',
@@ -760,7 +800,7 @@ export default {
     },
     fallback2BaseUrl: {
       type: 'str', group: '生图', section: '备用接口 2', label: 'API 地址（填到 /v1）', default: '',
-      hint: '第 4 级。**顺序降级**：主站（第2级）失败才用它；留空 = 这一级不用。',
+      hint: '第 3 级。**顺序降级**：主站（第1级）失败才用它；留空 = 这一级不用。',
     },
     fallback2Protocol: {
       type: 'enum', group: '生图', section: '备用接口 2', label: '生图协议', default: '',
@@ -1139,7 +1179,7 @@ export default {
         // 额外请求字段 / 备用接口先校验：写错要**立刻**报错（不占冷却、也不先说「在画了」）
         const extras = extrasNow()
         const fallbacks = collectFallbacks(cfg)
-        // 中转站候选链：主站（第2级）+ 备用（第3/4级…）；本地能出图时整条链都不用
+        // 中转站候选链：主站（第1级）+ 备用（第2/3级…）；本地能出图时整条链都不用
         const remoteTiers = localReady ? [] : buildRemoteTiers(creds, fallbacks, log)
         if (!localReady && !remoteTiers.length) {
           throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填'
@@ -1228,7 +1268,7 @@ export default {
           protocol: source === 'local' ? 'comfyui' : usedCreds.protocol,
           // 实际生效的级：1=本机，2=主站，3+=备用接口（日志和排查用）
           tier: usedTier,
-          ...(usedTier > 2 ? { fallbackUsed: true } : {}),
+          ...(usedTier > 1 ? { fallbackUsed: true } : {}),
           size,
           refs: refs.length,
           actualSize: px ? `${px.w}x${px.h}` : null,

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { classifyTierFailure, summarizeTierFailures } from '../plugins/imagegen/index.js'
+import { allocateTierBudget, buildRemoteTiers, classifyTierFailure, shouldFallbackTier, summarizeTierFailures } from '../plugins/imagegen/index.js'
 
 /**
  * 2026-11-29：线上生图失败时，用户只听得到句池那句「画失败了…」。
@@ -51,4 +51,43 @@ test('多级失败拼成一句话：带级别标签，用中文原因', () => {
 
 test('已经带 kind 的失败不重复归类', () => {
   assert.equal(summarizeTierFailures([{ label: '本机', kind: '超时', reason: 'whatever' }]), '本机：超时')
+})
+
+/**
+ * 2026-11-29 用户提的两个问题：
+ *   ① 只配了三个接口，主站却被叫「第2级」—— 编号以前假设本机占第1级，本机没开就整体错位；
+ *   ② 主站实际 1 分 23 秒出了图，我们却在第 83 秒 abort 说超时 —— 总超时被平均分，主站只拿到 1/3。
+ * 这里锁住：编号从 1 数、主站拿大头。
+ */
+test('级别编号：只配中转站时，主站=第1级，备用顺延', () => {
+  const primary = { baseUrl: 'https://relay/v1', apiKey: 'k', protocol: 'openai-images', model: 'm' }
+  const tiers = buildRemoteTiers(primary, [
+    { baseUrl: 'https://f1/v1', apiKey: '', protocol: 'openai-images', model: '' },
+    { baseUrl: 'https://f2/v1', apiKey: 'k2', protocol: 'openai-images', model: 'm2' },
+  ], null)
+  assert.deepEqual(tiers.map((t) => t.label), ['主站（第1级）', '备用1（第2级）', '备用2（第3级）'])
+})
+
+test('级别编号：主站缺 Key 被跳过，备用1 仍是第2级（不是第3级）', () => {
+  const primary = { baseUrl: 'https://relay/v1', apiKey: '', protocol: 'openai-images', model: 'm' }
+  const tiers = buildRemoteTiers(primary, [{ baseUrl: 'https://f1/v1', apiKey: 'k', protocol: 'openai-images', model: '' }], null)
+  assert.deepEqual(tiers.map((t) => t.label), ['备用1（第2级）'])
+})
+
+test('时间分配：主站优先，后面每级留 25 秒保底（250s / 3 级 ≈ 200 / 25 / 25）', () => {
+  assert.equal(allocateTierBudget(250000, 3), 200000)
+  assert.equal(allocateTierBudget(50000, 2), 25000)
+  assert.equal(allocateTierBudget(250000, 1), 250000)
+  // 预算已经很小时不再按保底切，但至少给 5 秒
+  assert.equal(allocateTierBudget(20000, 3), 15000)
+  assert.equal(allocateTierBudget(3000, 3), 5000)
+})
+
+test('要不要换下一级：临时性 400 换，审核/参数 400 不换，其它错换', () => {
+  assert.equal(shouldFallbackTier({ status: 400, message: "We're so sorry, try again later" }), true)
+  assert.equal(shouldFallbackTier({ status: 400, message: '内容审核未通过，请修改提示词' }), false)
+  assert.equal(shouldFallbackTier({ status: 422, message: 'invalid size' }), false)
+  assert.equal(shouldFallbackTier({ status: 500, message: 'server error' }), true)
+  assert.equal(shouldFallbackTier({ message: 'The operation was aborted due to timeout' }), true)
+  assert.equal(shouldFallbackTier({ message: '未配置生图凭据' }), false)
 })
