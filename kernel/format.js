@@ -11,6 +11,7 @@
 
 import { createEvent } from '../contracts.js'
 import { escapeCq, escapeCqText, escapeCqParam } from '../platform/cq-file.js'
+import { renderPromptText } from './prompt-texts.js'
 
 export { escapeCq, escapeCqText, escapeCqParam }
 
@@ -506,20 +507,23 @@ export function normalizeEvent(rawEvent, selfId, adminQq = null) {
 
 /**
  * @param {object} ev 契约事件（wake/hint/imagePaths/historyBlock 已由前面阶段写好）
- * @param {{quoteText?: string, fileHint?: string}} [opts] quoteText = 反查到的被引正文；fileHint = 文件落盘提示
+ * @param {{quoteText?: string, fileHint?: string, greeted?: boolean}} [opts]
+ *   quoteText = 反查到的被引正文；fileHint = 文件落盘提示；
+ *   **promptText(id, vars)** = 提示词渲染器（内核传进来 → 控制台「提示词」页改的是真生效的那份；
+ *   不传就按出厂文案渲染，纯函数单测不需要起内核）。
  */
 export function buildPromptText(ev, opts = {}) {
+  const t = typeof opts.promptText === 'function' ? opts.promptText : renderPromptText
   const greeted = opts.greeted === true
-  const chatTag = greeted
-    ? `[本条消息ID ${ev.messageId ?? '-'}]`
-    : `[QQ会话 ${ev.chatKey}｜本条消息ID ${ev.messageId ?? '-'}]`
-  const head = `[QQ线:回话须调工具] ${chatTag} `
+  // 开头契约（文案在控制台「提示词 → 每次回话的骨架」）：chatTag 已经进模板，这里只补句尾空格
+  const headTpl = greeted ? 'head.later' : 'head.first'
+  const head = `${t(headTpl, { chatKey: ev.chatKey, msgId: ev.messageId ?? '-' })} `
   // 唤醒标记：只给**极简**标签。具体该怎么说由 index.js 的 hint 按「群聊 / 私聊」分别写，
   // 这里再写一遍只会变成两套互相打架的话（踩过：私聊里冒出「群里正聊着」）。
-  const wakeMark = ev.wake?.kind === 'keyword' ? `[关键词:${ev.wake.keyword}] `
-    : ev.wake?.kind === 'followup' ? '[接上条] '
-      : ev.wake?.kind === 'proactive' ? '[主动开口轮] '
-          : ev.wake?.kind === 'welcome' ? '[入群欢迎轮] ' : ''
+  const wakeMark = ev.wake?.kind === 'keyword' ? `${t('wake.keyword', { keyword: ev.wake.keyword })} `
+    : ev.wake?.kind === 'followup' ? `${t('wake.followup')} `
+      : ev.wake?.kind === 'proactive' ? `${t('wake.proactive')} `
+          : ev.wake?.kind === 'welcome' ? `${t('wake.welcome')} ` : ''
   // 群里必须带说话人+QQ：同名/近名的人靠号码才能分开（否则会把 A 说的话安到 B 头上）
   // 主动接话轮/入群欢迎轮的"触发"不是某个人发的消息 → 不挂说话人前缀，避免凭空出现一个空名字
   const speakerName = senderNameOf(ev.sender, ev.sender?.qq)
@@ -533,24 +537,20 @@ export function buildPromptText(ev, opts = {}) {
   const imgHint = ev.imagePaths?.length ? `\n[图: ${ev.imagePaths.join(', ')}]` : ''
   const ctx = ev.historyBlock ? `\n${ev.historyBlock}` : ''
   const hints = ev.hint?.length ? `\n${ev.hint.join(' ')}` : ''
-  // 尾巴：模型读到最后看的正是这一句。
-  //   · 合成轮（主动开口）里，**群聊**要求"不发也要写一行 [不发] 原因"——
+  // 尾巴：模型读到最后看的正是这一句。文案全部来自控制台「提示词」页（不再写死）：
+  //   · 合成轮（主动开口）用「主动开口的收尾一句」，群聊那份默认要求"不发也要写一行 [不发] 原因"——
   //     群里没人点它名，只写正文就等于石沉大海，必须逼它明确表态；
-  //   · **私聊**不这么逼：一对一里"这次不想说话"是正常行为，硬要它写 [不发] 反而像客服。
-  // 合成轮的收尾句由调用方给（index.js 从控制台的「提示词（可改）」里取，ev._tail）；
-  // 没给就退回默认 —— 这样文案可配置，format.js 不用管文案长什么样。
+  //   · **私聊**不这么逼：一对一里"这次不想说话"是正常行为，硬要它写 [不发] 反而像客服；
+  //   · 接上条（没再唤醒）用「接上条的收尾」，其它普通回话用「普通回话的收尾」。
+  // 调用方给了 ev._tail（index.js 按本轮新消息条数渲染好的）就优先用 —— 那里的 {n} 才是准的。
   const isSynthTurn = ev.wake?.kind === 'proactive'
   const customTail = String(ev._tail || '').trim()
-  const tail = isSynthTurn
-    // 它自己带了「[提醒: …]」就整句用它，否则补上前缀
-    ? (customTail
-      ? (customTail.startsWith('[') ? '\n' + customTail : '\n[提醒: ' + customTail + ']')
-      : (ev.isGroup
-        ? '\n[提醒: 发到群里必须调 send_message；这轮不打算说话也要在正文写一行 [不发] 原因]'
-        : '\n[提醒: 想说话就调 send_message；不想说就不发，不用解释]'))
-    : ev.wake?.kind === 'followup'
-      ? '\n[候选接话：此人刚与你互动，但这条没有再次唤醒你。结合说话人、引用对象和最新群上文，判断是否仍在对你说话。若在和别人聊天、仅表示结束或无需回应，不调任何发送工具，只在内部正文写一行 [不发] 原因。若确实在追问或接话，用 send_message 回复。其他明确唤醒的问题仍须处理，不能被本条的不发决定覆盖。]'
-      : '\n[提醒:只写正文收不到]'
+  const tailId = isSynthTurn
+    ? (ev.isGroup ? 'proactive.tail.group' : 'proactive.tail.private')
+    : ev.wake?.kind === 'followup' ? 'tail.followup' : 'tail.default'
+  const rawTail = (isSynthTurn && customTail) ? customTail : String(t(tailId)).trim()
+  // 它自己带了「[提醒: …]」就整句用它，否则补上前缀；**配成空串 = 这轮不带收尾句**（不是悄悄补默认值）
+  const tail = rawTail ? (rawTail.startsWith('[') ? '\n' + rawTail : '\n[提醒: ' + rawTail + ']') : ''
   // 双保险：拼好的 prompt 再兜一道合法化 —— 历史里只要带一个孤立代理，上游就整轮 400
   return toWellFormedText(head + wakeMark + speaker + (ev.text || '') + fileHint + quote + cardHint + imgHint + ctx + hints + tail)
 }

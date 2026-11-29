@@ -15,6 +15,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import plugin from '../plugins/video-read/index.js'
+import { renderPromptText } from '../kernel/prompt-texts.js'
 
 function setup(cfgOver = {}) {
   const handlers = {}
@@ -40,6 +41,8 @@ function setup(cfgOver = {}) {
         return states.get(k)
       },
     },
+    // 内核给插件的能力：提示词渲染器（这里用出厂文案那份顶上）
+    prompt: renderPromptText,
     on: (name, fn) => { handlers[name] = fn },
     deliver: async (to, text) => { delivered.push({ to, text }) },
     onebot: {},

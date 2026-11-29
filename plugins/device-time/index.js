@@ -21,8 +21,13 @@ export default {
       if (bot.cfg?.enabled === false || ev._scratch['device-time:hint']) return
       ev._scratch['device-time:hint'] = true
       const stamp = Number(ev.time) || Date.now()
-      ev.hint.push('[' + (ev.messageId == null ? '本轮发起时间' : '本条消息时间') + '：' + beijingTime(stamp) + '；Unix毫秒=' + stamp
-        + '。判断现在日期、几点、早晚或时间间隔时调用 get_current_time，对照消息时间，不要猜测]')
+      // 文案在控制台「提示词 → 时间」页（bot.prompt = 内核的提示词渲染器）；清空 = 不注入这行
+      const hint = bot.prompt('time.hint', {
+        label: ev.messageId == null ? '本轮发起时间' : '本条消息时间',
+        time: beijingTime(stamp),
+        ms: stamp,
+      })
+      if (hint) ev.hint.push(hint)
     }
   },
 }

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * video-read — 让模型"看得见"群里直接发的视频文件（id: 'video-read', order: 44）
  *
  * 现状：内核把视频段压成一个字符串 `[视频]`（`kernel/format.js:395`），模型只知道"有人发了个视频"，
@@ -416,14 +416,17 @@ export default {
       const dur = Number(data.durationSec) || 0
       const mmss = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}`
       const title = String(data.title || '').trim()
-      ev.hint.push(`[视频${title ? `「${title.slice(0, 40)}」` : ''}: 时长 ${mmss}，已抽 ${pushed} 帧（`
-        + `${(data.frames || []).map((f) => `${f.sec}s`).join('/')}）。`
-        + `这些图就是视频画面（按时间顺序），直接据此回话即可；没看清的地方如实说看不清]`)
+      ev.hint.push(bot.prompt('video.frames', {
+        title: title ? `「${title.slice(0, 40)}」` : '',
+        duration: mmss,
+        frames: pushed,
+        times: (data.frames || []).map((f) => `${f.sec}s`).join('/'),
+      }))
 
       // 字幕（2026-11-10）：B 站有 AI 自动字幕/UP 字幕时把它当文字线索；没有就跳过。
       const subText = String(data.subtitle && data.subtitle.text || '').trim()
       if (subText) {
-        ev.hint.push('[视频字幕（自动生成，可能有错字；看不清的地方以抽帧画面为准）]\n' + subText.slice(0, 6000))
+        ev.hint.push(bot.prompt('video.subtitle', { subtitle: subText.slice(0, 6000) }))
       }
       bot.log.info(`[看视频] ${ev.chatKey} ${data.platform || req.platform} ${mmss} → ${pushed} 帧 (${Date.now() - started}ms)`)
 
@@ -440,7 +443,7 @@ export default {
       }
       function tell(e, text) {
         if (cfg().tellOnFail === false) return
-        e.hint.push(`[系统提示: ${text}（视频内容未获取）请如实告诉对方没看到视频内容，别猜画面]`)
+        e.hint.push(bot.prompt('video.failed', { message: text }))
       }
     })
 

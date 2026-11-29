@@ -354,7 +354,9 @@ export default {
       const o = { ...decayOpts(now), scope: chatKey, text, qqList, topK: topK || num(cfg.topK, 5, 1, 20) }
       const hits = rankMemories(store.all(), o)
       const picked = hits.map((h) => h.memory)
-      return { hits, ...buildInjection(picked, { now, maxChars: num(cfg.injectMaxChars, 600, 80, 4000) }) }
+      return { hits, ...buildInjection(picked, { now, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
+        // 记忆块抬头（控制台「提示词 → 长期记忆」可改）：传空串 = 不要抬头，别偷偷补默认值
+        header: bot.prompt('memory.header') }) }
     }
 
     function recordRecall(memories, userTurn) {

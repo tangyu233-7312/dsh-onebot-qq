@@ -1,4 +1,4 @@
-﻿/**
+/**
  * file-transfer — 文件收发子插件（id: 'file-transfer', order: 30）
  *
  * ⚠️ **QQ 只收不发文件**：OneBot 的 `upload_private_file` / `upload_group_file` 内核从来没接，
@@ -236,7 +236,7 @@ export default {
       const cap = maxFilesPerMsg()
       const picked = files.slice(0, cap)
       if (files.length > picked.length) {
-        ev.hint.push(`[文件: 本条消息共 ${files.length} 个，只处理前 ${picked.length} 个]`)
+        ev.hint.push(bot.prompt('file.truncated', { total: files.length, picked: picked.length }))
       }
       const limitBytes = maxFileBytes()
       const maxMB = Number(cfgNow().maxFileMB) || 0
@@ -251,7 +251,7 @@ export default {
         const label = f?.name || '?'
         const declared = Number(f?.size) || 0
         if (limitBytes && declared > limitBytes) {
-          ev.hint.push(`[文件: ${label} 超过上限 ${maxMB}MB（${(declared / 1048576).toFixed(1)}MB），未接收]`)
+          ev.hint.push(bot.prompt('file.tooBigDeclared', { name: label, max: maxMB, size: (declared / 1048576).toFixed(1) }))
           log.info(`跳过超大入站文件 ${label}（声明 ${declared} 字节 > ${limitBytes}）`)
           continue
         }
@@ -262,7 +262,7 @@ export default {
             userId: ev.sender?.qq ?? null,
           })
           if (limitBytes && buf.length > limitBytes) {
-            ev.hint.push(`[文件: ${label} 超过上限 ${maxMB}MB，未接收]`)
+            ev.hint.push(bot.prompt('file.tooBigActual', { name: label, max: maxMB }))
             log.info(`跳过超大入站文件 ${label}（下载后 ${buf.length} 字节 > ${limitBytes}）`)
             continue
           }
@@ -271,14 +271,16 @@ export default {
           // hint 会原样拼进 prompt：让模型知道"用户发了这个文件、在服务器哪儿"，**并且知道怎么读它**。
           // 没有后半句的后果（2026-11-18）：文件明明落盘了，模型只会说"本鱼没有打开文件的工具"。
           const isZip = /\.zip$/i.test(label)
-          ev.hint.push(`[文件: ${dest}（${(buf.length / 1024).toFixed(1)}KB）`
-            + `—— 想看内容就调 read_file({"path":"${dest}"}）`
-            + `${isZip ? '，先传 zip:true 列出包里有什么，再用 entry 读里面的文件' : ''}]`)
+          ev.hint.push(bot.prompt('file.saved', {
+            path: dest,
+            size: (buf.length / 1024).toFixed(1),
+            zipTip: isZip ? bot.prompt('file.zipTip') : '',
+          }))
           log.info(`QQ 文件已保存: ${dest}（${buf.length} 字节，来自 ${label}）`)
         } catch (e) {
           // 落盘失败也如实告知；不抛，别让一个坏文件拖垮整条消息
           log.warn(`QQ 文件接收失败 (${label}): ${e.message}`)
-          ev.hint.push(`[文件: ${label} 保存失败: ${e.message}]`)
+          ev.hint.push(bot.prompt('file.failed', { name: label, error: e.message }))
         }
       }
     }

@@ -32,6 +32,22 @@ test('主动接话高级设置点击后真正显示；入群欢迎页面可展�
   assert.ok(findElement(welcome, n => n.type === 'input' || n.type === 'textarea'))
 })
 
+test('「提示词」页：每段提示词都是一个可编辑框（默认收起，点开能看到原文）', async t => {
+  const schema = await bootSchema(t)
+  const page = schema.controls.filter(c => c.group === '提示词')
+  assert.ok(page.length >= 60, `提示词页应有全部可编辑段，当前 ${page.length}`)
+  // 默认整页折叠：一个输入框都不该先摊开
+  const collapsed = renderClientPage({ tab: 'group:提示词', schema }).tree
+  assert.equal(countInputs(collapsed), 0)
+  // 点开第一个折叠块（每次回话的骨架）→ 里面每条都渲染成多行文本框，标签与默认原文都在
+  const opened = renderClientPage({ tab: 'group:提示词', schema, click: /每次回话的骨架/ }).tree
+  const skeleton = page.filter(c => c.section === '每次回话的骨架')
+  assert.ok(countInputs(opened) >= skeleton.length, '折叠块里的提示词框没渲染出来')
+  for (const c of skeleton) assert.ok(textOfNode(opened).includes(c.label), c.key)
+  const text = textOfNode(opened)
+  assert.ok(text.includes('清空这个框') || text.includes('恢复默认提示词'), '每个框都要讲清"清空=不注入"并给恢复入口')
+})
+
 test('记忆库每条记录都有编辑入口，打开后可改正文、标签、人物和记忆类型', async t => {
   const schema = await bootSchema(t)
   const item = {

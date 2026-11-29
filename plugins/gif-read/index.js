@@ -181,7 +181,7 @@ export default {
         return
       }
       if (parts.length === 1) {
-        ev.hint.push('[系统提示: 这张 GIF 的抽样只发现一个不同画面，按静态图片理解，不要推断动画动作]')
+        ev.hint.push(bot.prompt('gif.singleFrame'))
         bot.log.info?.('[看动图] ' + ev.chatKey + ' → 仅一个不同画面，按静态图处理')
         return
       }
@@ -190,8 +190,11 @@ export default {
 
       function finish(pictures) {
         const prefix = /^(qq-forward:|qq-history:)/.test(name || '') ? name + '/' : ''
-        ev.hint.push('[GIF 动图' + (count + 1) + '：已按时间顺序抽取 ' + pictures.length + ' 个不同画面（'
-          + pictures.map((p) => p.sec + 's').join('/') + '）。这些图片来自同一段动图的抽样，不代表每一帧；可据此描述动作变化，看不清处如实说明]')
+        ev.hint.push(bot.prompt('gif.frames', {
+          index: count + 1,
+          count: pictures.length,
+          times: pictures.map((p) => p.sec + 's').join('/'),
+        }))
         bot.log.info?.('[看动图] ' + ev.chatKey + ' 消息=' + ev.messageId + ' → ' + pictures.length + ' 帧' + (cached ? '（缓存）' : ''))
         return pictures.map((p, i) => ({ mediaType: p.mediaType, data: p.data,
           name: prefix + 'gif-' + (count + 1) + '-frame-' + (i + 1) + '@' + p.sec + 's' }))
@@ -200,7 +203,7 @@ export default {
 
     function tell(ev, message) {
       if (cfg().tellOnFail === false) return
-      ev.hint.push('[系统提示: ' + message + '（动图后续帧未获取）请如实说明，只能参考已收到的静态图，不要猜动画变化]')
+      ev.hint.push(bot.prompt('gif.failed', { message }))
     }
 
   },

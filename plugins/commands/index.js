@@ -319,12 +319,12 @@ export default {
           await reply(ev, '这一段里没有能读的文字消息', 'history')
           return
         }
-        ev.historyBlock = `[群历史: 最近 ${n} 条(旧→新; 来自 OneBot get_group_msg_history)]\n${block}`
+        // 抬头与口径都在控制台「提示词 → 命令」页可改
+        const historyHeader = bot.prompt('commands.historyHeader', { n }).trim()
+        ev.historyBlock = historyHeader ? `${historyHeader}\n${block}` : block
         ev._scratch['media:historyMessages'] = list.filter((m) => String(m.message_id) !== String(ev.messageId)).slice(-n)
         ev.text = extra // 正题交回正文，命令本身别再进 prompt
-        ev.hint.push(extra
-          ? `[主人命令] 拉本群最近 ${n} 条聊天记录（记录在下面）。主人的要求：「${extra}」——**先照他这句回答**，记录只是素材。`
-          : `[主人命令] 拉本群最近 ${n} 条聊天记录（记录在下面）。用当前人设的口吻回一条（2~4 行）：现在群里在聊什么、有没有人在问本机什么、有没有需要主人回应的；**别逐条复述**，只挑重点。`)
+        ev.hint.push(bot.prompt(extra ? 'commands.historyExtra' : 'commands.historyDefault', { n, extra }))
         // ⚠️ 命令跑在 intercept 阶段（早于 wake），不补 wake 的话群里没 @ 的 /history 会被当闲聊丢掉；
         //    这里的语义就是"立刻交给模型"，所以补一个显式唤醒标记（私聊按 private）。
         ev.wake ||= { kind: ev.isGroup ? 'at' : 'private' }

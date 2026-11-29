@@ -27,6 +27,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 
 import { extractText, clipChars } from './format.js'
+import { renderPromptText } from './prompt-texts.js'
 import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
 import { normForCompare } from '../platform/paths.js'
 
@@ -53,6 +54,8 @@ const QUESTION_CUSTOM_REPLY = '请在 QQ 里直接用文字列出可选内容'
  */
 export function createDshDriver(opts) {
   const { ctx, log } = opts
+  // 提示词渲染器（控制台「提示词」页可改）；不传就按出厂文案 —— 见 kernel/prompt-texts.js
+  const promptText = typeof opts.promptText === 'function' ? opts.promptText : renderPromptText
   // 可热更新的运行配置（控制台改 sessionsFile / workspacePath / agentPreset 后无需重启进程）
   const settings = {
     sessionsFile: String(opts.sessionsFile || ''),
@@ -243,13 +246,11 @@ export function createDshDriver(opts) {
     return ''
   }
 
-  /** 丢图降级时追加的系统提示（如实话术，不许猜图里内容）。 */
+  /** 丢图降级时追加的系统提示（如实话术，不许猜图里内容）。文案在控制台「提示词 → 异常与降级」。 */
   function degradeSuffix(kind, count) {
-    const why = kind === 'size'
-      ? `本轮 ${count} 张图**尺寸过大被系统拒收**（不是模型不支持看图）`
-      : `本会话模型不支持图片输入, ${count} 张图未能识别`
-    return `\n\n[系统提示: ${why}; 请如实告诉用户这张图没到你手上、别猜内容`
-      + `${kind === 'size' ? '，并请他把图截小一点或压缩后重发' : ''}]`
+    const id = kind === 'size' ? 'driver.imageTooLarge' : 'driver.imageUnsupported'
+    const text = promptText(id, { count })
+    return text ? `\n\n${text}` : ''
   }
 
   /** 读某个会话最后一条 assistant 消息的纯文本（后台任务取返回值用）。 */
@@ -416,7 +417,9 @@ export function createDshDriver(opts) {
       }
       // 水位推进到"本轮看到的最新一条"，而不是只记注入成功的：空文本/超龄消息下一轮不该重扫。
       if (state) state.lastContextId = list[list.length - 1]?.message_id ?? state.lastContextId
-      return lines.length ? `\n[群聊上文]\n${lines.slice(-count).join('\n')}` : ''
+      const header = promptText('history.groupHeader').trim()
+      if (!lines.length) return ''
+      return header ? `\n${header}\n${lines.slice(-count).join('\n')}` : `\n${lines.slice(-count).join('\n')}`
     } catch (e) {
       log.debug(`取群聊上文失败 (${ev.groupId}): ${e.message}`)
       return ''

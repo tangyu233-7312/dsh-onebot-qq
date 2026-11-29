@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { startSidecar } from './sidecar-fixture.mjs'
+import { renderPromptText } from '../kernel/prompt-texts.js'
 
 test('HTTP /read 根据实际时长选帧数，遵守阈值和硬上限', async t => {
   const s = await startSidecar(t)
@@ -37,6 +38,8 @@ test('两个视频插件把配置传至侧车，秒/旧毫秒超时均能用于�
         return new Response(JSON.stringify({ ok: false, code: 'fixture_unavailable' }))
       })
       plugin.setup({ cfg: config, shared: {}, log: { info() {}, warn() {}, error() {}, debug() {} },
+        // 注入提示词的渲染器是内核给的能力（bot.prompt）；这里用出厂文案那份顶上
+        prompt: renderPromptText,
         state: { get: () => ({}) }, onebot: {}, on: (stage, fn) => { hooks[stage] = fn } })
       const ev = { chatKey: 'private:10001', isGroup: false, wake: { kind: 'private' },
         rawText: 'BV1xx411c7mD', text: 'BV1xx411c7mD', cards: [],

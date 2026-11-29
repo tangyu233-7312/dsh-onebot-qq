@@ -1,4 +1,4 @@
-﻿/**
+/**
  * video-link-read — 链接级"点开看看"（id: 'video-link-read', order: 45）
  *
  * 2026-10-29 起支持两种情况：
@@ -307,7 +307,8 @@ export default {
       if (!q.ok) {
         bot.log.info(`[看链接] 额度用完（${q.why}：${q.used}/${q.max}）${ev.chatKey}`)
         if (cfg().tellOnFail !== false) {
-          ev.hint.push(`[系统提示: ${q.why === 'user' ? '你看太多视频啦' : '这群今天看太多视频啦'}（这条链接的视频内容未获取）请如实说没看到，别猜内容]`)
+          const why = bot.prompt(q.why === 'user' ? 'videoLink.quotaUser' : 'videoLink.quotaGroup')
+          ev.hint.push(bot.prompt('videoLink.quotaFail', { why }))
         }
         return
       }
@@ -340,14 +341,14 @@ export default {
         // 但**要说一句**：否则模型只拿到标题简介，会顺着简介编画面（用户看到的就是"它其实没看"）。
         bot.log.warn(`[看链接] 侧车不可用（${ev.chatKey}）: ${e.name === 'TimeoutError' || e.name === 'AbortError' ? '超时' : e.message}`)
         if (cfg().tellOnFail !== false) {
-          ev.hint.push('[系统提示: 看视频的服务这会儿没连上（视频内容未获取）请如实说没看到画面，别按标题瞎猜内容]')
+          ev.hint.push(bot.prompt('videoLink.sidecarDown'))
         }
         return
       }
       if (!data?.ok) {
         bot.log.info(`[看链接] 侧车拒绝: ${data?.code} ${data?.error || ''}`)
         if (cfg().tellOnFail !== false) {
-          ev.hint.push(`[系统提示: ${failText(data)}（链接的视频内容未获取）请如实说没看到，别猜内容]`)
+          ev.hint.push(bot.prompt('videoLink.rejected', { reason: failText(data) }))
         }
         return    // 让路：link-parser / 模型照常处理这条链接
       }
@@ -368,7 +369,7 @@ export default {
         }
       }
       if (!pushed) {
-        if (cfg().tellOnFail !== false) ev.hint.push('[系统提示: 这链接的画面没抽出来（视频内容未获取）请如实说没看到，别猜内容]')
+        if (cfg().tellOnFail !== false) ev.hint.push(bot.prompt('videoLink.noFrames'))
         return
       }
 
@@ -377,14 +378,18 @@ export default {
       const mmss = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}`
       const title = String(data.title || '').trim()
       const plat = data.platform === 'bilibili' ? 'B 站' : '视频'
-      ev.hint.push(`[${plat}视频${title ? `「${title.slice(0, 40)}」` : ''}: 时长 ${mmss}，已抽 ${pushed} 帧（`
-        + `${(data.frames || []).map((f) => `${f.sec}s`).join('/')}）。`
-        + `这些图就是视频画面（按时间顺序），直接据此回话即可；没看清的地方如实说看不清]`)
+      ev.hint.push(bot.prompt('videoLink.frames', {
+        platform: plat,
+        title: title ? `「${title.slice(0, 40)}」` : '',
+        duration: mmss,
+        frames: pushed,
+        times: (data.frames || []).map((f) => `${f.sec}s`).join('/'),
+      }))
       // 字幕（2026-11-10）：B 站有 UP 字幕 / AI 自动字幕就当文字线索；没有就跳过
       const subText = cfg().subtitle === false ? '' : String(data?.subtitle?.text || '').trim().slice(0, Math.max(500, Math.min(20000, Number(cfg().subtitleMaxChars) || 6000)))
       bot.log.info(`[看链接] 字幕状态=${data.subtitleStatus || (subText ? 'available' : 'unavailable')} 字数=${subText.length}`)
       if (subText) {
-        ev.hint.push('[视频字幕（自动生成，可能有错字；看不清的地方以抽帧画面为准）]\n' + subText)
+        ev.hint.push(bot.prompt('videoLink.subtitle', { subtitle: subText }))
       }
       // 简介 / 章节 / 评论（2026-11-10）：公开信息，不需要登录；弹幕跟随控制台开关
       try {
@@ -404,7 +409,7 @@ export default {
             if (cs.length) bits.push('[热门评论] ' + cs.map((c) => (c.likes ? `(${c.likes}赞)` : '') + c.text).join(' ｜ ').slice(0, 800))
             if (cfg().extrasDanmaku === true && (ex.danmaku || []).length) bits.push('[弹幕样本] ' + ex.danmaku.join(' / ').slice(0, 600))
             if (bits.length) {
-              ev.hint.push('[B站视频的文字线索（简介/评论来自作者与观众，不是画面内容；画面以抽帧为准）]\n' + bits.join('\n'))
+              ev.hint.push(bot.prompt('videoLink.extras', { bits: bits.join('\n') }))
             }
           }
         }

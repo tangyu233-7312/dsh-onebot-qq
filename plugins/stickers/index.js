@@ -17,6 +17,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { cqImage } from '../../platform/cq-file.js'
+// 提示句式在控制台「提示词」页可改：模板一行一个句式，这里随机挑一行
+import { pickVariant } from '../../kernel/prompt-texts.js'
 import { createShelf, readIndex } from './shelf.js'
 
 /** 是不是 GIF（GIF87a / GIF89a）。**按内容魔数判，不看扩展名** —— 扩展名改成 .jpg 也拦得住。 */
@@ -370,20 +372,12 @@ export default {
       const tag = matchContextTag(ev)
       // 记进本轮上下文：send_message 的返回里会再轻推一句（模型更容易顺手带上）
       ev._scratch.turnExtras = { ...(ev._scratch.turnExtras || {}), stickerOffer: { tag: tag || '' } }
-      // 提示要"顺手"，但**不能写成唯一答案**：句式轮换 + 明确许可自选词，
+      // 提示要"顺手"，但**不能写成唯一答案**：句式有多条、随机挑（模板一行一个句式，控制台「提示词 → 表情包」可改），
       // 否则模型会把同一句照抄 40 多次、每轮都发同一张（2026-10-26 实测）。
-      const lead = tag
-        ? [
-          `[表情:这轮可以顺手带一张「${tag}」的 —— 发正文时给 send_message 加 sticker:"${tag}" 就行]`,
-          `[表情:这轮想配图的话，「${tag}」那张挺合适（send_message 加 sticker:"${tag}"）]`,
-          `[表情:要是想配个表情，「${tag}」这个词对得上（sticker:"${tag}"，也可以按你此刻的心情自己换个词）]`,
-        ]
-        : [
-          '[表情:这轮可以顺手带一张 —— send_message 加 sticker:"随便挑"，或按当下心情自己给个词]',
-          '[表情:想配图的话，库里随便挑一张就行（sticker:"随便挑"；也可以自己给个词）]',
-          '[表情:这轮要不要带张表情？sticker:"随便挑" 或你喜欢的词都行]',
-        ]
-      ev.hint.push(lead[Math.floor(Math.random() * lead.length)])
+      const offer = tag
+        ? pickVariant(bot.prompt('stickers.offerTagged'), { tag })
+        : pickVariant(bot.prompt('stickers.offerAny'))
+      if (offer) ev.hint.push(offer)
       log.info(`[表情包] 掷骰命中 (${ev.chatKey}, p=${pct}%, 可挑 ${pool} 张${tag ? `, 语境标签=${tag}` : ''}) → 本轮提示「可以发一张」`)
     })
 

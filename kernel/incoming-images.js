@@ -1,6 +1,7 @@
 /** 普通图、被引图与转发图共享下载/缩图路径；转发图另外限制数量、字节及耗时。 */
 import fs from 'node:fs'
 import { detectImageMediaType } from './format.js'
+import { renderPromptText } from './prompt-texts.js'
 import { appendForwardStatus } from './forward-context.js'
 import { mediaSource } from './media-cache.js'
 import { beijingTime } from '../platform/device-time.js'
@@ -85,7 +86,9 @@ export async function readIncomingImage(im, { onebot, ev, maxBytes = 10 * 104857
 }
 
 export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf) => buf, log = console,
-  readGif, cache, images = ev.images || [], history, limits = {}, fetchImpl = fetch, now = Date.now } = {}) {
+  readGif, cache, images = ev.images || [], history, limits = {}, fetchImpl = fetch, now = Date.now,
+  // 提示词渲染器（控制台「提示词」页可改）；不传就按出厂文案 —— 见 kernel/prompt-texts.js
+  promptText = renderPromptText } = {}) {
   const cap = { ...FORWARD_IMAGE_LIMITS, ...limits }
   const deadline = now() + cap.totalMs
   let usedBytes = 0
@@ -113,7 +116,9 @@ export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf)
       let name = forwarded ? 'qq-forward:' + im._forwardLabels.join('、') : 'qq-image'
       if (history) {
         if (stored.hash && (hashes.has(stored.hash) || historySeen.has(stored.hash))) {
-          ev.hint.push('[历史图片来源：' + origin + '；与' + (historySeen.get(stored.hash) || '本轮当前图片') + '为同一文件，共用已附画面]')
+          ev.hint.push(promptText('incoming.duplicate', {
+            origin, sharedWith: historySeen.get(stored.hash) || '本轮当前图片',
+          }))
           continue
         }
         if (historyMedia >= history.maxMedia || historyFrames >= history.maxFrames) { skipped++; continue }
@@ -132,7 +137,7 @@ export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf)
           frameLimit: history ? Math.max(0, history.maxFrames - historyFrames) : undefined }) }
         catch {
           log.warn?.('入站 GIF 抽帧异常，保留原图')
-          ev.hint.push('[系统提示: GIF 后续帧未获取，请仅按静态画面理解，不要猜动画变化]')
+          ev.hint.push(promptText('incoming.gifFramesFailed'))
         }
         if (forwarded && now() >= deadline) throw failure('图片处理超时')
         if (frames?.length) {
@@ -157,12 +162,12 @@ export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf)
       if (!gifPath) ev.imagePaths.push(tmpPath)
       if (forwarded) im._forwardResult = { ok: true }
     } catch (error) {
-      if (history) { skipped++; ev.hint.push('[历史图片未读取：' + (error.imageReason || '文件不可用') + '，不要猜测画面]') }
+      if (history) { skipped++; ev.hint.push(promptText('incoming.historyFailed', { reason: error.imageReason || '文件不可用' })) }
       if (forwarded) im._forwardResult = { reason: error.imageReason || '图片处理失败' }
       // 不把带签名的图片直链或文件内容写入日志。
       log.warn?.(`入站图片处理失败：${error.imageReason || '图片处理失败'}`)
     }
   }
-  if (!history) appendForwardStatus(ev)
+  if (!history) appendForwardStatus(ev, promptText)
   return { candidates: images.length, media: historyMedia, frames: historyFrames, skipped }
 }

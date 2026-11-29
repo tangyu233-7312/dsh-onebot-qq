@@ -206,7 +206,10 @@ export function agoText(at, now = Date.now()) {
 export function buildInjection(list, o = {}) {
   const items = Array.isArray(list) ? list.filter((x) => x && String(x.text || '').trim()) : []
   if (!items.length) return { block: '', included: [] }
-  const header = String(o.header || '[以下为系统信息，非用户发言：按当前话题联想到的经历，仅供理解上下文；计划状态以标记为准，不要主动催问]')
+  // header：不传（undefined）= 内置默认；传空串 = 用户明确不要抬头（控制台「提示词 → 长期记忆」清空）
+  const header = o.header === undefined
+    ? '[以下为系统信息，非用户发言：按当前话题联想到的经历，仅供理解上下文；计划状态以标记为准，不要主动催问]'
+    : String(o.header)
   const now = nowOf(o)
   const maxChars = Math.max(80, Number(o.maxChars ?? 600))
   const lines = []
@@ -224,7 +227,7 @@ export function buildInjection(list, o = {}) {
     lines.push(line)
     used += line.length + 1
   }
-  return { block: `${header}\n${lines.join('\n')}`, included: items.slice(0, lines.length) }
+  return { block: header ? `${header}\n${lines.join('\n')}` : lines.join('\n'), included: items.slice(0, lines.length) }
 }
 
 // 续期比用于聊天参考的召回更严格：要求本句出现具体标签、词或多处相同措辞。

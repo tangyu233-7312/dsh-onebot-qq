@@ -38,12 +38,13 @@ import { appendHistoryImages } from './kernel/history-images.js'
 
 import { OneBotAdapter } from './kernel/onebot-adapter.js'
 import { ChatState, Pipeline, createDeliver, turnStore } from './kernel/state-pipeline.js'
-import { createPacing, REPLY_DEFAULTS } from './kernel/pacing.js'
+import { createPacing } from './kernel/pacing.js'
 import { createSelfLog } from './kernel/self-log.js'
 import { createDshDriver } from './kernel/dsh-driver.js'
 import { createTextCompletion } from './kernel/llm-text.js'
 import { startCompatServer } from './kernel/compat-server.js'
 import { loadConfig, validateConfig, resolveRuntimePaths, saveConfig } from './kernel/config-store.js'
+import { renderText, promptTextValue, resolvePromptTexts } from './kernel/prompt-texts.js'
 import { ensureDir, resolveTmpDir, normForCompare } from './platform/paths.js'
 import { DEFAULT_PERSONA_NAME, ensureDefaultPersona } from './platform/persona-seed.js'
 import { newestVersionOf } from './platform/persona-ref.js'
@@ -278,6 +279,16 @@ export async function apply(ctx, bundleConfig = {}) {
   const { dataDir, configPath } = loaded
   let raw = loaded.raw
   let runtime = loaded.runtime
+  /**
+   * 提示词渲染器（2026-11-29）：**所有**注入给模型的文案都从这里取。
+   *   · 每次调用现读 `runtime` —— 控制台「提示词」页保存后热重载，下一步就生效，不用重启；
+   *   · 语义见 kernel/prompt-texts.js 文件头：没配 → 出厂文案；配成空串 → 这段不注入。
+   * @param {string} id  PROMPT_TEXT_DEFS 里的 id
+   * @param {Record<string, unknown>} [vars] 模板占位符
+   */
+  const promptText = (id, vars = {}) => renderText(promptTextValue(runtime, id), vars)
+  /** 一次性拷出全部生效文案（控制台预览/自检/测试用）。 */
+  const allPromptTexts = () => resolvePromptTexts(runtime)
   // 「待配置模式」：全新安装只有 adminQq 未填（其余都有通用默认值）→ 不拖垮整行激活，
   // 控制台/工具照常可用，等用户在「QQ 控制台 → 新手向导」里填完再自动连接。
   // 其它任何必填项错误仍然直接抛（真正跑不起来的配置不能静默半启动）。
@@ -468,7 +479,8 @@ export async function apply(ctx, bundleConfig = {}) {
   const appendHistory = async (ev) => {
     const result = await appendHistoryImages(ev, { config: mediaConfig(), cache: mediaCache, onebot, tmp, shrink: shrinkImageForModel, log,
       messages: ev._scratch['media:historyMessages'],
-      count: Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5), readGif: kernel.shared.readIncomingGif })
+      count: Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5), readGif: kernel.shared.readIncomingGif,
+      promptText })
     if (result) kernel.shared.historyImageStatus = result
   }
   const conversation = createConversationWindow({
@@ -672,6 +684,8 @@ export async function apply(ctx, bundleConfig = {}) {
     state,
     onebot,
     maintSessionIds: kernel.maintSessionIds,
+    // 丢图降级、群上文抬头这些文案也从「提示词」页取（见 kernel/prompt-texts.js）
+    promptText,
     ...scopeApi,
   })
   kernel.dsh = dsh
@@ -899,6 +913,16 @@ export async function apply(ctx, bundleConfig = {}) {
     onOutbound(fn) { return deliver.onDecorate(fn) },
     registerCommand(cmdName, def) { kernel.commands.set(String(cmdName).toLowerCase(), { ...def, pluginId: this.id }) },
     registerTool(toolName, def) { kernel.toolDefs.set(toolName, { ...def, pluginId: this.id }) },
+    /**
+     * 渲染一条注入提示词（2026-11-29）：**插件注入的文案一律走这里**，别再往代码里写字面量。
+     * 文案在控制台「提示词」页改（默认值与占位符说明见 kernel/prompt-texts.js）；
+     * 返回空串 = 用户把这段删了，调用方应当**不注入**（不是补默认值）。
+     * @param {string} id   PROMPT_TEXT_DEFS 里的 id
+     * @param {Record<string, unknown>} [vars]
+     */
+    prompt: (id, vars = {}) => promptText(id, vars),
+    /** 全部生效文案（自检/诊断/测试用；别在热路径每轮调）。 */
+    promptTexts: () => allPromptTexts(),
     deliver: (target, text, opts = {}) => deliver(target, text, { turnCtx: resolveCurrentTurn(target), ...opts }),
     sendMedia: (target, cqBody, caption = '') => deliver.media(target, cqBody, caption),
     currentTurn: (target) => resolveCurrentTurn(target),
@@ -993,19 +1017,19 @@ export async function apply(ctx, bundleConfig = {}) {
     try {
       const tl = kernel.selfLog?.todayLine?.() || ''
       const me0 = kernel.personaLabel?.() || ''
+      // 文案在控制台「提示词 → 我自己的事」：人设标记 / 群里极简一句 / 私聊完整一行
+      const who = me0 ? promptText('selfLog.personaTag', { persona: me0 }) + ' ' : ''
       if (!tl) {
         // 没有经历也要报"我现在是哪一版"：人设版本化之后，这一行是它认识自己的唯一依据
-        if (me0) ev.hint.push('[我：' + me0 + ']')
+        if (who) ev.hint.push(who.trim())
         return
       }
-      const me = kernel.personaLabel?.() || ''
-      const who = me ? '[我：' + me + '] ' : ''
       if (ev.isGroup) {
-        ev.hint.push(who + '[我自己的事] 你今天还做过这些（跟这个群无关，别主动说出来）：' + tl)
+        ev.hint.push(who + promptText('selfLog.group', { log: tl }))
       } else {
         // `[详细需调用工具查看]`：这一行只是摘要（todayLine 只取最近 6 条、只挑 4 类 kind），
         // 不加这句它会以为这就是全部，追问细节时凭印象编。详情走 self_log 工具。
-        ev.hint.push(who + '[我今天的经历][详细需调用工具查看] ' + tl + '（这些是你自己做的，不是在别的地方听到的）')
+        ev.hint.push(who + promptText('selfLog.private', { log: tl }))
       }
     } catch (e) {
       log.warn(`注入今日经历失败（不影响本轮）: ${e.message}`)
@@ -1020,11 +1044,10 @@ export async function apply(ctx, bundleConfig = {}) {
     if (ev.stopped || !ev.wake) return
     if (!isMasterPrivate(ev.chatKey, kernel.adminQq)) return
     const otherPrivate = runtime.outbound?.visitPrivateAllowed === true
-      ? '也能填 private:<QQ号> 发到别人的私聊'
-      : '发到别的私聊不行'
+      ? promptText('visit.otherPrivateOn')
+      : promptText('visit.otherPrivateOff')
     const selfKey = `private:${Number(kernel.adminQq) || '<主人QQ>'}`
-    ev.hint.push(`[串门特权:这是主人的私聊 —— send_message 的 target 可以填别的群（group:<群号>）把话送到那边，${otherPrivate}；`
-      + `回这里就填 ${selfKey}。]`)
+    ev.hint.push(promptText('visit.masterPrivate', { otherPrivate, selfKey }))
   }, { order: 95, pluginId: 'kernel:owner-visit' })
 
   // ── 内置管线钩子 2：before-turn 补齐群聊增量上文、引用消息与多模态识图缩放 ──────────
@@ -1062,9 +1085,10 @@ export async function apply(ctx, bundleConfig = {}) {
       } catch { /* 引用反查失败不阻塞本轮 */ }
     }
     // 2.5 内联优先展开转发，同时保留条目/图片归属；短期追问只关联同群同人。
-    await appendForwardContext(ev, { onebot, state })
+    await appendForwardContext(ev, { onebot, state, promptText })
     // 3. 普通图、被引图、转发图复用溯源下载及缩图流程，加载后报告实际状态。
-    await loadIncomingImages(ev, { onebot, tmp, shrink: shrinkImageForModel, log, cache: mediaCache, readGif: kernel.shared.readIncomingGif })
+    await loadIncomingImages(ev, { onebot, tmp, shrink: shrinkImageForModel, log, cache: mediaCache,
+      readGif: kernel.shared.readIncomingGif, promptText })
     await appendHistory(ev)
   }, { order: 50, pluginId: 'kernel:context' })
 
@@ -1355,6 +1379,7 @@ export async function apply(ctx, bundleConfig = {}) {
         greeted: i > 0 || greetedSessions.has(sid),
         quoteText: item._scratch.quoteText || '',
         fileHint: item._scratch.fileHint || '',
+        promptText,
       })).join('\n\n')
       const submit = async (sid) => {
         turnCtx.sessionId = sid
@@ -1443,12 +1468,11 @@ export async function apply(ctx, bundleConfig = {}) {
     if (isPrivateChat) ev.wake.chatType = 'private'
     ev._scratch.silentFailure = true
     // 合成轮的口径由这里**统一给**（format.js 只留一个极简标签，不再重复写一遍）。
-    // 文案本身**不写死**：默认值在 pacing.js 的 REPLY_DEFAULTS.prompts，
-    // 控制台「主动接话 → 提示词（可改）」四个框随便改（{n} 会替换成新消息条数）。
-    const P = { ...REPLY_DEFAULTS.prompts, ...(runtime.pacing?.reply?.prompts || {}) }
-    const fill = (tpl) => String(tpl || '').replace(/\{n\}/g, String(Number(humanMsgs) || 0)).trim()
-    const tailPrompt = fill(isPrivateChat ? P.tailPrivate : P.tailGroup)
-    ev.hint.push(fill(isPrivateChat ? P.private : P.group))
+    // 文案全部来自控制台「提示词」页（默认值在 kernel/prompt-texts.js，{n} = 这期间的新消息条数）。
+    const n = String(Number(humanMsgs) || 0)
+    const tailPrompt = promptText(isPrivateChat ? 'proactive.tail.private' : 'proactive.tail.group', { n }).trim()
+    const bodyPrompt = promptText(isPrivateChat ? 'proactive.prompt.private' : 'proactive.prompt.group', { n }).trim()
+    if (bodyPrompt) ev.hint.push(bodyPrompt)
     // 收尾提醒交给 format.js 贴到最后一行（合成轮才有；普通回话仍是那句通用的）
     if (tailPrompt) ev._tail = tailPrompt
     // 私聊没有「群上文」可拉（协议端也没有私聊历史接口）：上下文来自 DSH 会话本身，

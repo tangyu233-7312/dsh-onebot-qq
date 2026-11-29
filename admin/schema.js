@@ -25,13 +25,12 @@
  */
 
 /** 秘密值的占位符：读 schema 时回显它而不是真值；把它原样写回来 = 不修改。 */
-// 默认文案的唯一真相源在 kernel/pacing.js（REPLY_DEFAULTS.prompts）。
-// 这里 import 过来给控件当 default —— 不让控制台那四个框一进来是空的：
-// 用户没改过就该看到「现在实际在用的那段话」，而不是怀疑「提示词是空的」。
+// 提示词类控件的默认文案唯一真相源在 kernel/prompt-texts.js：
+// 控制台「提示词」页的每个框都从那份注册表现生成（label / 分组 / 默认原文 / 占位符说明）。
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { REPLY_DEFAULTS } from '../kernel/pacing.js'
+import { PROMPT_TEXT_DEFS } from '../kernel/prompt-texts.js'
 
 export const SECRET_MASK = '••••••••'
 
@@ -327,33 +326,15 @@ export const CORE_CONTROLS = [
     min: 0, max: 24, step: 1, default: 7,
     hint: '几点恢复主动说话（0~24）。默认 7 点。起止相同 = 不启用静默。',
   },
-  // 主动开口的提示词（2026-10-29）：从代码里搬出来，方便改口味而不动代码。
-  // {n} = 这期间新消息条数，拼接时替换。
+  // 提示词（2026-11-29）：原来只有「主动开口 / 收尾」四个框，其余全写死在代码里。
+  // 现在所有注入文案都收进 kernel/prompt-texts.js，由下面的 PROMPT_TEXT_CONTROLS 生成到
+  // 单独的「提示词」页；这一页只留一句指路，别再放重复控件（两个入口改同一个键会互相打架）。
   {
-    key: 'pacing.reply.prompts.private', group: '主动接话', section: '提示词（可改）', type: 'text',
-    default: REPLY_DEFAULTS.prompts.private,
-    label: '私聊主动开口时给它的提示',
-    hint: '对方安静够久、它准备主动开口时，把这段话塞给模型。想加/去要求直接改这里 —— 比如不喜欢某句叮嘱就删掉。\n'
-      + '这段列了它能自己做的事（browse_groups 翻群 / watch_video 看视频 / 写空间），不想让它做哪件就删掉那半句。\n'
-      + '**「今天我做过什么、还剩多少额度」不在这段里** —— 那是内核每轮按流水账实时拼的，改这里改不到它。',
-  },
-  {
-    key: 'pacing.reply.prompts.group', group: '主动接话', section: '提示词（可改）', type: 'text',
-    default: REPLY_DEFAULTS.prompts.group,
-    label: '群聊主动开口时给它的提示',
-    hint: '群里没人叫它、它自己准备接一句时用这段。群聊默认要求「不发也在正文写一行 [不发] 原因」—— 因为群里没人点它名，只写正文等于石沉大海。私聊没有这个要求。',
-  },
-  {
-    key: 'pacing.reply.prompts.tailPrivate', group: '主动接话', section: '提示词（可改）', type: 'text',
-    default: REPLY_DEFAULTS.prompts.tailPrivate,
-    label: '私聊提示的收尾一句',
-    hint: '贴在 prompt 最后一行 —— 模型读到最后看的正是这句，比中间写十遍都管用。',
-  },
-  {
-    key: 'pacing.reply.prompts.tailGroup', group: '主动接话', section: '提示词（可改）', type: 'text',
-    default: REPLY_DEFAULTS.prompts.tailGroup,
-    label: '群聊提示的收尾一句',
-    hint: '群聊的收尾：默认强制它「不发也要写 [不发] 原因」。觉得太啰嗦可以自己放宽。',
+    key: 'info.promptTextsPage', group: '主动接话', section: '提示词（已搬到独立页）', type: 'info',
+    text: '**提示词不在这页了**：私聊/群聊主动开口的正文、两个收尾句、开头契约、唤醒标记、时间、'
+      + '「我今天的经历」、「串门特权」、视频/图片/文件/转发的系统提示 —— 全部集中到左侧「提示词」页，'
+      + '每段都能改、都能一键恢复默认。\n'
+      + '这页只留「多久主动一次 / 冷场多久 / 拆条与表情概率」这类**行为参数**。',
   },
   {
     key: 'pacing.reply.style.splitEnabled', group: '主动接话', type: 'bool', label: '拆条（先短反应再补正话）', default: true,
@@ -423,6 +404,35 @@ export const CORE_CONTROLS = [
       + '平时不用动；改错了热生效，且有配置备份可回滚。',
   },
 ]
+
+// ============================================================
+// 注册表 ①.5：「提示词」页 —— 从 kernel/prompt-texts.js 现生成
+// ============================================================
+//
+// 为什么现生成而不是在 CORE_CONTROLS 里手抄一遍：
+//   文案的**唯一真相源**在 kernel/prompt-texts.js（注入点也在那儿）。手抄一份默认原文，
+//   改代码时忘了同步，控制台就会显示一段"已经不再是实际生效文案"的旧副本（这种坑踩过）。
+// `helper` 让前端给出「↺ 恢复默认提示词」，`default` 让没改过的人看到出厂原文。
+const PROMPT_TEXT_CONTROLS = PROMPT_TEXT_DEFS.map((def) => ({
+  key: def.path || `promptTexts.${def.id}`,
+  group: '提示词',
+  section: def.section,
+  type: 'text',
+  label: def.label,
+  default: def.default,
+  helper: () => def.default,
+  hint: String(def.hint || '')
+    + (def.vars?.length
+      ? `\n占位符：${def.vars.map((v) => `{${v}}`).join(' ')}（不认识的占位符会原样保留，方便你发现写错了）`
+      : '\n这段没有占位符，原样使用。')
+    + '\n**清空这个框 = 这段不再注入**（不会偷偷补回默认句）；想恢复出厂文案点下面的「恢复默认提示词」。',
+}))
+
+// 页签顺序：把「提示词」插到「主动接话」前面（那是它最常被改的邻居）
+{
+  const at = CORE_CONTROLS.findIndex((c) => c.group === '主动接话')
+  CORE_CONTROLS.splice(at >= 0 ? at : CORE_CONTROLS.length, 0, ...PROMPT_TEXT_CONTROLS)
+}
 
 // ============================================================
 // 注册表 ②：动作按钮（需要 ops 的动作未配置时返回“本机未配置”，不是 500）
@@ -904,7 +914,7 @@ const GROUP_MERGE = {
 }
 
 /** 归并后各页的首选页签顺序（没列到的按后端首次出现顺序排在后面）。 */
-const GROUP_ORDER = ['运维', '侧车运维', '群聊', '人设与语气', '主动接话', '文件与图片', '生图', '空间日记（看自己）', '记忆', '其他']
+const GROUP_ORDER = ['运维', '侧车运维', '群聊', '人设与语气', '提示词', '主动接话', '文件与图片', '生图', '空间日记（看自己）', '记忆', '其他']
 
 /** 分组（合并后）→ 小节名。同一页里多个旧分组各自成块；没列到的用 group 当小节名。 */
 const SECTION_OF = {

@@ -6,6 +6,7 @@ import path from 'node:path'
 import video from '../plugins/video-link-read/index.js'
 import parser from '../plugins/link-parser/index.js'
 import { startSidecar } from './sidecar-fixture.mjs'
+import { renderPromptText } from '../kernel/prompt-texts.js'
 
 test('HTTP 字幕缓存：parse/read 两个方向复用，开关与登录态改变失效，字数改变复用', async t => {
   const s = await startSidecar(t)
@@ -36,7 +37,9 @@ test('HTTP 字幕缓存：parse/read 两个方向复用，开关与登录态改�
 function bot(plugin,shared,overrides={}) {
   const hooks={};const cfg=Object.fromEntries(Object.entries(plugin.configSchema).map(([k,v])=>[k,v.default]))
   Object.assign(cfg,overrides)
-  plugin.setup({cfg,shared,on:(stage,f)=>{hooks[stage]=f},log:{info(){},warn(){},debug(){},error(){}},state:{get:()=>({})},sendMedia:async()=>{},deliver:async()=>{}})
+  plugin.setup({cfg,shared,on:(stage,f)=>{hooks[stage]=f},log:{info(){},warn(){},debug(){},error(){}},state:{get:()=>({})},sendMedia:async()=>{},deliver:async()=>{},
+    // 内核给插件的能力：提示词渲染器（这里用出厂文案那份顶上，测试不需要控制台配置）
+    prompt: renderPromptText})
   return {hooks,cfg}
 }
 test('统一配置下载前同步；热改生效；搬运关闭也能直接读 BV',async t=>{

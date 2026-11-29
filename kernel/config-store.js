@@ -70,6 +70,10 @@ export function defaultConfig() {
     plugins: {},
     // 子插件配置：空对象起步，各字段默认值由插件自己的 configSchema 提供（withDefaults 补）。
     pluginConfig: {},
+    // 注入提示词的**覆盖值**（2026-11-29）：键 = kernel/prompt-texts.js 里那条 def 的 id
+    // （`promptTexts.head.first` 这类点路径），值 = 用户改过的文案。
+    // 没写的键用出厂文案；写成空串 = 这段不注入。默认留空 → 老配置零迁移。
+    promptTexts: {},
     pacing: {
       merge: {
         enabled: true,

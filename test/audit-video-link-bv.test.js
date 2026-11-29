@@ -15,6 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import plugin from '../plugins/video-link-read/index.js'
+import { renderPromptText } from '../kernel/prompt-texts.js'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 
@@ -51,6 +52,8 @@ function setup(over = {}) {
   const bot = {
     cfg,
     log: quiet,
+    // 内核给插件的能力：提示词渲染器（这里用出厂文案那份顶上）
+    prompt: renderPromptText,
     state: { get: (k) => { if (!state.has(k)) state.set(k, { lastSendAt: 0, lastInboundAt: 0, _scratch: Object.create(null) }); return state.get(k) } },
     onebot: {},
     on(stage, fn) { hooks[stage] = fn },
