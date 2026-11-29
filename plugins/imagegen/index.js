@@ -191,7 +191,7 @@ async function materializeChatImage(found, timeoutMs, tmp, protocol) {
  * 为什么需要：部分中转站只暴露 chat/completions 出图（models 里给的是 image 模型但走 chat 接口）。
  * 失败一律抛 `生图(openai-chat协议)失败：…`（调用方统一代答 + 禁止重试）。
  */
-async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, creds, tmp }) {
+async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, downloadTimeoutMs, creds, tmp }) {
   const protocol = 'openai-chat'
   const base = String(creds.baseUrl || '').replace(/\/+$/, '')
   if (!base) throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填')
@@ -203,7 +203,6 @@ async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, creds, tmp }
   }
   const body = { model: creds.model, stream: false, messages: [{ role: 'user', content }], ...extras }
   const what = refs.length ? `图生图(${refs.length}张参考)` : '生图'
-  const tc0 = Date.now()
   let res
   try {
     res = await fetchWithTimeout(`${base}/chat/completions`, {
@@ -228,8 +227,13 @@ async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, creds, tmp }
   if (!found) {
     throw protocolError(protocol, `${what}响应里没找到图片（支持 content 里的 URL/markdown/data URI、message.images[]、data[0].{url,b64_json}）`)
   }
-  // 下载/落盘只用**剩下的**预算（同上：一级内两次请求不能各自吃满一份预算）
-  return materializeChatImage(found, Math.max(5000, timeoutMs - (Date.now() - tc0)), tmp, protocol)
+  // 下载/落盘用独立的下载超时（不算进生成超时；图已出就不再换站）
+  try {
+    return await materializeChatImage(found, Math.max(5000, Number(downloadTimeoutMs) || 180000), tmp, protocol)
+  } catch (e) {
+    if (/下载/.test(String(e.message))) e.noFallback = true
+    throw e
+  }
 }
 
 /**
@@ -402,7 +406,7 @@ export function classifyTierFailure(msg) {
   const s = String(msg || '')
   // 图已经出来了、只是下载失败 —— 与"没出图"要分开说（2026-11-29 线上：Prime 55s 出图、下载又吃 90s）
   if (/生图图片下载|图片下载|下载失败/.test(s)) return '图已生成但下载失败'
-  if (/aborted due to timeout|timed?\s*out|TimeoutError|超时/i.test(s)) return '超时'
+  if (/aborted due to timeout|timed?\s*out\b|TimeoutError|超时/i.test(s)) return '超时'
   if (/not supported by any configured account|model[^]{0,40}not supported|unsupported (model|parameter)/i.test(s)) return '账号不支持这个模型'
   if (/内容审核|审核未通过|moderation|content[_\s-]?policy|safety[_\s-]?system|敏感|违规/i.test(s)) return '内容审核没过'
   if (/HTTP\s*401|unauthorized|invalid[^]{0,14}(api[_\s-]?)?key|密钥无效|鉴权失败/i.test(s)) return '密钥无效'
@@ -424,33 +428,12 @@ export function summarizeTierFailures(fails) {
 }
 
 /**
- * 给整级套一个**硬截止**（2026-11-29）。
- *
- * 为什么需要：单次 HTTP 的超时只管一次请求，而一级里可能串两次（先拿 JSON、再下载图片），
- * 线上就出现「本级预算 90 秒，实际跑了 147 秒」——第二次下载又吃了一份预算，后面的级被饿死。
- * 这里按级包一层，时间到就抛超时，绝不越过本级预算。
- */
-function withDeadline(promise, ms, label) {
-  const wait = Math.max(1000, Number(ms) || 90000)
-  let timer
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error('The operation was aborted due to timeout')
-      err.name = 'TimeoutError'
-      err.message = `${label} 超过本级预算 ${Math.round(wait / 1000)} 秒`
-      reject(err)
-    }, wait)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
-
-/**
  * 顺序降级调用：主站 → 备用1 → 备用2 …
- * 时间分配见 allocateTierBudget：**每级固定 1 分半**（可配），超时就换下一级；
- * 总预算取 max(生图总超时, 每级 × 级数)，前面卡住也不会把后面的时间吃光。
- * 注意：**超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费。
+ * 每一级只管**生成**：该级超时就换下一级；站点已经出图、只是我们要下载时，用独立的下载超时，
+ * **不换站、不重复计费**（`noFallback`）。
+ * 注意：**生成超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费。
  */
-async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierMs, tmp, log }) {
+async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierMs, downloadMs, tmp, log }) {
   const fallbackPer = Math.max(5000, Number(perTierMs) || 90000)
   // 总预算 = 每一级各自超时之和（每一级都能轮到自己那份，前面卡住也不会吃光后面）
   const total = tiers.reduce((sum, t) => sum + (Number(t.timeoutMs) || fallbackPer), 0)
@@ -462,47 +445,54 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierM
     const budget = allocateTierBudget(remaining, left, Number(tiers[i].timeoutMs) || fallbackPer)
     const t0 = Date.now()
     try {
-      const file = await withDeadline(gptGenerate({ prompt, refs, size, extras, timeoutMs: budget, creds: tiers[i].creds, tmp }), budget, tiers[i].label)
+      const file = await gptGenerate({
+        prompt, refs, size, extras, timeoutMs: budget, downloadTimeoutMs: downloadMs, creds: tiers[i].creds, tmp,
+      })
       if (i > 0 && log) log.info('[生图] ' + tiers[i].label + '出图成功（前面 ' + fails.length + ' 级失败）')
       return { file, creds: tiers[i].creds, tier: i + 1 }
     } catch (e) {
       const raw = String(e && e.message ? e.message : e).slice(0, 200)
-      fails.push({ label: tiers[i].label, reason: raw, kind: classifyTierFailure(raw) })
+      fails.push({ label: tiers[i].label, reason: raw, kind: classifyTierFailure(raw), noFallback: Boolean(e?.noFallback) })
       if (log) log.warn('[生图] ' + tiers[i].label + '失败（用时 ' + (Date.now() - t0) + 'ms / 本级预算 ' + budget + 'ms）：' + raw)
+      // 图已经在那边生成好了，只是没下回来：换站只会再花一次钱，停在这里如实报
+      if (e?.noFallback) {
+        if (log) log.warn('[生图] 图已生成但下载失败，不再换下一级（避免重复计费）')
+        break
+      }
       if (!shouldFallbackTier(e)) break
     }
   }
   // ① 给用户/模型看的短原因（中文），② 原始信息留给日志和排查
   const summary = summarizeTierFailures(fails)
   const rawAll = fails.map((x) => x.label + '：' + x.reason).join('；')
-  const err = new Error('全部生图接口都失败：' + summary + '｜原始信息：' + rawAll.slice(0, 400))
+  const noFallback = fails.some((f) => f.noFallback)
+  const err = new Error((noFallback ? '生图没完成（图已生成但没下载回来）：' : '全部生图接口都失败：')
+    + summary + '｜原始信息：' + rawAll.slice(0, 400))
   err.genSummary = summary
   err.genFails = fails
+  err.genNoFallback = noFallback
   throw err
 }
 
 
 /** openai-images 协议：文生图 JSON，图生图 multipart（重复 `image` 字段 = 多张参考，顺序即传入顺序） */
-async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, creds, tmp }) {
+async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, downloadTimeoutMs, creds, tmp }) {
+  const dlMs = Math.max(5000, Number(downloadTimeoutMs) || 180000)
   const base = String(creds.baseUrl || '').replace(/\/+$/, '')
   if (!base) throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填')
   const headers = { authorization: `Bearer ${creds.apiKey}` }
   if (!refs.length) {
     // 额外字段最后并进去：用户显式写的优先（比如关水印 {"watermark": false}）
     const body = { model: creds.model, prompt, n: 1, ...(size ? { size } : {}), ...extras }
-    const t0 = Date.now()
     const res = await fetchWithTimeout(`${base}/images/generations`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
     }, timeoutMs, '生图')
-    // 2026-11-29：一级里可能两次请求（先拿 JSON、再下载 URL），下载只能用**剩下的**预算，
-    // 否则会出现「本级预算 90s、实际 147s」把下一级挤死（Prime 那次 55s 出图 + 90s 下载 = 147s）。
-    const left = Math.max(5000, timeoutMs - (Date.now() - t0))
+    // 2026-11-29：**生成超时只管生成**；站点已经出图、只是我们要下载，就用独立的下载超时，
+    // 不占用下一级的额度，也不因为下载慢就换站重复计费。
     try {
-      return await imagegenResult(res, '生图', left, tmp)
+      return await imagegenResult(res, '生图', dlMs, tmp)
     } catch (e) {
-      if (/图片下载/.test(String(e.message))) {
-        throw new Error(`${e.message}（生成已用 ${Math.round((Date.now() - t0) / 1000)}s，下载只剩 ${Math.round(left / 1000)}s）`)
-      }
+      if (/图片下载/.test(String(e.message))) e.noFallback = true
       throw e
     }
   }
@@ -519,15 +509,11 @@ async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, cred
   })
   const what = refs.length > 1 ? `图生图(${refs.length}张参考)` : '图生图'
   // ⚠️ edits 只吃 multipart，不要给它加 content-type（浏览器/Node 会自己带 boundary）
-  const t1 = Date.now()
   const res = await fetchWithTimeout(`${base}/images/edits`, { method: 'POST', headers, body: form }, timeoutMs, what)
-  const left1 = Math.max(5000, timeoutMs - (Date.now() - t1))
   try {
-    return await imagegenResult(res, what, left1, tmp)
+    return await imagegenResult(res, what, dlMs, tmp)
   } catch (e) {
-    if (/图片下载/.test(String(e.message))) {
-      throw new Error(`${e.message}（生成已用 ${Math.round((Date.now() - t1) / 1000)}s，下载只剩 ${Math.round(left1 / 1000)}s）`)
-    }
+    if (/图片下载/.test(String(e.message))) e.noFallback = true
     throw e
   }
 }
@@ -836,7 +822,12 @@ export default {
     },
     primaryTimeoutMs: {
       type: 'int', unit: '秒', scale: 1000, default: 90, group: '生图', label: '主站超时',
-      hint: '主站最多等多久（秒），超时就换下一级。默认 90 秒（1 分半）。',
+      hint: '主站**生成**最多等多久（秒），超时就换下一级；下载图片另算（见「图片下载超时」）。',
+    },
+    downloadTimeoutMs: {
+      type: 'int', unit: '秒', scale: 1000, default: 180, group: '生图', label: '图片下载超时',
+      hint: '站点已经出图、只是我们下载图片的最长等待（秒）。**不算进每一级的生成超时**：下载再慢也不会去消耗下一级的额度。'
+        + '下载失败会直说「图已生成但下载失败」，不换站、不重复计费。',
     },
     fallback1BaseUrl: {
       type: 'str', group: '生图', section: '备用接口 1', label: 'API 地址（填到 /v1）', default: '',
@@ -1296,7 +1287,8 @@ export default {
           } else {
             const chain = await remoteGenerateChain({
               tiers: remoteTiers, prompt: finalPrompt, refs, size, extras,
-              timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90), tmp: bot.core?.tmp, log,
+              timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90),
+              downloadMs: secToMs(cfg.downloadTimeoutMs, 180), tmp: bot.core?.tmp, log,
             })
             file = chain.file
             usedCreds = chain.creds

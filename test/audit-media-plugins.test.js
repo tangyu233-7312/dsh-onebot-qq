@@ -861,8 +861,23 @@ test('备用接口：两级都填 → 第2级挂了继续第3级', async (t) => 
   assert.equal(calls.filter((c) => c.url.startsWith('https://relay3.invalid')).length, 1)
 })
 
-test('备用接口：全部失败 → 汇总各级原因，用户只收到一句代答', async (t) => {
+test('图已生成但下载失败：不换下一级，避免重复计费', async (t) => {
   const h = await bootImagegen(t, { credentials: IMG_CREDS, imagegen: FB3 })
+  const calls = installFetchMock(t, (url) => {
+    if (url.startsWith('https://example.invalid')) return jsonResponse({ data: [{ url: 'https://img.invalid/a.png' }] })
+    if (url.startsWith('https://img.invalid')) return new Response('nope', { status: 500 })
+    return jsonResponse({ data: [{ b64_json: PNG_B64 }] })
+  })
+  const tool = h.ctx._registeredTools.get('mcp__qq__generate_image')
+  await assert.rejects(
+    () => tool.execute({ prompt: '画只胖鱼', target: 'group:' + GROUP_ID }),
+    (e) => /生图没完成/.test(e.message) && /下载/.test(e.message),
+    '错误里要写清是图已生成、只是没下回来',
+  )
+  assert.equal(calls.filter((c) => c.url.startsWith('https://relay2.invalid')).length, 0, '下载失败不换站，避免重复计费')
+})
+
+test('备用接口：全部失败 → 汇总各级原因，用户只收到一句代答', async (t) => {  const h = await bootImagegen(t, { credentials: IMG_CREDS, imagegen: FB3 })
   installFetchMock(t, () => jsonResponse({ error: { message: 'all down' } }, 502))
   const tool = h.ctx._registeredTools.get('mcp__qq__generate_image')
   await assert.rejects(
