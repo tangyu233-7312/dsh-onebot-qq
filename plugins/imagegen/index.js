@@ -103,7 +103,7 @@ async function imagegenResult(res, what, timeoutMs, tmp) {
   const item = (data.data || [])[0]
   if (!item) throw new Error(`${what}响应无 data`)
   if (item.url) {
-    const rf = await fetchWithTimeout(item.url, { method: 'GET' }, timeoutMs, '图片下载')
+    const rf = await fetchWithTimeout(item.url, { method: 'GET' }, timeoutMs, '生图图片下载')
     if (!rf.ok) throw new Error(`图片下载 HTTP ${rf.status}`)
     return saveBuf(Buffer.from(await rf.arrayBuffer()), tmp)
   }
@@ -203,6 +203,7 @@ async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, creds, tmp }
   }
   const body = { model: creds.model, stream: false, messages: [{ role: 'user', content }], ...extras }
   const what = refs.length ? `图生图(${refs.length}张参考)` : '生图'
+  const tc0 = Date.now()
   let res
   try {
     res = await fetchWithTimeout(`${base}/chat/completions`, {
@@ -227,7 +228,8 @@ async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, creds, tmp }
   if (!found) {
     throw protocolError(protocol, `${what}响应里没找到图片（支持 content 里的 URL/markdown/data URI、message.images[]、data[0].{url,b64_json}）`)
   }
-  return materializeChatImage(found, timeoutMs, tmp, protocol)
+  // 下载/落盘只用**剩下的**预算（同上：一级内两次请求不能各自吃满一份预算）
+  return materializeChatImage(found, Math.max(5000, timeoutMs - (Date.now() - tc0)), tmp, protocol)
 }
 
 /**
@@ -398,6 +400,8 @@ export function shouldFallbackTier(err) {
  */
 export function classifyTierFailure(msg) {
   const s = String(msg || '')
+  // 图已经出来了、只是下载失败 —— 与"没出图"要分开说（2026-11-29 线上：Prime 55s 出图、下载又吃 90s）
+  if (/生图图片下载|图片下载|下载失败/.test(s)) return '图已生成但下载失败'
   if (/aborted due to timeout|timed?\s*out|TimeoutError|超时/i.test(s)) return '超时'
   if (/not supported by any configured account|model[^]{0,40}not supported|unsupported (model|parameter)/i.test(s)) return '账号不支持这个模型'
   if (/内容审核|审核未通过|moderation|content[_\s-]?policy|safety[_\s-]?system|敏感|违规/i.test(s)) return '内容审核没过'
@@ -486,10 +490,21 @@ async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, cred
   if (!refs.length) {
     // 额外字段最后并进去：用户显式写的优先（比如关水印 {"watermark": false}）
     const body = { model: creds.model, prompt, n: 1, ...(size ? { size } : {}), ...extras }
+    const t0 = Date.now()
     const res = await fetchWithTimeout(`${base}/images/generations`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
     }, timeoutMs, '生图')
-    return imagegenResult(res, '生图', timeoutMs, tmp)
+    // 2026-11-29：一级里可能两次请求（先拿 JSON、再下载 URL），下载只能用**剩下的**预算，
+    // 否则会出现「本级预算 90s、实际 147s」把下一级挤死（Prime 那次 55s 出图 + 90s 下载 = 147s）。
+    const left = Math.max(5000, timeoutMs - (Date.now() - t0))
+    try {
+      return await imagegenResult(res, '生图', left, tmp)
+    } catch (e) {
+      if (/图片下载/.test(String(e.message))) {
+        throw new Error(`${e.message}（生成已用 ${Math.round((Date.now() - t0) / 1000)}s，下载只剩 ${Math.round(left / 1000)}s）`)
+      }
+      throw e
+    }
   }
   const form = new FormData()
   form.append('model', creds.model)
@@ -504,8 +519,17 @@ async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, cred
   })
   const what = refs.length > 1 ? `图生图(${refs.length}张参考)` : '图生图'
   // ⚠️ edits 只吃 multipart，不要给它加 content-type（浏览器/Node 会自己带 boundary）
+  const t1 = Date.now()
   const res = await fetchWithTimeout(`${base}/images/edits`, { method: 'POST', headers, body: form }, timeoutMs, what)
-  return imagegenResult(res, what, timeoutMs, tmp)
+  const left1 = Math.max(5000, timeoutMs - (Date.now() - t1))
+  try {
+    return await imagegenResult(res, what, left1, tmp)
+  } catch (e) {
+    if (/图片下载/.test(String(e.message))) {
+      throw new Error(`${e.message}（生成已用 ${Math.round((Date.now() - t1) / 1000)}s，下载只剩 ${Math.round(left1 / 1000)}s）`)
+    }
+    throw e
+  }
 }
 
 /** 控制台「提示词优化提示词」框没填时的默认提示词（同时用于生成时兜底）。 */
