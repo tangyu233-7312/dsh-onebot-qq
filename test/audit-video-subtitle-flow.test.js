@@ -39,9 +39,7 @@ function bot(plugin,shared,overrides={}) {
   Object.assign(cfg,overrides)
   plugin.setup({cfg,shared,on:(stage,f)=>{hooks[stage]=f},log:{info(){},warn(){},debug(){},error(){}},state:{get:()=>({})},sendMedia:async()=>{},deliver:async()=>{},
     // 内核给插件的能力：提示词渲染器（这里用出厂文案那份顶上，测试不需要控制台配置）
-    prompt: renderPromptText,
-    // 工具登记同样是内核能力；这个夹具只测配置透传，登记成 noop 即可
-    registerTool() {}})
+    prompt: renderPromptText})
   return {hooks,cfg}
 }
 test('统一配置下载前同步；热改生效；搬运关闭也能直接读 BV',async t=>{

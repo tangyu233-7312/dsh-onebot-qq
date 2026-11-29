@@ -54,8 +54,6 @@ function setup(over = {}) {
     log: quiet,
     // 内核给插件的能力：提示词渲染器（这里用出厂文案那份顶上）
     prompt: renderPromptText,
-    // 这个夹具只测"链接命中与下载判定"，工具登记成 noop 即可
-    registerTool() {},
     state: { get: (k) => { if (!state.has(k)) state.set(k, { lastSendAt: 0, lastInboundAt: 0, _scratch: Object.create(null) }); return state.get(k) } },
     onebot: {},
     on(stage, fn) { hooks[stage] = fn },
