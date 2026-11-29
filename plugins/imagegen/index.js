@@ -337,6 +337,40 @@ function shouldFallbackTier(err) {
 }
 
 /**
+ * 把一条接口报错翻成**给人看的短标签**（2026-11-29）。
+ *
+ * 为什么要有它：以前失败时只对模型说"全部生图接口都失败：<原始英文>"，用户听到的却是句池里那句
+ * "画失败了…等会儿再试"，完全不知道是超时、模型不支持还是被内容审核拦了。控制台能看到原始错误，
+ * 群里看不到 —— 这里把原始错误归类成一句中文短语，**代答那句和工具错误里都用它**。
+ *
+ * 只做归类，不吞原始信息：日志和工具错误里仍保留 `reason` 原文。
+ * @param {string} msg
+ * @returns {string} 例如「超时」「账号不支持这个模型」「内容审核没过」
+ */
+export function classifyTierFailure(msg) {
+  const s = String(msg || '')
+  if (/aborted due to timeout|timed?\s*out|TimeoutError|超时/i.test(s)) return '超时'
+  if (/not supported by any configured account|model[^]{0,40}not supported|unsupported (model|parameter)/i.test(s)) return '账号不支持这个模型'
+  if (/内容审核|审核未通过|moderation|content[_\s-]?policy|safety[_\s-]?system|敏感|违规/i.test(s)) return '内容审核没过'
+  if (/HTTP\s*401|unauthorized|invalid[^]{0,14}(api[_\s-]?)?key|密钥无效|鉴权失败/i.test(s)) return '密钥无效'
+  if (/HTTP\s*429|rate[_\s-]?limit|quota|insufficient|余额不足|额度|积分/i.test(s)) return '额度或限流'
+  if (/HTTP\s*5\d\d|bad gateway|service unavailable|server error|网关/i.test(s)) return '对方服务出错'
+  if (/HTTP\s*400|HTTP\s*422|invalid request|参数|不支持该尺寸|size/i.test(s)) return '请求被对方拒绝'
+  return '失败'
+}
+
+/**
+ * 把「哪条线 + 什么原因」拼成一句话，给用户看（也进工具错误）。
+ * @param {Array<{label:string, reason?:string, kind?:string}>} fails
+ * @returns {string} 例如「主站（第2级）：超时；备用1（第3级）：账号不支持这个模型」
+ */
+export function summarizeTierFailures(fails) {
+  return (Array.isArray(fails) ? fails : [])
+    .map((f) => `${String(f.label || '接口')}：${f.kind || classifyTierFailure(f.reason)}`)
+    .join('；')
+}
+
+/**
  * 顺序降级调用：主站 → 备用1 → 备用2 …
  * 总超时按剩余级数均分（单级至少 15 秒），避免第一级卡死把后面全饿死。
  * 注意：**超时也会降级** —— 对方可能其实已经出图了，极端情况下会多计一次费，已在文档写明。
@@ -355,13 +389,19 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, timeoutM
       if (i > 0 && log) log.info('[生图] ' + tiers[i].label + '出图成功（前面 ' + fails.length + ' 级失败）')
       return { file, creds: tiers[i].creds, tier: i + 2 }
     } catch (e) {
-      const reason = String(e && e.message ? e.message : e).slice(0, 160)
-      fails.push({ label: tiers[i].label, reason })
-      if (log) log.warn('[生图] ' + tiers[i].label + '失败（' + (Date.now() - t0) + 'ms）：' + reason)
+      const raw = String(e && e.message ? e.message : e).slice(0, 200)
+      fails.push({ label: tiers[i].label, reason: raw, kind: classifyTierFailure(raw) })
+      if (log) log.warn('[生图] ' + tiers[i].label + '失败（' + (Date.now() - t0) + 'ms）：' + raw)
       if (!shouldFallbackTier(e)) break
     }
   }
-  throw new Error('全部生图接口都失败：' + fails.map((x) => x.label + '：' + x.reason).join('；'))
+  // ① 给用户/模型看的短原因（中文），② 原始信息留给日志和排查
+  const summary = summarizeTierFailures(fails)
+  const rawAll = fails.map((x) => x.label + '：' + x.reason).join('；')
+  const err = new Error('全部生图接口都失败：' + summary + '｜原始信息：' + rawAll.slice(0, 400))
+  err.genSummary = summary
+  err.genFails = fails
+  throw err
 }
 
 
@@ -1156,17 +1196,22 @@ export default {
           log.error(`[生图] ${refs.length ? '图生图' : '生图'}失败(${source === 'local' ? '本地' : usedCreds.protocol}) (${Date.now() - t0}ms, prompt=${finalPrompt.slice(0, 60)}): ${e.message}`)
           // ③ **失败就到此为止**：本插件自己如实说一句（零 token），并在错误里写明"已代答、别补话、别重试"。
           //    ⚠️ 这里**没有、也不要加**任何重试逻辑 —— 重试是模型自发行为，靠错误文案三处一起掐。
+          //    2026-11-29：用户反馈"只听得到画失败了，不知道为什么"——原来只把原始英文/控制台错误发给模型。
+          //    现在把**归类后的中文原因**（超时 / 模型不支持 / 内容审核没过…）直接拼进代答那句，
+          //    用户不用去控制台也知道是哪条线、因为什么失败；原始信息仍留在日志和工具错误里。
+          const summary = String(e?.genSummary || classifyTierFailure(e?.message))
           if (canReply) {
             const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
-            bot.deliver(genTarget, failLine).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
+            const told = summary && summary !== '失败' ? `${failLine}｜${summary}` : failLine
+            bot.deliver(genTarget, told).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
           }
           const rawReason = String(e.message || '')
           // 错误信息里带上「走的是哪条线」（chat 协议自己已带前缀，别重复拼）
           const reason = /生图\([^)]*协议\)|全部生图接口都失败/.test(rawReason) || source === 'local'
-            ? rawReason.slice(0, 300)
-            : `生图(${usedCreds.protocol}协议)失败：${rawReason.slice(0, 300)}`
-          throw new Error(`${reason}${canReply
-            ? '｜已把失败如实告诉用户，本轮不要再发任何消息，也不要重试、不要改提示词再调一次'
+            ? rawReason.slice(0, 360)
+            : `生图(${usedCreds.protocol}协议)失败：${rawReason.slice(0, 360)}`
+          throw new Error(`${reason}｜给用户的原因：${summary}${canReply
+            ? '｜已把原因发到对话里，本轮不要再发任何消息，也不要重试、不要改提示词再调一次'
             : '｜不要重试'}`)
         }
 
