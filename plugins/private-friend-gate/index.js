@@ -1,8 +1,8 @@
 /**
- * private-friend-gate — 私聊只回好友 + 临时会话一律不回（id: 'private-friend-gate', order: 20）
+ * private-friend-gate — 私聊只回好友 + 是否回临时会话（id: 'private-friend-gate', order: 20）
  *
  * 从旧机器人（`bot.py` 的 `private_ok` / 「群聊行为规范.md」§3.6）移植：
- * **私聊只回好友；陌生人、临时会话一律不回**（只记日志，连留档都不写）。
+ * **私聊只回好友；临时会话默认不回**（只记日志，连留档都不写）。临时会话要不要回由控制台开关决定。
  *
  * 为什么是独立子插件而不是塞进 `gate-wake`：
  *   · 它自己有一份缓存、一条判定链，跟门禁/唤醒没有共享状态，拆开更容易单独开关与升级；
@@ -31,8 +31,9 @@
  *   ④ **临时会话要单独拦，不能只靠好友列表**。
  *      旧机器人第一道闸是私聊事件的 `sub_type !== 'friend'`（临时会话是 `"group"`）。
  *      内核原来不透 `sub_type`，本插件只能做"好友列表"一道，行为差异是**好友从临时会话发来的消息会放行**。
- *      现在 `contracts.js` 的 `ev.subType` 有值了（`kernel/format.js` 填），默认按旧版一律拦：
- *      对方就算在好友列表里，从群里戳过来也不回。控制台可关。
+ *      现在 `contracts.js` 的 `ev.subType` 有值了（`kernel/format.js` 填），并且**做成控制台开关**
+ *      `replyTempSession`（默认关，见 configSchema）：关 = 从群里戳过来的一律不回（旧版行为）；
+ *      开 = 临时会话照常过好友列表。**别把这个开关写死在代码里** —— 用户要能在「其他」页自己拨。
  */
 
 /** 好友列表缓存 TTL：与旧机器人一致（10 分钟） */
@@ -87,11 +88,13 @@ export default {
       hint: '开：私聊只回好友列表里的人，陌生人一律不回（只记日志，连上下文都不写）。关：谁私聊都回。'
         + '注意：「临时会话」由下面单独一项控制，和这里无关。',
     },
-    blockTempSession: {
-      type: 'bool', default: true, group: '门禁',
-      label: '临时会话一律不回',
-      hint: '开：从群里戳过来的临时会话（私聊 sub_type=group）**不管是不是好友都不回**，和旧机器人一致。'
-        + '关：临时会话关掉后按下面的好友列表判断（好友的临时会话会回）。',
+    replyTempSession: {
+      type: 'bool', default: false, group: '门禁',
+      label: '回复临时会话',
+      hint: '临时会话 = 从群里戳过来的一对一私聊（私聊 sub_type=group）。'
+        + '**关（默认）：临时会话一律不回**，对方是不是好友都不回，和旧机器人一致。'
+        + '开：临时会话也回话，但仍要过下面的好友列表（只有好友 / 额外放行的 QQ 会得到回应）。'
+        + '注意：「私聊只回好友」总开关关掉时，本项不生效（那时谁私聊都回）。',
     },
     allowList: {
       type: 'group', default: [], group: '门禁',
@@ -191,8 +194,9 @@ export default {
       if (toNumList(cfg().allowList).includes(qq)) return
 
       // 临时会话：好友列表再准也不该回（旧版第一道闸；2026-11-29 事故后补上）
-      if (cfg().blockTempSession !== false && isTempSession(ev.subType)) {
-        return stop(ev, `临时会话(${ev.subType}) ${qq}（临时会话一律不回）`, 'temp-session')
+      // 控制台开关 = `replyTempSession`（默认关）。关 = 一律不回；开 = 落到下面的好友列表判定。
+      if (cfg().replyTempSession !== true && isTempSession(ev.subType)) {
+        return stop(ev, `临时会话(${ev.subType}) ${qq}（未开启「回复临时会话」）`, 'temp-session')
       }
 
       const v = verdict(qq)

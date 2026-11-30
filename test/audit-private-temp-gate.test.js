@@ -140,9 +140,9 @@ test('PRIVATE-GATE 主人临时会话放行（主人永远豁免）', async (t) 
   await waitFor(() => h.ctx._prompts.length === 1, { label: '主人临时会话进模型' })
 })
 
-test('PRIVATE-GATE blockTempSession=false：好友的临时会话按好友列表放行', async (t) => {
+test('PRIVATE-GATE replyTempSession=true：好友的临时会话按好友列表放行', async (t) => {
   const h = await bootKernel({
-    config: { ...mergeOff, pluginConfig: { 'private-friend-gate': { blockTempSession: false } } },
+    config: { ...mergeOff, pluginConfig: { 'private-friend-gate': { replyTempSession: true } } },
   })
   t.after(() => h.dispose())
   h.kernel.onebot.friendList = async () => [{ user_id: MEMBER_QQ }]
@@ -155,12 +155,12 @@ test('PRIVATE-GATE blockTempSession=false：好友的临时会话按好友列表
   const temp = privateEvent({ text: '临时会话', messageId: 23, userId: MEMBER_QQ })
   temp.sub_type = 'group'
   await emitRaw(h.kernel, temp)
-  await waitFor(() => h.ctx._prompts.length === 2, { label: '关掉临时会话拦截至后，好友临时会话放行' })
+  await waitFor(() => h.ctx._prompts.length === 2, { label: '打开「回复临时会话」后，好友临时会话放行' })
 })
 
 test('PRIVATE-GATE 没给 sub_type 的老事件：不误判成临时会话，按好友判定', async (t) => {
   const h = await bootKernel({
-    config: { ...mergeOff, pluginConfig: { 'private-friend-gate': { blockTempSession: true } } },
+    config: { ...mergeOff, pluginConfig: { 'private-friend-gate': { replyTempSession: false } } },
   })
   t.after(() => h.dispose())
   h.kernel.onebot.friendList = async () => [{ user_id: MEMBER_QQ }]
