@@ -1414,6 +1414,11 @@ window.__ModuleLoader__.load({
 		    } catch (e) { say(`读取记忆库失败：${e.message}`) }
 		  }, [call, q, scopeFilter, showForgotten])
 
+		  // 操作后刷新：先状态卡，再列表。别直接把 loadList 当 act 的回调传 ——
+		  // act 会把操作结果 r 作为第一个参数传进去，而 loadList 的第一个参数是搜索词，
+		  // 结果 q 变成 "[object Object]"，列表被筛空（2026-11-30 彻底删除后复现）。
+		  const refreshAll = async () => { await loadStatus(); await loadList() }
+
 		  useEffect(() => { loadStatus(); loadList() }, []) // 只在挂载时拉一次
 
 		  const act = async (label, payload, after) => {
@@ -1566,7 +1571,7 @@ window.__ModuleLoader__.load({
 		        key: 'imp', style: S.btn, disabled: busy2,
 		        onClick: () => {
 		          const txt = window.prompt('粘贴要导入的记忆 JSON（导出的 JSON 格式，数组）')
-		          if (txt) act('导入', { op: 'import', text: txt }, loadList)
+		          if (txt) act('导入', { op: 'import', text: txt }, refreshAll)
 		        },
 		      }, '导入 JSON'),
 		    ]),
@@ -1594,20 +1599,20 @@ window.__ModuleLoader__.load({
 		          h('button', { key: 'd', style: S.btn, disabled: busy2, onClick: () => act('查看', { op: 'get', id: m.id }, (r) => setDetail(r.item || r)) }, '为什么会被想起来'),
 		          h('button', { key: 'edit', style: S.btn, disabled: busy2, onClick: () => openEditor(m) }, '编辑'),
 		          Number(m.forgottenAt) > 0
-		            ? h('button', { key: 'r', style: S.btn, disabled: busy2, onClick: () => act('恢复', { op: 'restore', id: m.id }, loadList) }, '恢复')
-		            : h('button', { key: 'f', style: S.btn, disabled: busy2, onClick: () => act('忘掉', { op: 'forget', id: m.id }, loadList) }, '忘掉'),
+		            ? h('button', { key: 'r', style: S.btn, disabled: busy2, onClick: () => act('恢复', { op: 'restore', id: m.id }, refreshAll) }, '恢复')
+		            : h('button', { key: 'f', style: S.btn, disabled: busy2, onClick: () => act('忘掉', { op: 'forget', id: m.id }, refreshAll) }, '忘掉'),
 		          h('button', {
 		            key: 'b2', style: S.btn, disabled: busy2,
 		            onClick: () => {
 		              const v = window.prompt('新的重要性（0~1）', String(m.importance ?? 0.6))
-		              if (v != null) act('改重要性', { op: 'boost', id: m.id, importance: Number(v) }, loadList)
+		              if (v != null) act('改重要性', { op: 'boost', id: m.id, importance: Number(v) }, refreshAll)
 		            },
 		          }, '改重要性'),
 		          h('button', {
 		            key: 'p', style: Object.assign({}, S.btn, { color: '#b3261e' }), disabled: busy2,
 		            onClick: () => {
 		              const ok = window.confirm('彻底删除这一条？会先整库备份到 .revisions/，然后从库和导出里都去掉。')
-		              if (ok) act('彻底删除', { op: 'purge', id: m.id }, loadList)
+		              if (ok) act('彻底删除', { op: 'purge', id: m.id }, refreshAll)
 		            },
 		          }, '彻底删除'),
 		          h('span', { key: 'id', style: { fontSize: 11, opacity: .5 } }, m.id),

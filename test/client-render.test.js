@@ -73,3 +73,24 @@ test('记忆库每条记录都有编辑入口，打开后可改正文、标签�
   assert.equal(editCall[2].text, '旧正文')
   assert.match(editCall[2].entities, /10001: 主人/)
 })
+
+test('记忆页彻底删除后重新拉列表，不会把操作结果当搜索词（2026-11-30 回归）', async t => {
+  const schema = await bootSchema(t)
+  const item = {
+    id: 'm_purge', scope: 'private:10001', text: '要删的记忆', importance: 0.6,
+    tags: [], entities: [], memoryType: 'fact', createdAt: Date.now(), relatedIds: [],
+  }
+  const initialPage = Array(18).fill(undefined)
+  initialPage[2] = { ok: true, total: 1, filtered: 1, items: [item] }
+  initialPage[3] = '' // q（组件第一个 hook 是 useCallback(call)，所以 data=1 / list=2 / q=3）
+  const rendered = renderClientPage({ tab: 'group:记忆', schema, page: initialPage })
+  const purge = findElement(rendered.tree, n => n.type === 'button' && textOfNode(n) === '彻底删除')
+  assert.ok(purge, '页面上应有彻底删除按钮')
+  await purge.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0)) // onClick 没返回 act 的 Promise，等异步刷新跑完
+  const listCalls = rendered.requests.filter(([, endpoint, payload]) => endpoint === 'mem' && payload?.op === 'list')
+  assert.ok(listCalls.length >= 1, '删除后应重新拉列表')
+  const last = listCalls[listCalls.length - 1][2]
+  assert.equal(typeof last.q, 'string', 'q 必须是字符串，不能是操作结果对象')
+  assert.equal(last.q, '', '删除后应清空搜索词再拉列表')
+})

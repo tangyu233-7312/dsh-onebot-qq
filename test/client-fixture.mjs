@@ -5,7 +5,7 @@ const ROOT = path.join(import.meta.dirname, '..')
 function loadClient(react) {
   const src = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
   let entry = null
-  const win = { __ModuleLoader__: { load: (m) => { entry = m } }, addEventListener() {}, removeEventListener() {} }
+  const win = { __ModuleLoader__: { load: (m) => { entry = m } }, addEventListener() {}, removeEventListener() {}, confirm: () => true, prompt: () => null, alert: () => {} }
   const fn = new Function('window', 'document', 'navigator', 'localStorage', 'setTimeout', 'clearTimeout', 'fetch', src)
   fn(win, { addEventListener() {}, createElement() {} }, {}, {}, () => {}, () => {}, async () => ({ ok: true, json: async () => ({}) }))
   assert.ok(entry && typeof entry.factory === 'function', 'client.js 应当通过 __ModuleLoader__ 声明 factory')
