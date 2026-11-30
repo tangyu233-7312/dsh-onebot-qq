@@ -476,6 +476,9 @@ export function normalizeEvent(rawEvent, selfId, adminQq = null) {
       isMaster: adminQq != null && String(uid) === String(adminQq),
     },
     time: rawEvent.time ? Number(rawEvent.time) * 1000 : Date.now(),
+    // 私聊的 sub_type 是 friend / group(群临时会话) / discuss；群消息是 normal / anonymous / notice。
+    // 通知事件的 sub_type 是戳一戳那种语义（已在 _scratch.notice.subType），别混进来。
+    subType: isNotice ? '' : String(rawEvent.sub_type ?? ''),
     text: x.text,
     rawSegments: x.rawSegments,
     mentionedSelf: x.mentioned,
@@ -524,13 +527,20 @@ export function buildPromptText(ev, opts = {}) {
     : ev.wake?.kind === 'followup' ? `${t('wake.followup')} `
       : ev.wake?.kind === 'proactive' ? `${t('wake.proactive')} `
           : ev.wake?.kind === 'welcome' ? `${t('wake.welcome')} ` : ''
-  // 群里必须带说话人+QQ：同名/近名的人靠号码才能分开（否则会把 A 说的话安到 B 头上）
+  // 说话人前缀 **群聊和私聊都要带**：
+  //   · 群里同名/近名的人靠号码才能分开（否则会把 A 说的话安到 B 头上）；
+  //   · 私聊更要带：人设「认号认主人」靠的就是 `[名字(QQ:号)]` 这个形状，不给号码它只能按
+  //     「私聊 = 主人」猜 —— 2026-11-29 陌生人的群临时会话被叫「主人」就是这么来的。
   // 主动接话轮/入群欢迎轮的"触发"不是某个人发的消息 → 不挂说话人前缀，避免凭空出现一个空名字
+  const synth = ev.wake?.kind === 'proactive' || ev.wake?.kind === 'welcome'
   const speakerName = senderNameOf(ev.sender, ev.sender?.qq)
   const speakerQq = Number(ev.sender?.qq)
   const speakerTag = speakerQq > 0 ? `${speakerName}(QQ:${speakerQq})` : speakerName
-  const speaker = ev.isGroup && ev.wake?.kind !== 'proactive' && ev.wake?.kind !== 'welcome'
-    ? `[${speakerTag}]: ` : ''
+  const speaker = !synth && speakerTag ? `[${speakerTag}]: ` : ''
+  // 私聊对象不是主人时补一句（文案在控制台「提示词 → 每次回话的骨架」，清空 = 不注入）：
+  // 人设写着「只认一个主人」，但模型对「号码 ≠ 主人 QQ」并不可靠，明说一句成本最低。
+  const notMaster = !ev.isGroup && !synth && speakerQq > 0 && ev.sender?.isMaster !== true
+    ? `\n${t('identity.privateNotMaster')}`.trimEnd() : ''
   const quote = opts.quoteText ? `\n\n[引用]\n${opts.quoteText}` : ''
   const fileHint = opts.fileHint ? `\n${opts.fileHint}` : ''
   const cardHint = ev.cards?.length ? `\n[卡片] ${ev.cards.join(' ')}` : ''
@@ -552,5 +562,6 @@ export function buildPromptText(ev, opts = {}) {
   // 它自己带了「[提醒: …]」就整句用它，否则补上前缀；**配成空串 = 这轮不带收尾句**（不是悄悄补默认值）
   const tail = rawTail ? (rawTail.startsWith('[') ? '\n' + rawTail : '\n[提醒: ' + rawTail + ']') : ''
   // 双保险：拼好的 prompt 再兜一道合法化 —— 历史里只要带一个孤立代理，上游就整轮 400
-  return toWellFormedText(head + wakeMark + speaker + (ev.text || '') + fileHint + quote + cardHint + imgHint + ctx + hints + tail)
+  return toWellFormedText(head + wakeMark + speaker + (ev.text || '') + fileHint + quote + cardHint
+    + imgHint + ctx + notMaster + hints + tail)
 }

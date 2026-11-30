@@ -1,31 +1,38 @@
 /**
- * private-friend-gate — 私聊只回好友（id: 'private-friend-gate', order: 20）
+ * private-friend-gate — 私聊只回好友 + 临时会话一律不回（id: 'private-friend-gate', order: 20）
  *
  * 从旧机器人（`bot.py` 的 `private_ok` / 「群聊行为规范.md」§3.6）移植：
- * **私聊只回好友**；陌生人、临时会话一律不回（只记日志，连留档都不写）。
+ * **私聊只回好友；陌生人、临时会话一律不回**（只记日志，连留档都不写）。
  *
  * 为什么是独立子插件而不是塞进 `gate-wake`：
  *   · 它自己有一份缓存、一条判定链，跟门禁/唤醒没有共享状态，拆开更容易单独开关与升级；
  *   · 这样它是**纯新增目录**，不用改动作者原有的任何文件 —— 方便整包发给作者评审。
  *
- * 两条纪律（写代码时踩过，别改回去）：
+ * 四条纪律（写代码时踩过，别改回去）：
  *
  *   ① **`pre-gate` 里只查表，绝不 await 网络**。
- *      `pre-gate` 是 fail-closed 阶段（`kernel/state-pipeline.js:159-163`：插件抛错 = 这条消息被拦下）。
+ *      `pre-gate` 是 fail-closed 阶段（`kernel/state-pipeline.js:169-197`：插件抛错 = 这条消息被拦下）。
  *      如果在里面 await `onebot.friendList()`，协议端一超时就抛错 → **全部私聊被一起静默**，
- *      正是旧版特意避免的事故。所以：`passive-tap`（fail-open）负责刷新，`pre-gate` 只做纯查表。
+ *      正是旧版特意避免的事故。所以：`passive-tap` 和本插件的定时器负责刷新，`pre-gate` 只做纯查表。
  *
  *   ② **好友列表为空 = 拉取失败，按"不知道"放行**。
- *      `onebot.friendList()` 在异常时 catch 掉了、返回 `[]`（`kernel/onebot-adapter.js:421-431`），
+ *      `onebot.friendList()` 在异常时 catch 掉了、返回 `[]`（`kernel/onebot-adapter.js:596-606`），
  *      跟"真的没有好友"分不开。空列表一律不拦人 —— 宁可放过，也不因为协议端抖一下就把所有人拉黑。
  *
- * 已知能力缺口（不是 bug，是内核没透出来）：
- *   旧版第一道闸是私聊事件的 `sub_type !== 'friend'`（临时会话是 `"group"`）。
- *   但 `kernel/format.js:445-459` 建 `ev.sender` 时只带 `qq/name/card/isMaster`，
- *   `ev` 上也没有 `sub_type` → 插件拿不到。所以这里只做"好友列表"这一道
- *   （旧版自己也说：「好友列表才是真凭据」）。
- *   行为差异：**好友从临时会话发来的消息，本插件会放行**（旧版会拦）。
- *   要补这条，需要内核把 `sub_type` 透到 `ev` 上（约 2 行），届时本插件加个判断即可。
+ *   ③ **缓存必须自己带节拍刷新（2026-11-30 补）**。
+ *      原来只在 `passive-tap` 里刷新，于是有两个洞，线上都踩到了：
+ *        · 进程刚起来 → 缓存空 → 第一条私聊必判"不知道" → 放行；
+ *        · 私聊安静超过 `STALE_MS`（30 分钟）→ 缓存算过期 → **下一个陌生人的第一条私聊直接放行**
+ *          （2026-11-29 19:48 那个陌生人的群临时会话就是这么进来的，见
+ *          `06-任务/临时会话回复排查-20261130/排查结论.md`）。
+ *      现在改成：起来 20 秒后拉一次，之后每分钟 tick 一次（`refresh()` 内部按 `cacheMin` 与失败重试
+ *      自己限流，不会把协议端打爆）。定时器走 `bot.onDispose` 注销，否则插件热重载会叠实例。
+ *
+ *   ④ **临时会话要单独拦，不能只靠好友列表**。
+ *      旧机器人第一道闸是私聊事件的 `sub_type !== 'friend'`（临时会话是 `"group"`）。
+ *      内核原来不透 `sub_type`，本插件只能做"好友列表"一道，行为差异是**好友从临时会话发来的消息会放行**。
+ *      现在 `contracts.js` 的 `ev.subType` 有值了（`kernel/format.js` 填），默认按旧版一律拦：
+ *      对方就算在好友列表里，从群里戳过来也不回。控制台可关。
  */
 
 /** 好友列表缓存 TTL：与旧机器人一致（10 分钟） */
@@ -34,6 +41,10 @@ const CACHE_TTL_MS = 10 * 60 * 1000
 const RETRY_MS = 60 * 1000
 /** 缓存"彻底过期"的上限：超过 3 个 TTL 还没刷新成功，就当不知道（放行） */
 const STALE_MS = CACHE_TTL_MS * 3
+/** 定时器节拍：只负责"到点催一下"，真正隔多久拉一次由 refresh() 按 cacheMin 决定 */
+const TICK_MS = 60 * 1000
+/** 首次预热延迟：等 OneBot 连上再打接口 */
+const WARMUP_MS = 20 * 1000
 
 /**
  * 缓存放 `bot.state`（所有子插件共享的那一个对象），**不开模块级 Map**：
@@ -54,6 +65,16 @@ const toNumList = (v) => {
     .filter((n) => Number.isInteger(n) && n > 0)
 }
 
+/**
+ * 这条私聊是不是"群临时会话 / 讨论组临时会话"。
+ * OneBot v11 的私聊 `sub_type`：`friend`（好友）｜`group`（群临时会话）｜`discuss`｜`other`。
+ * 空串 = 协议端没给（老版本/事件重建），**不当临时会话**，免得凭空把正常私聊全拦掉。
+ */
+const isTempSession = (subType) => {
+  const s = String(subType || '')
+  return Boolean(s) && s !== 'friend'
+}
+
 export default {
   id: 'private-friend-gate',
   title: '私聊只回好友',
@@ -63,14 +84,20 @@ export default {
     enabled: {
       type: 'bool', default: true, group: '门禁',
       label: '私聊只回好友',
-      hint: '开：私聊只回好友列表里的人，陌生人 / 临时会话一律不回（只记日志，连上下文都不写）。'
-        + '关：谁私聊都回。',
+      hint: '开：私聊只回好友列表里的人，陌生人一律不回（只记日志，连上下文都不写）。关：谁私聊都回。'
+        + '注意：「临时会话」由下面单独一项控制，和这里无关。',
+    },
+    blockTempSession: {
+      type: 'bool', default: true, group: '门禁',
+      label: '临时会话一律不回',
+      hint: '开：从群里戳过来的临时会话（私聊 sub_type=group）**不管是不是好友都不回**，和旧机器人一致。'
+        + '关：临时会话关掉后按下面的好友列表判断（好友的临时会话会回）。',
     },
     allowList: {
       type: 'group', default: [], group: '门禁',
       label: '额外放行的 QQ（不是好友也让聊）',
       hint: 'QQ 号列表（逗号分隔）。比如自己的小号、还没通过好友验证的人。'
-        + '主人私聊本来就永远放行，不用写在这里。',
+        + '主人私聊本来就永远放行，不用写在这里。写在这里的 QQ 连临时会话也放行。',
     },
     failOpen: {
       type: 'bool', default: true, group: '门禁',
@@ -81,7 +108,8 @@ export default {
     cacheMin: {
       type: 'int', default: 10, min: 1, max: 120, step: 1, group: '门禁',
       label: '好友列表缓存（分钟）',
-      hint: '隔多久重新拉一次协议端的好友列表。太短会给协议端添压力，太长则刚加的好友要等一会儿才认。',
+      hint: '隔多久重新拉一次协议端的好友列表（本插件自带定时刷新，不依赖有没有人说话）。'
+        + '太短会给协议端添压力，太长则刚加的好友要等一会儿才认。',
     },
   },
 
@@ -127,14 +155,32 @@ export default {
       }
     }
 
-    // ── ① passive-tap：刷新缓存（fail-open，绝不阻塞主链） ──
+    /** 定时器里的"催一下"：关掉插件就不打接口 */
+    const tick = () => {
+      if (cfg().enabled === false) return
+      refresh().catch(() => {})
+    }
+
+    // ── ① passive-tap：有私聊就顺手刷新（fail-open，绝不阻塞主链） ──
     bot.on('passive-tap', (ev) => {
       if (cfg().enabled === false) return
       if (ev.isGroup) return
       refresh().catch(() => {})
     })
 
-    // ── ② pre-gate：纯查表判定（fail-closed 阶段，所以这里不许有 await） ──
+    // ── ② 定时预热（纪律 ③）：不依赖有没有人说话 ──
+    // 首次等 OneBot 连上；之后每分钟 tick，refresh() 内部按 cacheMin / RETRY_MS 自己限流。
+    // `unref()` 只为"别为了一个门禁缓存拖住进程退出"（裸跑脚本/测试时）。
+    const warmup = setTimeout(tick, WARMUP_MS)
+    const beat = setInterval(tick, TICK_MS)
+    warmup.unref?.()
+    beat.unref?.()
+    bot.onDispose?.(() => {
+      clearTimeout(warmup)
+      clearInterval(beat)
+    })
+
+    // ── ③ pre-gate：纯查表判定（fail-closed 阶段，所以这里不许有 await） ──
     bot.on('pre-gate', (ev) => {
       if (cfg().enabled === false) return
       if (ev.isGroup) return
@@ -143,6 +189,11 @@ export default {
       if (!Number.isInteger(qq) || qq <= 0) return
       if (ev.sender?.isMaster === true) return          // 主人永远放行
       if (toNumList(cfg().allowList).includes(qq)) return
+
+      // 临时会话：好友列表再准也不该回（旧版第一道闸；2026-11-29 事故后补上）
+      if (cfg().blockTempSession !== false && isTempSession(ev.subType)) {
+        return stop(ev, `临时会话(${ev.subType}) ${qq}（临时会话一律不回）`, 'temp-session')
+      }
 
       const v = verdict(qq)
       if (v === 'friend') return
@@ -156,11 +207,14 @@ export default {
       return stop(ev, `私聊非好友 ${qq}（只回好友）`)
     })
 
-    /** 拦下：不回、不进模型、不写留档（pre-gate 的 stopped 语义） */
-    function stop(ev, why) {
+    /**
+     * 拦下：不回、不进模型、不写留档（pre-gate 的 stopped 语义）。
+     * `reason` 只进 stopReason，方便自检/排障一眼分清是「非好友」还是「临时会话」。
+     */
+    function stop(ev, why, reason = 'not-friend') {
       bot.log.info(`[私聊门禁] ${why}`)
       ev.stopped = true
-      ev.stopReason = 'private-friend-gate:not-friend'
+      ev.stopReason = `private-friend-gate:${reason}`
     }
   },
 }

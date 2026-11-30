@@ -72,6 +72,16 @@ export const PROMPT_TEXT_DEFS = [
     default: '[关键词:{keyword}]',
   },
   {
+    id: 'identity.privateNotMaster',
+    section: '每次回话的骨架',
+    label: '私聊对象不是主人时补一句',
+    vars: [],
+    hint: '只在**非主人的私聊**里注入（主人私聊、群聊都不注入）。人设写着「只认一个主人」，'
+      + '但私聊里对方只有一句 `[名字(QQ:号)]` 前缀，模型对「号码 ≠ 主人 QQ」并不可靠 —— '
+      + '2026-11-29 一个陌生人的群临时会话就被叫成「主人」。清空 = 不注入。',
+    default: '[对方不是主人：按昵称称呼，别叫主人 / 老大 / 老板]',
+  },
+  {
     id: 'wake.followup',
     section: '每次回话的骨架',
     label: '唤醒标记 · 接上条',

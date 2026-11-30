@@ -55,6 +55,9 @@ export function createEvent(init) {
     messageId: init.messageId ?? null,
     sender: init.sender,                // { qq:number, name:string, card:string|null, isMaster:boolean }
     time: init.time ?? Date.now(),
+    // OneBot 原始 sub_type（只读）：群消息是 normal/anonymous/notice，私聊是 friend / group / discuss。
+    // **私聊里 group = 群临时会话**（旧机器人靠它拦「非好友的临时会话」），门禁要用，别丢。
+    subType: String(init.subType ?? ''),
 
     // ── 内容（归一化后的只读快照） ─────────────────────────────
     text: init.text ?? '',              // 已剥掉 @本机器人 与 CQ 码的纯正文
