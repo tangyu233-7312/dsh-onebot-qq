@@ -834,8 +834,9 @@ export default {
 
         // 标记「看过」：不管它写没写，视频是真的看了，避免下次又挑同一条
         st.seen = { ...(st.seen || {}), [video.bvid]: now() }
-        // 跨会话台账：不管它写没写感想，视频是真的看了（写成一行，私聊里的它也能知道）
-        logSelf({
+        // 跨会话台账：只在「没交感想 / 决定不写」时补一条；正常看完由下面记完整感想。
+        // 不要在这里先记「开始看」——同一次观看会写两条，「我今天的经历」里就重复了。
+        const logWatchedNoThought = () => logSelf({
           what: '看了 B 站视频「' + String(video.title || video.bvid).slice(0, 40) + '」',
           why: trigger === 'self' ? '我自己想看的' : (trigger === 'master' ? '主人让我看的' : (trigger === 'timer' ? '到点自己看的' : '手动触发')),
           where: '私聊',
@@ -855,12 +856,14 @@ export default {
         pending = null
         if (!got) {
           st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: false, reason: turn.timeout ? 'timeout' : 'no_report' })
+          logWatchedNoThought()
           save(st)
           log.warn('[看视频的地方] 看完了但它没交感想（' + (turn.timeout ? '超时' : '只回了话没调工具') + '）—— 不打扰主人')
           return { ok: false, reason: 'no_report' }
         }
         if (got.kind === 'skip') {
           st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: true, reason: 'skip:' + String(got.reason || '').slice(0, 80) })
+          logWatchedNoThought()
           save(st)
           log.info('[看视频的地方] 它决定不写这条（' + String(got.reason || '未说原因').slice(0, 60) + '）—— 不打扰主人')
           return { ok: true, skipped: true }

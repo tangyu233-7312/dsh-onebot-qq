@@ -153,6 +153,11 @@ test('跑一次：挑视频 → 抽帧 → 交感想 → 发给主人私聊', as
     const watched = s.selfLogRows.find(row => row.thought)
     assert.match(watched.what, /看完了/)
     assert.match(watched.thought, /街道/, '经历应包含完整感想')
+    assert.equal(
+      s.selfLogRows.filter(row => String(row.kind) === 'watch').length,
+      1,
+      '正常看完只记一条，别再另记「开始看」',
+    )
   } finally { s.restore() }
 })
 
@@ -602,8 +607,8 @@ test('WATCH-READ 翻自己看过的视频：给完整感想，并能带出当时
     // ② watch_read 要把感想原文带出来 + 帧路径
     const r = await s.tools.watch_read.execute({})
     assert.equal(r.ok, true)
-    // 跑一次会记两条 watch（「看了」+「看完了」），只有后者带感想；
-    // 工具按「有没有感想」把没写的那条也算一次看过，所以按 bvid 找带感想的就行。
+    // 正常看完只记一条（「看完了」），不再先记「看了」；
+    // watch_read 按 bvid 找带感想的即可。
     const mine = r.items.filter((it) => it.bvid === watched.bvid && /街道/.test(it.thought))
     assert.equal(mine.length, 1, '刚看的那一条要能查到，且带完整感想原文')
     assert.ok(r.items[0].frames.length >= 1, '带上当时抽的帧')
