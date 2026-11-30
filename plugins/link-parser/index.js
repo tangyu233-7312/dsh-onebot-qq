@@ -65,7 +65,7 @@ const CARD_SKIP_KEYS = /^(icon|preview|image|imageUrl|cover|coverUrl|thumb|thumb
 const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)(\?|#|$)/i
 
 /** 从任意字符串里抠第一个 http(s) 链接（卡片 JSON 里的 `/` 是转义过的 `\/`） */
-export function firstUrl(value) {
+function firstUrl(value) {
   const s = String(value || '').replace(/\\\//g, '/')
   const m = s.match(/https?:\/\/[^\s"'<>\\\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/)
   return m ? m[0].replace(URL_TAIL_RE, '') : null
@@ -110,14 +110,14 @@ export function extractCardUrl(card) {
 }
 
 /** 秒 → "5:19"（**向下取整**：319.9 秒显示 5:19，跟平台自己显示的一致） */
-export function fmtDuration(sec) {
+function fmtDuration(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0))
   const m = Math.floor(s / 60)
   return `${m}:${String(s % 60).padStart(2, '0')}`
 }
 
 /** 拼一条简短说明（平台 + 标题 + 作者/时长）。标题可能很长（抖音 desc 是整段），按预算截断。 */
-export function buildCaption(d, maxChars = 80) {
+function buildCaption(d, maxChars = 80) {
   const head = d.platformName ? `【${d.platformName}】` : ''
   let title = String(d.title || '').replace(/\s+/g, ' ').trim()
   if (title.length > maxChars) title = `${title.slice(0, maxChars)}…`

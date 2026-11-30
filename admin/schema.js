@@ -87,7 +87,7 @@ const HIDDEN_PLUGIN_FIELDS = {
  * @property {string} [text]  `type:'info'` 的说明正文（原样给前端，不参与读写）
  * @property {string[]} [suggestions] str 控件的输入建议（前端渲染成 datalist）
  */
-export const CORE_CONTROLS = [
+const CORE_CONTROLS = [
   // ── 群聊页顶部：主人 QQ（全局唯一身份）──────────────────────
   {
     key: 'adminQq', group: '群聊', type: 'int', label: '主人 QQ',
@@ -592,7 +592,7 @@ function safePacing(kernel) {
 }
 
 /** 控制台「运维」页要渲染的动作按钮（过滤隐藏项；confirm 透传给前端二次确认）。 */
-export function visibleActions() {
+function visibleActions() {
   return ACTIONS.filter((a) => !a.hidden).map((a) => ({
     id: a.id,
     group: a.group,
@@ -744,7 +744,7 @@ function pluginEntries(kernel) {
 }
 
 /** 注册表全量（核心 + 子插件）。 */
-export function allControls(kernel) {
+function allControls(kernel) {
   return [...coreEntries(), ...pluginEntries(kernel)]
 }
 
@@ -795,7 +795,7 @@ function panelValue(entry, rawConfig, kernel) {
 }
 
 /** 按注册项的类型/范围归一**面板值**（不做 scale 换算 —— 换算在 writeValue 里一次性做）。 */
-export function coercePanel(entry, raw) {
+function coercePanel(entry, raw) {
   const key = entry.key
   if (entry.type === 'info') throw new Error(`${key} 是说明块，不能写值`)
   if (entry.type === 'bool') {
@@ -942,7 +942,7 @@ const SECTION_OF = {
 }
 
 /** 原来的分组名 → 合并后的页名（没在表里的原样返回）。 */
-export function mergedGroupOf(group) {
+function mergedGroupOf(group) {
   const g = String(group || '')
   if (OTHER_GROUPS.has(g)) return OTHER_LABEL
   return GROUP_MERGE[g] || g
@@ -952,7 +952,7 @@ export function mergedGroupOf(group) {
  * 某一项在它所属页里的小节名（= 折叠块标题）。
  * 入参是**合并后**的页名与原分组名；两者相同时用 SECTION_OF 给个更像人话的块名。
  */
-export function sectionOf(mergedPage, originalGroup) {
+function sectionOf(mergedPage, originalGroup) {
   const key = String(originalGroup || '')
   if (SECTION_OF[key]) return SECTION_OF[key]
   return String(mergedPage || key)

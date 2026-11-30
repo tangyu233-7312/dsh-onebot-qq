@@ -22,7 +22,7 @@ import { pathToFileURL } from 'node:url'
 import { resolveDataDir, resolveDshHome } from '../platform/paths.js'
 
 /** 运维能力接口的固定方法名（缺哪个就留 null）。 */
-export const OPS_METHODS = [
+const OPS_METHODS = [
   'selfcheck',        // 离线自检：() => {ok, pass, fail, total, lines, message}
   'systemdProbe',     // 服务探针：() => {服务名: 'active'|'inactive'|...}（Windows 站点不实现）
   'cleanup',          // 清理临时文件：({confirm}) => {previewLines, message}
@@ -32,14 +32,14 @@ export const OPS_METHODS = [
 ]
 
 /** 空实现：接口齐全、值全 null。 */
-export function emptyOps() {
+function emptyOps() {
   const ops = { configured: false, file: '', error: '' }
   for (const name of OPS_METHODS) ops[name] = null
   return ops
 }
 
 /** 运维实现文件路径：`DSH_QQ_OPS` 优先，否则默认目录下的 ops.local.mjs（兼容旧名目录）。 */
-export function resolveOpsFile({ env = process.env } = {}) {
+function resolveOpsFile({ env = process.env } = {}) {
   const configured = String(env.DSH_QQ_OPS || '').trim()
   if (configured) return path.resolve(configured)
   const home = resolveDshHome(env)

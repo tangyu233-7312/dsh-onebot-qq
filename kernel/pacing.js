@@ -119,7 +119,7 @@ export const REPLY_DEFAULTS = {
 }
 
 /** 合批默认参数（与 config-store v2 的默认配置对齐） */
-export const MERGE_DEFAULTS = {
+const MERGE_DEFAULTS = {
   enabled: true,
   windowMs: 2000,         // 冷清时（上一条隔了很久）窗口 —— 单条提问要快
   windowActiveMs: 4000,   // 对话进行中（上一条 ≤ activeGapMs）等更久，收得住连发
@@ -129,7 +129,7 @@ export const MERGE_DEFAULTS = {
 }
 
 /** 兴趣分：把一条群消息按权重算成 0~1 的"值得接吗"（纯函数，自检直接用） */
-export function scoreFeatures(f = {}, weights = REPLY_DEFAULTS.weights) {
+function scoreFeatures(f = {}, weights = REPLY_DEFAULTS.weights) {
   const w = { ...REPLY_DEFAULTS.weights, ...(weights || {}) }
   const logit = num(w.intercept, -1.2)
     + num(w.mentionBot, 0) * (f.mentionBot ? 1 : 0)
@@ -145,7 +145,7 @@ export function scoreFeatures(f = {}, weights = REPLY_DEFAULTS.weights) {
 }
 
 /** 语境敏感度 → 触发门槛：0% = 0.15（几乎来什么接什么）；50% = 0.50；100% = 0.85（很挑） */
-export function thresholdForSensitivity(sensitivity) {
+function thresholdForSensitivity(sensitivity) {
   return Math.max(0, Math.min(0.95, 0.15 + 0.7 * clamp01(sensitivity)))
 }
 

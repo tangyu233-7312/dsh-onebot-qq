@@ -37,7 +37,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SCRIPT_TTS = path.join(HERE, 'scripts', 'tts_say.py')
 const SCRIPT_SILK = path.join(HERE, 'scripts', 'audio2silk.py')
   /** A2 的声音定义（2026-10 实测选定）：TTS 底音色 冰糖 + pitch+2 → f0≈280Hz，再交给 RVC 换成音色模型。 */
-export const DEFAULT_INSTRUCT =
+const DEFAULT_INSTRUCT =
   '语速轻快，比平时快一点，语调活泼上扬，句尾习惯上翘，透着股机灵和小得意，'
   + '像机灵的小女孩一口气说完一件让她骄傲的事。不要平稳播报的腔调。'
   + '说话带一点小孩子气的稚嫩感，像年纪更小的小女孩，声音小巧清脆。'
@@ -46,7 +46,7 @@ export const DEFAULT_INSTRUCT =
 const TAG_PAREN = /[（(][^\s）)]{1,8}[）)]/g
 const TAG_SQUARE = /\[[^\]]{1,8}\]/g
 
-export function splitText(text, keepTags = true) {
+function splitText(text, keepTags = true) {
   const raw = String(text ?? '')
   const display = raw.replace(TAG_SQUARE, '').replace(TAG_PAREN, '')
     .replace(/[ \t]{2,}/g, ' ').trim()
@@ -64,7 +64,7 @@ function scratchOf(bot, chatKey) {
  *  必须在能力包目录里执行；不传 cwd 会报 Command failed，而 stderr 里只有一堆 fairseq 日志，
  *  看不出是路径问题。
  */
-export async function runPy(py, args, { timeoutMs = 600_000, cwd } = {}) {
+async function runPy(py, args, { timeoutMs = 600_000, cwd } = {}) {
   try {
     const { stdout, stderr } = await pexec(py, args, {
       timeout: timeoutMs, maxBuffer: 64 << 20, cwd,
@@ -87,7 +87,7 @@ export async function runPy(py, args, { timeoutMs = 600_000, cwd } = {}) {
 }
 
 /** 在曲库里模糊找歌：整名匹配 → 包含匹配。 */
-export function findSong(dir, query) {
+function findSong(dir, query) {
   let files = []
   try {
     files = fs.readdirSync(dir).filter(f => /\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f))
@@ -119,7 +119,7 @@ const AUDIO_EXT = /\.(mp3|wav|flac|m4a|ogg|aac)$/i
  * Node 进程不继承这个设置，而 B 站搜索接口无代理会稳定 412，所以得自己拿。
  * 返回值形如 "127.0.0.1:7897"；没开代理返回空串。
  */
-export function detectSystemProxy() {
+function detectSystemProxy() {
   if (process.platform !== 'win32') return ''
   try {
     const out = execFileSync('reg', [
@@ -139,7 +139,7 @@ export function detectSystemProxy() {
 }
 
 /** 代理参数：配置优先，其次系统代理，都没有就空。 */
-export function proxyArg(cfg) {
+function proxyArg(cfg) {
   const custom = String(cfg?.biliProxy || '').trim()
   const host = custom || detectSystemProxy()
   if (!host) return []
@@ -152,7 +152,7 @@ export function proxyArg(cfg) {
  * 取入站文件的字节。逻辑照抄 file-transfer 的 fetchFileBytes（那套已被真机验证）：
  *   · url 是本地缓存路径 → 直接读；· url 是 http → 下载；· 只有 fileId → 回 NapCat 溯源。
  */
-export async function fetchRemote(bot, f, timeoutMs = 180_000) {
+async function fetchRemote(bot, f, timeoutMs = 180_000) {
   const src = String(f?.url || f?.path || '')
   if (src && fs.existsSync(src)) return fs.readFileSync(src)
   if (/^https?:\/\//.test(src)) {
@@ -175,7 +175,7 @@ export async function fetchRemote(bot, f, timeoutMs = 180_000) {
 
 
 /** 曲库目录：配置优先，留空用 <dataDir>/music_mp3（用户指定的默认位置）。 */
-export function musicDirOf(cfg, core) {
+function musicDirOf(cfg, core) {
   const custom = String(cfg?.musicDir || '').trim()
   if (custom) return custom
   const base = String(core?.dataDir || process.env.DSH_HOME || '').trim()
@@ -215,7 +215,7 @@ export function ytdlpCmd(py) {
   return { cmd: py, prefix: ['-m', 'yt_dlp'] }
 }
 
-export async function searchBili(py, keyword, limit = 5, proxy = []) {
+async function searchBili(py, keyword, limit = 5, proxy = []) {
   const yt = ytdlpCmd(py)
   const { stdout } = await pexec(yt.cmd, [
     ...yt.prefix, '--dump-json', '--no-warnings', '--no-playlist',
@@ -239,7 +239,7 @@ export async function searchBili(py, keyword, limit = 5, proxy = []) {
 }
 
 /** 给候选打分：纯音频 > MV，正常歌长 > 合集/切片。抽出来给「逐个试」排序复用。 */
-export function scoreBili(v) {
+function scoreBili(v) {
   const t = Number(v?.duration) || 0
   let score = 0
   // MV 版常带对白/环境音，分离时会一起吞进 vocals 轨
@@ -253,7 +253,7 @@ export function scoreBili(v) {
 }
 
 /** 用 yt-dlp 下 B 站音频到曲库。返回落地文件路径。 */
-export async function downloadBili(py, bvid, dir, proxy = []) {
+async function downloadBili(py, bvid, dir, proxy = []) {
   await fsp.mkdir(dir, { recursive: true })
   const before = new Set(fs.readdirSync(dir))
   const outTpl = path.join(dir, '%(title)s.%(ext)s')

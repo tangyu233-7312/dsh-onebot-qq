@@ -662,13 +662,6 @@ export function promptTextValue(rawConfig, id) {
   return stored.trim() ? stored : ''
 }
 
-/** 全部模板的生效文案（控制台/测试/自检用）。 */
-export function resolvePromptTexts(rawConfig) {
-  const out = {}
-  for (const def of PROMPT_TEXT_DEFS) out[def.id] = promptTextValue(rawConfig, def.id)
-  return out
-}
-
 /**
  * 模板渲染：把 `{name}` 换成 vars 里的值。
  * 未知占位符**原样保留** —— 让人一眼看到自己写错了，而不是静默变成空句。

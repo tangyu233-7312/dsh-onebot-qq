@@ -22,7 +22,7 @@ export function resolveDshHome(env = process.env, home = os.homedir()) {
 }
 
 /** 展开 `~` / `~/x`（Windows 下 `~\\x` 同样处理）；不做通配符展开。 */
-export function expandHome(input) {
+function expandHome(input) {
   const s = String(input ?? '')
   if (s === '~') return os.homedir()
   if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2))
@@ -76,7 +76,7 @@ export function resolveDataPath(value, dataDir) {
 }
 
 /** 真实路径（不存在的路径退回 path.resolve，不抛错）。 */
-export function canonicalPath(input) {
+function canonicalPath(input) {
   const p = path.resolve(String(input))
   try {
     return fs.realpathSync(p)

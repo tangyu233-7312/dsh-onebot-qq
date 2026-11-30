@@ -22,7 +22,7 @@ import { readJsonFile, writeJsonFileSync } from './atomic.js'
 
 // 目标文件名不单独做成常量：它在下面两处是**成对**使用的（目标名 + 人设源后缀），
 // 抽成一个字符串数组反而对不上，2026-11-25 清理时删掉了没人读的 PERSONA_LINK_FILES。
-export const PERSONA_BASE_NAME = '_default.lines.txt'
+const PERSONA_BASE_NAME = '_default.lines.txt'
 
 /** 探测目录是否允许创建文件软链（结果不缓存，调用方按需缓存）。 */
 export function canSymlink(dir) {
@@ -124,7 +124,7 @@ export function personaSources(personaDir, name) {
   }
 }
 
-export function readPersonaPointer(workspaceDir) {
+function readPersonaPointer(workspaceDir) {
   const file = path.join(String(workspaceDir || ''), '.persona.json')
   try {
     const v = readJsonFile(file)

@@ -44,8 +44,8 @@ const oneLine = (s, max = 120) => {
 }
 
 /** 感想原文的字段名（要放长的那一个）；其余附加字段一律压到 120 字 */
-export const LONG_TEXT_FIELD = 'thought'
-export const THOUGHT_MAX = 600
+const LONG_TEXT_FIELD = 'thought'
+const THOUGHT_MAX = 600
 
 /**
  * @param {object} opts

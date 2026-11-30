@@ -15,7 +15,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  PROMPT_TEXT_DEFS, PROMPT_TEXT_DEFAULTS, promptTextValue, renderText, resolvePromptTexts, pickVariant,
+  PROMPT_TEXT_DEFS, PROMPT_TEXT_DEFAULTS, promptTextValue, renderText, pickVariant,
 } from '../kernel/prompt-texts.js'
 import { buildPromptText } from '../kernel/format.js'
 import { collectSchema } from '../admin/schema.js'
@@ -69,9 +69,9 @@ test('主动开口四条沿用老配置键（不给老用户搬家）', () => {
     assert.ok(def, `缺 ${id}`)
     assert.equal(def.path, path, `${id} 的配置路径不能改（老实例里已经有用户改过的值）`)
   }
-  const texts = resolvePromptTexts({ pacing: { reply: { prompts: { group: '群里我自己写的一句' } } } })
-  assert.equal(texts['proactive.prompt.group'], '群里我自己写的一句')
-  assert.equal(texts['proactive.prompt.private'], PROMPT_TEXT_DEFAULTS['proactive.prompt.private'])
+  const raw = { pacing: { reply: { prompts: { group: '群里我自己写的一句' } } } }
+  assert.equal(promptTextValue(raw, 'proactive.prompt.group'), '群里我自己写的一句')
+  assert.equal(promptTextValue(raw, 'proactive.prompt.private'), PROMPT_TEXT_DEFAULTS['proactive.prompt.private'])
 })
 
 test('渲染：认识的占位符替换，不认识的保留（写错了看得出来）', () => {
@@ -142,3 +142,4 @@ test('多行模板（表情包句式）一行一个，随机挑；空模板不�
   assert.notEqual(a, b, '两条随机结果应来自不同句式')
   assert.equal(pickVariant('', {}), '')
 })
+

@@ -32,7 +32,7 @@ export function escapeCqParam(input) {
 export const escapeCq = escapeCqText
 
 /** 媒体 file 引用模式：`fwd`（正斜杠绝对路径，默认）| `fileUri`（file:// URL）。 */
-export function mediaRefMode(env = process.env) {
+function mediaRefMode(env = process.env) {
   const v = String(env.DSH_QQ_MEDIA_REF || '').trim()
   return v === 'fileUri' ? 'fileUri' : 'fwd'
 }

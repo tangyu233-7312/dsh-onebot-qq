@@ -45,7 +45,7 @@ export const DEFAULT_ORGANIZE_PROMPT = [
 ].join('\n')
 
 /** 把留档 jsonl 读成行数组（按时间升序；坏行跳过）。 */
-export function readArchiveLines(file, { limit = 400, maxBytes = 4 * 1024 * 1024 } = {}) {
+function readArchiveLines(file, { limit = 400, maxBytes = 4 * 1024 * 1024 } = {}) {
   let text = ''
   try {
     const st = fs.statSync(file)
@@ -78,7 +78,7 @@ export function archiveFileOf(archiveDir, scope) {
 }
 
 /** 把消息转成模型能读的对话文本。机器人自己的话标成「我」。 */
-export function toTranscript(rows, { maxChars = 6000 } = {}) {
+function toTranscript(rows, { maxChars = 6000 } = {}) {
   const lines = []
   for (const r of rows) {
     const text = String(r.text || '').replace(/\s+/g, ' ').trim()
@@ -100,7 +100,7 @@ export function toTranscript(rows, { maxChars = 6000 } = {}) {
 }
 
 /** 挑出「水位之后、且来自人的」消息。 */
-export function pendingRows(rows, watermark) {
+function pendingRows(rows, watermark) {
   const since = Number(watermark) || 0
   return rows.filter((r) => (Number(r.ts) || 0) > since)
 }

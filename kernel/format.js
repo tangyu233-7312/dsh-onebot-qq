@@ -64,7 +64,7 @@ export function sanitizeSensitive(text, { exempt = false } = {}) {
  * CQ 码参数反转义（入站用）：协议端在 `file=` 等参数里会把 `& [ ] ,` 转义成实体，
  * 解析成本地路径前必须先还原 —— 否则含逗号/方括号的 Windows 路径会被拆坏或带实体入库。
  */
-export function unescapeCq(input) {
+function unescapeCq(input) {
   return String(input ?? '')
     .replace(/&#44;/g, ',')
     .replace(/&#91;/g, '[')

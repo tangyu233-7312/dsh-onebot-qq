@@ -2,7 +2,7 @@
 import { extractText, clipChars } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 
-export const FORWARD_LIMITS = Object.freeze({
+const FORWARD_LIMITS = Object.freeze({
   maxCards: 2, maxItems: 30, perItemChars: 80, totalChars: 2000,
   maxDepth: 2, maxImages: 6, maxRequests: 4, resolveMs: 30000,
   recentMs: 5 * 60_000, recentUsers: 20,
@@ -22,7 +22,7 @@ function parseMessage(message, selfId) {
   return parsed
 }
 
-export function imageIdentity(image) {
+function imageIdentity(image) {
   return String(image?.url || image?.file || '')
 }
 

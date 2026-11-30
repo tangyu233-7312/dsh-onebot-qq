@@ -15,7 +15,7 @@
 const FEED_URL = 'https://h5.qzone.qq.com/proxy/domain/taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6'
 
 /** 腾讯那套 g_tk：h = 5381; h += (h<<5) + charCode; 取低 31 位 */
-export function gtkOf(skey) {
+function gtkOf(skey) {
   const s = String(skey || '').replace(/^@/, '')
   let h = 5381
   for (let i = 0; i < s.length; i += 1) h += (h << 5) + s.charCodeAt(i)
@@ -23,7 +23,7 @@ export function gtkOf(skey) {
 }
 
 /** cookie 串 → 键值表（同名取第一个） */
-export function parseCookieHeader(header) {
+function parseCookieHeader(header) {
   const map = {}
   for (const part of String(header || '').split(';')) {
     const i = part.indexOf('=')
@@ -51,7 +51,7 @@ const oneLine = (s, max) => {
 }
 
 /** JSONP（`_Callback({...});`）→ 对象；不是 JSONP 就直接 JSON.parse */
-export function parseJsonp(text) {
+function parseJsonp(text) {
   const raw = String(text || '').trim()
   const a = raw.indexOf('(')
   const b = raw.lastIndexOf(')')

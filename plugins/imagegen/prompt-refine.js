@@ -54,14 +54,14 @@ function stripWrapping(raw) {
 }
 
 /** 默认上限：生图提示词再长也没用，超了生图模型会截断或乱猜。 */
-export const MAX_PROMPT_CHARS = 600
+const MAX_PROMPT_CHARS = 600
 
 /**
  * 清洗优化结果。返回 '' 表示"这次优化不可用"（调用方退回原文）。
  * @param {string} raw
  * @param {{maxChars?:number}} [opts]
  */
-export function cleanRefinedPrompt(raw, opts = {}) {
+function cleanRefinedPrompt(raw, opts = {}) {
   const maxChars = Math.max(20, Number(opts.maxChars) || MAX_PROMPT_CHARS)
   let s = stripWrapping(raw)
   if (!s) return ''
@@ -78,7 +78,7 @@ export function cleanRefinedPrompt(raw, opts = {}) {
  * 拼最终发给大模型的 user 文本：优化提示词（控制台可改）+ 用户原话（+ 会话语境的短提示）。
  * @param {{system?:string, demand:string, context?:string}} p
  */
-export function buildRefineInput({ system, demand, context }) {
+function buildRefineInput({ system, demand, context }) {
   const head = String(system || '').trim() || DEFAULT_OPTIMIZE_PROMPT
   const ctx = String(context || '').trim()
   return [

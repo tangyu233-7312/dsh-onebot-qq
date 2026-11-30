@@ -6,7 +6,7 @@ import { appendForwardStatus } from './forward-context.js'
 import { mediaSource } from './media-cache.js'
 import { beijingTime } from '../platform/device-time.js'
 
-export const FORWARD_IMAGE_LIMITS = Object.freeze({
+const FORWARD_IMAGE_LIMITS = Object.freeze({
   perImageBytes: 10 * 1024 * 1024, totalBytes: 24 * 1024 * 1024,
   downloadMs: 15000, totalMs: 45000,
 })

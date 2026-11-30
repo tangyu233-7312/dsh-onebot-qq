@@ -610,4 +610,3 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
   return api
 }
 
-export { EVENT_FILE, SNAPSHOT, REVISIONS }

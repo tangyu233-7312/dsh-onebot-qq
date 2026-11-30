@@ -114,7 +114,7 @@ function pluginCfg(raw, id) {
 }
 
 /** gate-wake 的群号→QQ 名单：兼容对象 `{群号:[QQ]}` 与文本 `"群号:QQ,QQ;群号:QQ"` 两种存法。 */
-export function parseGroupMap(raw) {
+function parseGroupMap(raw) {
   const map = new Map()
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [gid, qqs] of Object.entries(raw)) map.set(String(gid), toNumList(qqs))
@@ -147,7 +147,7 @@ function serializeGroupMap(map, preferObject) {
  * 唤醒词表：兼容对象 `{群号:[词]}`（"*" = 全局）与文本行格式
  * `*: 词1,词2` + `<群号>: 词`（一行一个键）。返回 Map<群号|'*', 词数组>。
  */
-export function parseKeywordMap(raw) {
+function parseKeywordMap(raw) {
   const map = new Map()
   const add = (gid, words) => {
     const key = String(gid)

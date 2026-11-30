@@ -354,7 +354,7 @@ export function applyCredentialEnv(cfg, env = process.env) {
  * 新键优先，旧键只补新键缺的字段 —— 老 `config.json` 一个字不改也能直接跑。
  * ⚠️ 字面量 `'napcat'` 是历史键名，不能删（删了线上配置读不到）。
  */
-export function applyOneBotLegacyKey(raw) {
+function applyOneBotLegacyKey(raw) {
   if (!isPlainObject(raw) || !isPlainObject(raw.napcat)) return raw
   const legacy = raw.napcat
   const cur = isPlainObject(raw.onebot) ? raw.onebot : {}
