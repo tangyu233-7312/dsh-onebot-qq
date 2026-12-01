@@ -99,6 +99,10 @@ export function createTurnContext(ev) {
     ...(extras && typeof extras === 'object' ? extras : {}),
     turnId: `${ev.chatKey}#${Date.now().toString(36)}`,
     chatKey: ev.chatKey,
+    // 本轮发起人是否主人（2026-12-01）：子插件要按身份给不同待遇（例：主人生图不受冷却）。
+    // ⚠️ 内核在合批后会把 ev.sender.isMaster 改成"所有参与者都是主人"，所以必须**先**归一
+    //    sender 再调用本函数（见 index.js 的 submitBatch），否则混合批次会被当成主人轮。
+    isMaster: ev.sender?.isMaster === true,
     triggerMsgId: ev.messageId,
     wakeKind: ev.wake?.kind ?? 'private',
     arrivedDuringTurn: 0,     // 本轮开始后同群又来了几条（>0 才自动挂引用）

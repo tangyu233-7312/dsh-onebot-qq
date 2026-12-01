@@ -27,7 +27,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { detectImageMediaType, imagePixelSize, pickImageSizeByRatio } from '../../kernel/format.js'
+import { detectImageMediaType, extractText, imagePixelSize, pickImageSizeByRatio } from '../../kernel/format.js'
 import { isInsidePath } from '../../platform/paths.js'
 import { cqImage } from '../../platform/cq-file.js'
 import { atomicWriteFileSync } from '../../platform/atomic.js'
@@ -39,6 +39,26 @@ import { saveBuf, fetchWithTimeout, fetchJsonOrThrow, LOCAL_SIZE_MAP } from './l
 const FALLBACK_ACK = '在画了，稍等'
 const FALLBACK_BUSY = '画不过来，等会儿再叫'
 const FALLBACK_FAIL = '画失败了…等会儿再试'
+/** 失败回执里给用户看的错误摘要长度上限（码点）。原始错误仍进日志。 */
+const FAIL_DETAIL_LIMIT = 100
+
+/**
+ * 失败回执：`画失败了…｜原因`。
+ * 过滤凭据（API Key 可能出现在上游报错里）、压成一行、截断到 100 字 —— 2026-12-01 从上游同款做法移植。
+ * @param {string} line 句池那句（拿不到就是兜底句）
+ * @param {string} reason 归类后的短原因
+ * @param {string[]} secrets 需要抹掉的敏感串（例如当前 API Key）
+ */
+function failReplyText(line, reason, secrets = []) {
+  let safe = String(reason || '').replace(/[\r\n]+/g, ' ').trim()
+  for (const s of secrets) {
+    const v = String(s || '').trim()
+    if (v.length >= 6) safe = safe.split(v).join('[已隐去]')
+  }
+  const short = Array.from(safe).slice(0, FAIL_DETAIL_LIMIT).join('')
+  const base = String(line || FALLBACK_FAIL).trim() || FALLBACK_FAIL
+  return short ? `${base}｜${short}` : base
+}
 
 const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 
@@ -421,6 +441,9 @@ export function classifyTierFailure(msg) {
   if (/aborted due to timeout|timed?\s*out\b|TimeoutError|超时/i.test(s)) return '超时'
   if (/not supported by any configured account|model[^]{0,40}not supported|unsupported (model|parameter)/i.test(s)) return '账号不支持这个模型'
   if (/内容审核|审核未通过|moderation|content[_\s-]?policy|safety[_\s-]?system|敏感|违规/i.test(s)) return '内容审核没过'
+  // 图生图的专用通道（2026-12-01）：有的站只认 /images/generations，edits 直接 404/400。
+  // 要单独说，否则用户会以为是自己提示词写坏了。
+  if (/images\/edits|edits[^]{0,24}(not supported|unsupported|unknown)|multipart[^]{0,20}(not supported|invalid)/i.test(s)) return '该站不支持图生图'
   if (/HTTP\s*401|unauthorized|invalid[^]{0,14}(api[_\s-]?)?key|密钥无效|鉴权失败/i.test(s)) return '密钥无效'
   if (/HTTP\s*429|rate[_\s-]?limit|quota|insufficient|余额不足|额度|积分/i.test(s)) return '额度或限流'
   if (/HTTP\s*5\d\d|bad gateway|service unavailable|server error|网关/i.test(s)) return '对方服务出错'
@@ -974,6 +997,52 @@ export default {
         + '　　　别的平台要画质/风格 → {"quality": "hd", "style": "vivid"}。\n'
         + '注释这种写法不支持（不是合法 JSON 会直接报错、不发请求）。',
     },
+    // ── /draw 命令（2026-12-01）────────────────────────────────────────────
+    // 为什么单开一组：命令是"绕过聊天模型"的入口，行为（谁能用、要不要 @、图生图开关）
+    // 各实例判断不同，全部放控制台，不写死在代码里。
+    drawCommand: {
+      type: 'bool', default: true, group: '生图', section: '命令 /draw', label: '/draw 命令',
+      hint: '开：发 `/draw 提示词` 直接生图，**不经过聊天模型**，提示词原样发给生图接口。\n'
+        + '关：命令静默失效（不进模型、也不回复），其它生图方式完全不受影响。',
+    },
+    drawRequireAt: {
+      type: 'bool', default: true, group: '生图', section: '命令 /draw', label: '群聊必须 @ 本机',
+      hint: '开（推荐）：群里只有「@本机 /draw 提示词」才触发；没 @ 的 `/draw` 会被**静默**拦掉 —— '
+        + '不进模型、不当聊天、也不画图，避免消息被误当画图请求。\n私聊不用 @，不受这项影响。',
+    },
+    drawPermission: {
+      type: 'enum', default: 'any', group: '生图', section: '命令 /draw', label: '谁能用',
+      options: [{ value: 'any', label: '任何人（群聊仍需 @）' }, { value: 'master', label: '仅主人' }],
+      hint: '生图要花钱：只想自己用时选「仅主人」。',
+    },
+    drawMasterNoCooldown: {
+      type: 'bool', default: true, group: '生图', section: '命令 /draw', label: '主人不受冷却',
+      hint: '开：主人发起的生图不查冷却、也**不刷新**全局冷却（不占用群友的冷却窗口）。\n'
+        + '「同时只跑一张」的忙碌锁对所有人仍然生效（并发保护，不是额度）。',
+    },
+    drawImageRefs: {
+      type: 'bool', default: true, group: '生图', section: '命令 /draw', label: '引用/附图走图生图',
+      hint: '开：`/draw` 同时附图、或引用一张图 → 那张图当参考图（图生图）。\n'
+        + '关：一律只按文字画（引用和附图都被忽略）。只有参考图、没有文字时不会生成。',
+    },
+    drawRefTtlMin: {
+      type: 'int', default: 60, unit: '分钟', group: '生图', section: '命令 /draw', label: '记住自己发过的图',
+      hint: '机器人自己生成的图在内存里记多久，供「引用它再改」时直接拿本地文件（免下载）。'
+        + '重启后失效，会改从 QQ 重新取。',
+    },
+    drawMaxPromptChars: {
+      type: 'int', default: 1200, group: '生图', section: '命令 /draw', label: '提示词上限（字）',
+      hint: '超过就截断 —— 多数中转站对超长提示词直接 400。填 0 或留空按 1200。',
+    },
+    drawSize: {
+      type: 'str', default: '1024x1024', group: '生图', section: '命令 /draw', label: '文生图默认尺寸',
+      hint: '只用于**没有参考图**的 `/draw`（有参考图时按参考图比例自动算）。格式 `宽x高`，例如 `1024x1536`。留空 = 方图。',
+    },
+    drawPromptSuffix: {
+      type: 'str', default: '', group: '生图', section: '命令 /draw', label: '追加提示词',
+      hint: '每条 `/draw` 都自动追加在用户提示词后面（画质词/画风），例如 `masterpiece, best quality, anime style`。'
+        + '留空不追加。**不经过模型优化**，所以想补画质词就写在这里。',
+    },
     refDir: { type: 'str', default: 'qq-refs', group: '生图', label: '角色参考图目录', hint: '角色参考图放这个目录（图生图用）；留空 = <数据目录>/qq-refs。' },
     avatarDir: {
       type: 'str', default: 'qq_avatars', group: '头像', label: '头像缓存目录',
@@ -1007,6 +1076,12 @@ export default {
     let lastGenAt = 0
     // 「在画了」按 target 冷却：同一会话 ackCooldownMs 内只应一声（旧 imageAckAt）
     const ackAt = new Map()
+    // 忙碌锁（2026-12-01）：同一时间只跑一张。两个请求并发会抢同一份临时目录与状态，
+    // 而且两张都在花钱 —— 主人也不放宽（这是并发保护，不是额度）。
+    let generating = false
+    // 机器人自己发过的图（chatKey → [{file, messageId, at}]，最多留 3 张）：
+    // 群里「引用它那张再改」时直接拿本地文件当参考图，免一次下载。重启即失效。
+    const lastGen = new Map()
 
     // 面板单位是「秒」（如 60 / 120 / 240），若传入 <1000 则 ×1000 转为 ms；若已是 ms（≥1000）则原样用
     const toMs = (v, defMs) => {
@@ -1037,10 +1112,11 @@ export default {
      * ⚠️ 只在 execute() 真调生图时调用：**不看用户文本** ——
      *    否则群里聊到「改图/生图」就被误应一声（线上事故，见文件头④）。
      */
-    async function maybeAck(target) {
+    async function maybeAck(target, { force = false } = {}) {
       if (!/^(group|private):\d{1,12}$/.test(String(target || ''))) return
       const last = ackAt.get(target) || 0
-      if (Date.now() - last < ackCdMs()) return
+      // force：/draw 命令每次都提示（用户明确发起了动作，等 30 秒不出声像坏了）
+      if (!force && Date.now() - last < ackCdMs()) return
       ackAt.set(target, Date.now())
       const line = pick('imagegenAck', 'imageAck') || FALLBACK_ACK
       try {
@@ -1175,7 +1251,7 @@ export default {
       },
     })
 
-    bot.registerTool('generate_image', {
+    const imageTool = {
       description:
         '按提示词生成或修改图片。不传 image = 文生图；传了 image = 图生图/改图，以那张图为参考，'
         + 'image 可给多张（数组，按顺序 = 图1、图2）。传了 target 就生成后直接发到该 QQ 会话。'
@@ -1204,7 +1280,42 @@ export default {
         size: { type: 'string', description: '一般不用传：不传时按图1比例自动选 1K 档（竖 1024x1536 / 横 1536x1024 / 方 1024x1024）；只有要特定比例才传' },
       },
 
-      async execute(args = {}) {
+      execute(args = {}) {
+        return runGenerate(args)
+      },
+    }
+    bot.registerTool('generate_image', imageTool)
+
+    /**
+     * /draw 命令与聊天工具共用的入口（2026-12-01）。
+     * 忙碌锁放最外层：并发时第二张直接返回 blocked（不排队、不花钱）。
+     */
+    async function runGenerate(args = {}, opts = {}) {
+      if (generating) {
+        const suggestedText = pick('imagegenBusy', 'imageBusy') || FALLBACK_BUSY
+        log.info(`[生图] 上一张仍在生成: 本次不生成不入队 (${String(args?.target || '无 target')})`)
+        return {
+          ok: true, blocked: true, busy: true, replied: false, suggestedText,
+          note: '上一张图仍在生成：本次**没生成、没入队**。稍后再试，不要重试同一条。',
+        }
+      }
+      generating = true
+      try {
+        return await runGenerateInner(args, opts)
+      } finally {
+        generating = false
+      }
+    }
+
+    /**
+     * 执行器主体（原 generate_image.execute，2026-12-01 抽出来给 /draw 复用）。
+     * @param {object} args 工具参数（prompt/image/target/text/size）
+     * @param {{fromCommand?:boolean, masterBypass?:boolean, skipOptimize?:boolean}} opts
+     *   fromCommand   来自 /draw：失败由本函数代答后返回 {ok:false}（命令不再补话），「在画了」强制发
+     *   masterBypass  主人：不查冷却、也不刷新全局冷却（不占群友窗口）
+     *   skipOptimize  /draw 一律原文直出，不走模型优化
+     */
+    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false } = {}) {
         if (!cfg.enabled) throw new Error('生图功能未启用 (imagegen.enabled=false)')
         const prompt = String(args.prompt ?? '').trim()
         if (!prompt) throw new Error('prompt 不能为空')
@@ -1266,7 +1377,10 @@ export default {
         }
 
         // ① 全局冷却：被挡的**不生成、不排队、不代答**，只把「被挡 + 还剩多久 + 一句参考话」交回模型
-        if (inCooldown()) {
+        // 主人（turnCtx.isMaster / 命令里的 ev.sender.isMaster）完全不受冷却：不查、也不刷新。
+        const turn = bot.currentTurn?.()
+        const bypass = masterBypass === true || turn?.isMaster === true
+        if (!bypass && inCooldown()) {
           const left = Math.max(0, cdMs() - (Date.now() - lastGenAt))
           log.info(`[生图] 冷却中(还剩 ${Math.ceil(left / 1000)}s): 本次不生成不入队, 交模型自己回 (${genTarget || '无 target'})`)
           return {
@@ -1283,14 +1397,17 @@ export default {
         }
         // 先让大模型把需求改写成"能画出来的描述"（可关；失败/超时一律退回原文，绝不打断这次生图）。
         // 放在冷却计数**之前**：这一步失败不该吃掉一次配额 —— 它不花钱画图，只是没拿到更好的提示词。
-        const opt = await optimizePromptMaybe({ bot, cfg, log, prompt, genTarget })
+        // /draw 命令一律跳过（2026-12-01）：用户要的就是"原话直出"，优化那一步正是他要绕开的。
+        const opt = skipOptimize
+          ? { prompt, used: false, reason: '命令直出（不优化）' }
+          : await optimizePromptMaybe({ bot, cfg, log, prompt, genTarget })
         const finalPrompt = opt.prompt
 
         // ② 冷却从**触发那一刻**起算、含失败 —— 防上游抖动时反复打、反复花钱
-        lastGenAt = Date.now()
-        const turn = bot.currentTurn?.()
+        //    主人不写：他的生图不该占用/刷新群友的冷却窗口（2026-12-01 用户要求）。
+        if (!bypass) lastGenAt = Date.now()
         if (turn) turn.imagegenUsed += 1
-        if (canReply) await maybeAck(genTarget)
+        if (canReply) await maybeAck(genTarget, { force: fromCommand })
 
         const t0 = Date.now()
         const source = localReady ? 'local' : 'remote'
@@ -1322,8 +1439,15 @@ export default {
           const summary = String(e?.genSummary || classifyTierFailure(e?.message))
           if (canReply) {
             const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
-            const told = summary && summary !== '失败' ? `${failLine}｜${summary}` : failLine
-            bot.deliver(genTarget, told).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
+            const told = summary && summary !== '失败'
+              ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey])
+              : failLine
+            await bot.deliver(genTarget, told).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
+            // /draw：本函数已代答，命令层必须收手 —— 否则一次失败回两句
+            if (fromCommand) {
+              log.info(`[生图] /draw 已代答失败 (${genTarget})：${summary}`)
+              return { ok: false, reason: summary }
+            }
           }
           const rawReason = String(e.message || '')
           // 错误信息里带上「走的是哪条线」（chat 协议自己已带前缀，别重复拼）
@@ -1366,10 +1490,197 @@ export default {
         if (!canReply) return out
 
         const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '')
-        log.info(`[生图] 已发送 ${genTarget}`)
-        return { ...out, target: genTarget, message_id: r?.messageId ?? r?.id ?? null }
+        const messageId = r?.messageId ?? r?.id ?? null
+        log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
+        // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载
+        rememberGen(genTarget, file, messageId)
+        return { ...out, target: genTarget, message_id: messageId }
+    }
+
+    // ── /draw 命令（2026-12-01）────────────────────────────────────────────
+    // 为什么不走模型：聊天模型会先"审查 + 改写"，用户要的是把话原样交给生图接口。
+    // 四条硬规则（改之前先读）：
+    //   ① 群聊必须 @ 本机（drawRequireAt）—— 否则任何人发 /draw 都能静默烧额度；
+    //      没 @ 的 /draw **静默吞掉**：不回复、不进模型、不画图（用户 2026-12-01 明确要求）。
+    //   ② 一律跳过提示词优化（skipOptimize）—— 那一步正是用户要绕开的东西。
+    //   ③ 失败只在执行器里代答一次；命令层不再补话。
+    //   ④ 群聊人数多 → 冷却/权限都放控制台（drawPermission / drawMasterNoCooldown）。
+    const genTtlMs = () => Math.max(1, Number(cfg.drawRefTtlMin) || 60) * 60 * 1000
+    const REF_MAX_BYTES = 10 * 1024 * 1024
+
+    /** 记下自己刚发的那张（chatKey → 最近 3 张），供"引用它再改"免下载 */
+    function rememberGen(chatKey, file, messageId) {
+      if (!/^(group|private):\d{1,12}$/.test(String(chatKey || '')) || !file) return
+      const now = Date.now()
+      const list = (lastGen.get(chatKey) || []).filter((r) => now - r.at < genTtlMs())
+      if (messageId != null && String(messageId)) {
+        list.push({ file: String(file), messageId: String(messageId), at: now })
+      }
+      lastGen.set(chatKey, list.slice(-3))
+    }
+
+    /** 引用的这条是不是本机器人刚发的那张？返回本地文件路径或 '' */
+    function findGen(chatKey, messageId) {
+      const id = String(messageId || '')
+      if (!id) return ''
+      const hit = (lastGen.get(chatKey) || []).find((r) => r.messageId === id && Date.now() - r.at < genTtlMs())
+      try {
+        return hit && fs.statSync(hit.file).isFile() ? hit.file : ''
+      } catch {
+        return ''
+      }
+    }
+
+    /** 把一条 OneBot 图片段读成字节：本地路径优先，其次 URL 下载（10MB 上限、必须是真的图片） */
+    async function downloadRefBytes(im = {}) {
+      for (const p of [im.path, im.file]) {
+        const s = String(p || '').trim()
+        if (!s || !path.isAbsolute(s)) continue
+        try {
+          if (fs.statSync(s).isFile()) return fs.readFileSync(s)
+        } catch { /* 不是本地文件就继续 */ }
+      }
+      const url = String(im.url || '').trim()
+      if (!/^https?:\/\//i.test(url)) throw new Error('这张图没有可下载的地址（可能已过期）')
+      const res = await fetchWithTimeout(url, {}, 15000, '参考图下载')
+      if (!res.ok) throw new Error(`参考图下载失败：HTTP ${res.status}`)
+      const buf = Buffer.from(await res.arrayBuffer())
+      if (!buf.length) throw new Error('参考图下载失败：内容为空')
+      if (buf.length > REF_MAX_BYTES) throw new Error('参考图超过 10MB，换一张小点的')
+      if (!detectImageMediaType(buf)) throw new Error('参考图下载回来不是有效图片')
+      return buf
+    }
+
+    /**
+     * /draw 的参考图：本消息附图 > 引用机器人自己发的那张 > 引用里的图。
+     * 返回 [] = 文生图；抛错 = 用户明确引用了图但拿不到（**不降级成文生图**，否则画错人还花钱）。
+     */
+    async function resolveDrawRefs(ev) {
+      if (cfg.drawImageRefs === false) return []
+      const attached = (Array.isArray(ev.images) ? ev.images : []).filter((im) => im && !im.isSticker)
+      if (attached.length) {
+        const bytes = await downloadRefBytes(attached[0])
+        return [saveBuf(bytes, bot.core?.tmp)]
+      }
+      const quoteId = String(ev.replyToId || '')
+      if (!quoteId) return []
+      const own = findGen(ev.chatKey, quoteId)
+      if (own) {
+        log.info(`[生图] /draw 用机器人上一张图当参考: ${own}`)
+        return [own]
+      }
+      const msg = await bot.onebot?.msgById?.(quoteId).catch(() => null)
+      if (!msg) throw new Error('取不到被引用的图（可能太旧或已过期）')
+      const got = extractText(msg.message ?? msg.raw_message ?? '', bot.onebot?.selfId)
+      const imgs = (got.images || []).filter((im) => !im.isSticker)
+      if (!imgs.length) throw new Error('引用的消息里没有可用的图')
+      const bytes = await downloadRefBytes(imgs[0])
+      return [saveBuf(bytes, bot.core?.tmp)]
+    }
+
+    /**
+     * /draw 的正则：允许 [图片]/[表情] 标记出现在命令前后（附图时 OneBot 段序可能把图放前面或后面），
+     * 但 `/drawxxx` 这种连写不算命令（交给模型）。
+     */
+    const DRAW_RE = /^(?:\[图片\]|\[表情[^\]]*\]|\s)*\/draw(?=\s|$|\[)([\s\S]*)$/i
+
+    /**
+     * /draw 的实际处理，两条入口共用：
+     *   · 内核命令分发（正文以 `/draw` 开头）
+     *   · 本插件 intercept 钩子（正文以 `[图片]` 等标记开头，内核不认）
+     */
+    async function handleDraw(ev, rawPrompt = '') {
+        // 群聊没 @ = 静默吞掉：不回复、不进模型、不画图（别把消息留给模型当聊天或当画图请求）
+        if (ev.isGroup && cfg.drawRequireAt !== false && !ev.mentionedSelf) {
+          ev.stopped = true
+          ev.stopReason = 'imagegen:draw-requires-mention'
+          log.info(`[生图] /draw 未 @ 本机，静默忽略 (${ev.chatKey})`)
+          return
+        }
+        // 先生效：后面无论成败都不许漏进模型
+        ev.stopped = true
+        ev.stopReason = 'imagegen:draw'
+
+        if (cfg.drawCommand === false) {
+          log.info(`[生图] /draw 已关闭（drawCommand=false），丢弃 (${ev.chatKey})`)
+          return
+        }
+        if (cfg.enabled === false) {
+          await bot.deliver(ev.chatKey, '生图功能当前未启用')
+          return
+        }
+        if (String(cfg.drawPermission || 'any') === 'master' && ev.sender?.isMaster !== true) {
+          await bot.deliver(ev.chatKey, '🙅 这个命令只有主人能用')
+          return
+        }
+
+        let prompt = String(rawPrompt || '')
+          .replace(/\[图片\]/g, '')
+          .replace(/\[表情[^\]]*\]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+        const maxChars = Math.max(20, Number(cfg.drawMaxPromptChars) || 1200)
+        if (prompt.length > maxChars) {
+          log.warn(`[生图] /draw 提示词过长(${prompt.length}字)，截到 ${maxChars}`)
+          prompt = prompt.slice(0, maxChars)
+        }
+
+        // 先判"有没有话"：只有图没字时不该先下载一遍参考图再告诉他要写字
+        const hasRef = cfg.drawImageRefs !== false && (
+          (Array.isArray(ev.images) && ev.images.some((im) => im && !im.isSticker)) || Boolean(ev.replyToId)
+        )
+        if (!prompt) {
+          await bot.deliver(ev.chatKey, hasRef
+            ? '要在 /draw 后面写上想改成什么样'
+            : '用法：/draw 提示词（可附图，或引用一张图做图生图）')
+          return
+        }
+
+        let refs = []
+        try {
+          refs = await resolveDrawRefs(ev)
+        } catch (e) {
+          await bot.deliver(ev.chatKey, `⚠️ ${String(e?.message || e).slice(0, 80)}`)
+          return
+        }
+
+        const suffix = String(cfg.drawPromptSuffix || '').trim()
+        const finalPrompt = suffix ? `${prompt} ${suffix}` : prompt
+        const size = refs.length ? undefined : (String(cfg.drawSize || '').trim() || undefined)
+        const masterBypass = cfg.drawMasterNoCooldown !== false && ev.sender?.isMaster === true
+        log.info(`[生图] /draw ${refs.length ? '图生图' : '文生图'} (${ev.chatKey}${masterBypass ? ', 主人免冷却' : ''}) prompt=${finalPrompt.slice(0, 60)}`)
+        try {
+          const r = await runGenerate(
+            { prompt: finalPrompt, target: ev.chatKey, image: refs.length ? refs : undefined, size },
+            { fromCommand: true, masterBypass, skipOptimize: true },
+          )
+          if (r?.blocked) await bot.deliver(ev.chatKey, r.suggestedText || FALLBACK_BUSY)
+        } catch (e) {
+          // 执行器已在失败时代答；能走到这里的是"还没开画就错了"（参数/凭据/参考图）
+          log.warn(`/draw 失败 (${ev.chatKey}): ${e.message}`)
+          await bot.deliver(ev.chatKey, failReplyText('⚠️ 生图暂时不可用', e?.message || '未知错误', [credsNow().apiKey]))
+        }
+    }
+
+    bot.registerCommand('draw', {
+      permission: 'any',
+      description: '直接生成图片（不经过聊天模型）；群聊需 @ 本机，可附图或引用一张图做图生图',
+      async handler(ev) {
+        const m = String(ev.text || '').trim().match(DRAW_RE)
+        await handleDraw(ev, m?.[1] || '')
       },
     })
+
+    // 附图时正文会是「[图片]/draw …」——内核按 `startsWith('/')` 分发，这类消息到不了命令表。
+    // order 6：紧跟内核命令分发(5)、在 gate-wake(10) 之前；已被命令分发 stop 的事件直接跳过。
+    bot.on('intercept', async (ev) => {
+      if (ev.stopped) return
+      const t = String(ev.text || '').trim()
+      if (!t.includes('/draw')) return
+      const m = t.match(DRAW_RE)
+      if (!m) return
+      await handleDraw(ev, m[1] || '')
+    }, { order: 6 })
 
     // 控制台「🧪 试优化一条提示词」的后端（admin/endpoints 经 kernel.previewImagePrompt 调它）。
     // 注意 coreOf() **每次调用都新建对象** —— 往 bot.core 上挂东西等于扔掉，白写一场。

@@ -1,0 +1,269 @@
+/**
+ * test/imagegen-draw-command.test.js — /draw 命令（2026-12-01）
+ *
+ * 覆盖的公开行为：
+ *   1. 群聊没 @ 本机 → 静默拦掉（不回复、不进模型、不画图）
+ *   2. 群聊 @ 本机 → 文生图，且**不进模型**（没有 prompt 提交、不建会话）
+ *   3. 私聊不用 @
+ *   4. 命令带附图 / 引用机器人上一张 → 走 /images/edits（图生图）
+ *   5. 引用取不到 → 回一句提示，不生成、不降级成文生图
+ *   6. /draw 关掉 → 静默失效
+ *   7. 权限：drawPermission=master 时群友被拒
+ *   8. 冷却：群友第二张被挡；主人连画两次都放行，且不刷新群友冷却
+ *   9. 忙碌锁：上一张没画完时第二张直接回"画不过来"
+ *
+ * 为什么要这些：命令的全部价值就是"不经过模型 + 不误触发"，
+ * 所以每个用例都断言 model（ctx._prompts / _sessions）没被碰。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+
+import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL9WQAAAABJRU5ErkJggg==',
+  'base64',
+)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** 假生图站点：/images/generations 与 /images/edits 都回一张 1x1 PNG；另外提供 /ref.png */
+async function fakeStation({ delayMs = 0 } = {}) {
+  const hits = []
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', async () => {
+      const raw = Buffer.concat(chunks)
+      hits.push({ url: req.url, type: String(req.headers['content-type'] || ''), body: raw.toString('latin1'), text: raw.toString('utf8') })
+      if (String(req.url).endsWith('/ref.png')) {
+        res.writeHead(200, { 'content-type': 'image/png' })
+        res.end(PNG)
+        return
+      }
+      if (delayMs) await sleep(delayMs)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }))
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+  return {
+    hits,
+    root: `http://127.0.0.1:${port}`,
+    base: `http://127.0.0.1:${port}/v1`,
+    close: () => new Promise((r) => server.close(r)),
+  }
+}
+
+async function boot(t, station, { imagegen = {}, config = {} } = {}) {
+  const h = await bootKernel({
+    config: {
+      credentials: { gptImage: { protocol: 'openai-images', baseUrl: station.base, apiKey: 'YOUR_IMAGE_KEY', model: 'test-image' } },
+      pluginConfig: {
+        'link-parser': { enabled: false },
+        imagegen: { cooldownMs: 60, ...imagegen },
+      },
+      ...config,
+    },
+  })
+  t.after(() => h.dispose())
+  return h
+}
+
+const gens = (station) => station.hits.filter((x) => String(x.url).endsWith('/images/generations'))
+const edits = (station) => station.hits.filter((x) => String(x.url).endsWith('/images/edits'))
+const medias = (h) => h.sent.filter((s) => s.kind === 'media')
+
+/** 群消息 + 附图（图在正文之前） */
+function groupDrawWithImage(text, url) {
+  const ev = groupAtEvent({ text, at: true })
+  ev.message.splice(2, 0, { type: 'image', data: { url, file: 'ref.png', sub_type: 0 } })
+  return ev
+}
+
+test('DRAW-1 群里没 @ 本机：静默拦掉，不回复、不进模型、不画图', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', at: false, userId: MEMBER_QQ }))
+
+  assert.equal(station.hits.length, 0, '不该请求生图接口')
+  assert.equal(medias(h).length, 0, '不该发图')
+  assert.equal(h.sent.length, 0, '不该有任何回复')
+  assert.equal(h.ctx._prompts.length, 0, '不该进模型')
+  assert.equal(h.ctx._sessions.size, 0, '不该建会话')
+})
+
+test('DRAW-2 群里 @ 本机：文生图，提示词原样发出去，不进模型', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', at: true, userId: ADMIN_QQ }))
+
+  assert.equal(gens(station).length, 1, '应该打一次 /images/generations')
+  assert.equal(edits(station).length, 0, '不该走 edits')
+  const body = JSON.parse(gens(station)[0].text)
+  assert.equal(body.prompt, '一只猫', '提示词应原样（不经过模型改写）')
+  assert.equal(body.size, '1024x1024', '没参考图时用 drawSize 默认值')
+  assert.equal(medias(h).length, 1, '应该发出一张图')
+  assert.equal(h.ctx._prompts.length, 0, '不该把消息交给模型')
+  assert.equal(h.ctx._sessions.size, 0, '不该建会话')
+})
+
+test('DRAW-3 私聊不需要 @', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  await emitRaw(h.kernel, privateEvent({ text: '/draw 猫', userId: MEMBER_QQ }))
+
+  assert.equal(gens(station).length, 1)
+  assert.equal(medias(h).length, 1)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
+test('DRAW-4 附图 → 图生图（/images/edits，multipart 里一张图）', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  await emitRaw(h.kernel, groupDrawWithImage('/draw 手放在胸前', `${station.root}/ref.png`))
+
+  assert.equal(gens(station).length, 0, '不该走文生图')
+  assert.equal(edits(station).length, 1, '应该走 edits')
+  const hit = edits(station)[0]
+  assert.match(hit.type, /multipart\/form-data/i)
+  assert.match(hit.body, /name="image"/, 'multipart 里应有 image 字段')
+  assert.match(hit.text, /手放在胸前/)
+  assert.equal(medias(h).length, 1)
+})
+
+test('DRAW-5 引用机器人上一张 → 用本地文件当参考图（二次图生图）', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+  // 固定发送回执的消息 id，便于"引用它"
+  h.kernel.onebot.sendMedia = async (target, wire) => {
+    h.sent.push({ kind: 'media', target, wire })
+    return 900123
+  }
+
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', at: true }))
+  assert.equal(gens(station).length, 1)
+
+  const quoted = groupAtEvent({ text: '/draw 手放在胸前', at: true, messageId: 7001 })
+  quoted.message.splice(0, 0, { type: 'reply', data: { id: '900123' } })
+  await emitRaw(h.kernel, quoted)
+
+  assert.equal(edits(station).length, 1, '引用的那张应作为参考图')
+  assert.equal(gens(station).length, 1, '不该退回文生图')
+  assert.match(edits(station)[0].text, /手放在胸前/)
+})
+
+test('DRAW-6 引用取不到图 → 回提示，不生成也不降级', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+  h.kernel.onebot.msgById = async () => null
+
+  const quoted = groupAtEvent({ text: '/draw 手放在胸前', at: true })
+  quoted.message.splice(0, 0, { type: 'reply', data: { id: '888888' } })
+  await emitRaw(h.kernel, quoted)
+
+  assert.equal(station.hits.length, 0, '拿不到参考图就不该开画')
+  const said = h.sent.map((s) => (s.kind === 'msg' ? s.wire : '')).join(' ')
+  assert.match(said, /取不到被引用的图/)
+})
+
+test('DRAW-7 drawCommand=false：命令静默失效（不回话、不画图、不进模型）', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station, { imagegen: { drawCommand: false } })
+
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', at: true }))
+
+  assert.equal(station.hits.length, 0)
+  assert.equal(h.sent.length, 0)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
+test('DRAW-8 权限：drawPermission=master 时群友被拒', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station, { imagegen: { drawPermission: 'master' } })
+
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', at: true, userId: MEMBER_QQ }))
+
+  assert.equal(station.hits.length, 0)
+  const said = h.sent.map((s) => (s.kind === 'msg' ? s.wire : '')).join(' ')
+  assert.match(said, /只有主人能用/)
+})
+
+test('DRAW-9 冷却：群友第二张被挡；主人连画两次都放行且不刷新冷却', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  // 冷却压到 2 秒，才能在同一用例里观察到"窗口过期"与"没被主人刷新"两件事
+  const h = await boot(t, station, { imagegen: { cooldownMs: 2 } })
+
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 猫', at: true, userId: MEMBER_QQ, messageId: 1 }))
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 狗', at: true, userId: MEMBER_QQ, messageId: 2 }))
+  assert.equal(gens(station).length, 1, '群友第二次应被冷却挡住')
+  const said = h.sent.map((s) => (s.kind === 'msg' ? s.wire : '')).join(' ')
+  assert.match(said, /画不过来/)
+
+  await sleep(2100) // 群友自己的冷却窗口过期
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 主人一', at: true, userId: ADMIN_QQ, messageId: 3 }))
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 主人二', at: true, userId: ADMIN_QQ, messageId: 4 }))
+  assert.equal(gens(station).length, 3, '主人两次都应放行')
+
+  // 关键：主人没写 lastGenAt，所以群友现在就能画（若主人刷新了冷却，这里会被挡到 t≈4s）
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 群友三', at: true, userId: MEMBER_QQ, messageId: 5 }))
+  assert.equal(gens(station).length, 4, '主人没刷新冷却，群友应能直接画')
+})
+
+test('DRAW-10 忙碌锁：上一张没画完时第二张直接回"画不过来"', async (t) => {
+  const station = await fakeStation({ delayMs: 300 })
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  const first = emitRaw(h.kernel, groupAtEvent({ text: '/draw 猫', at: true, userId: ADMIN_QQ, messageId: 11 }))
+  await sleep(50)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 狗', at: true, userId: ADMIN_QQ, messageId: 12 }))
+  await first
+
+  assert.equal(gens(station).length, 1, '第二张不该真的生成')
+  const said = h.sent.map((s) => (s.kind === 'msg' ? s.wire : '')).join(' ')
+  assert.match(said, /画不过来|仍在生成/)
+  assert.equal(medias(h).length, 1)
+})
+
+test('DRAW-11 只有图没有文字：提示补需求，不下载参考图、不生成', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  await emitRaw(h.kernel, groupDrawWithImage('/draw', `${station.root}/ref.png`))
+
+  assert.equal(station.hits.length, 0, '不该先下载参考图，更不该开画')
+  const said = h.sent.map((s) => (s.kind === 'msg' ? s.wire : '')).join(' ')
+  assert.match(said, /写上想改成什么样/)
+})
+
+test('DRAW-12 文字在前、图在后（正文变成 `/draw …[图片]`）也要认', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+
+  const ev = groupAtEvent({ text: '/draw 手放在胸前', at: true })
+  ev.message.push({ type: 'image', data: { url: `${station.root}/ref.png`, file: 'ref.png', sub_type: 0 } })
+  await emitRaw(h.kernel, ev)
+
+  assert.equal(edits(station).length, 1, '应走图生图')
+  assert.match(edits(station)[0].text, /手放在胸前/)
+  assert.doesNotMatch(edits(station)[0].text, /\[图片\]/, '提示词里不该混进 [图片] 标记')
+})
+
+

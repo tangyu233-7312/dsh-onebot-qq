@@ -1438,8 +1438,11 @@ export async function apply(ctx, bundleConfig = {}) {
     const base = prepared[prepared.length - 1]
     base._scratch.batchEvents = prepared
     base.imageParts = prepared.flatMap((e) => (e.imageParts || []).map((im) => ({ ...im, sourceMessageId: im.sourceMessageId ?? e.messageId })))
-    base.turnCtx = createTurnContext(base)
+    // ⚠️ 顺序：先按合批结果归一 sender.isMaster，再建 turnCtx —— createTurnContext 会把它
+    //    写进 turnCtx.isMaster（2026-12-01，供 imagegen 判定主人免冷却）。反过来就会拿到
+    //    "唤醒者一个人是主人"的错误身份，混合批次会被误当成主人轮。
     base.sender = { ...base.sender, isMaster: prepared.every((e) => e.sender?.isMaster === true) }
+    base.turnCtx = createTurnContext(base)
     await runTurn(base)
   })
 

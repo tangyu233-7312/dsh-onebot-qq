@@ -4,6 +4,28 @@
 
 ## 未发布 — 2026-11-25
 
+### `/draw` 命令：不经过聊天模型的生图入口（2026-12-01）
+
+聊天里发 `@本机 /draw 提示词`（私聊不用 @）→ 消息在命令分发阶段就被 stop，**不进模型、不建会话、零 token**，
+提示词原样发给生图接口；群里没 @ 的 `/draw` 静默拦掉（不回复、也不当聊天）。
+
+- **图生图两条来源**：同一条消息附图、或引用一张图 → 那张图当参考图走 `/images/edits`。
+  引用「机器人自己刚发的那张」时直接用本地文件（内存记住最近 3 张，默认 60 分钟），免一次下载。
+  取不到参考图时**回一句提示、不生成**，不会偷偷退回文生图（退回等于画错人还花钱）。
+  附图时正文可能变成 `[图片]/draw …`，内核按 `/` 开头分发认不出，所以另挂了一个 `intercept` 钩子（order 6）兜住两种段序。
+- **强制跳过提示词优化**：命令要的就是原话直出；想优化就别用 `/draw`。
+- **主人完全不受冷却**：不查、也不写 `lastGenAt`（不占用/刷新群友窗口）；「同时只跑一张」的忙碌锁对所有人有效。
+  为此 `contracts.createTurnContext` 多了 `isMaster`（合批后先归一 `sender.isMaster` 再建 turnCtx，
+  避免混合批次被当成主人轮）。
+- **控制台可调**（「生图」页「命令 /draw」小节）：`drawCommand` 开关、`drawRequireAt` 群聊必须 @、
+  `drawPermission` 谁能用、`drawMasterNoCooldown`、`drawImageRefs`、`drawRefTtlMin`、
+  `drawMaxPromptChars`、`drawSize`、`drawPromptSuffix`。
+- **失败回执更安全**：中文原因（超时 / 内容审核没过 / 该站不支持图生图…）拼在句池那句后面，
+  API Key 会被过滤，摘要截到 100 字；命令路径不会重复补话。
+- 回归测试：`test/imagegen-draw-command.test.js`（12 条：@ 门槛、文生图、图生图、引用、取不到图、
+  开关、权限、冷却与主人免冷却、忙碌锁、只有图没字、两种段序），并跑了 `audit-wake-commands` /
+  `imagegen-failure-reason` / `imagegen-native` / `audit-kernel-outbound`（78 条，全过）。
+
 ### 记忆页：彻底删除后列表不再被清空（2026-11-30）
 
 `act(label, payload, after)` 会把操作结果传给回调；记忆页曾把 `loadList` 直接当回调，
