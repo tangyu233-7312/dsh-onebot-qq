@@ -1,6 +1,6 @@
 {
   "name": "dsh-onebot-qq",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DSH OneBot v11 QQ bot plugin — in-process microkernel + pluggable sub-plugins, install-and-go on Linux / Windows / macOS",
   "type": "module",
   "main": "./index.js",
@@ -72,8 +72,7 @@
     "onebot",
     "onebot-v11",
     "qq",
-    "qq-bot",
-    "onebot"
+    "qq-bot"
   ],
   "license": "MIT"
 }

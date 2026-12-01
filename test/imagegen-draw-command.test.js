@@ -20,6 +20,8 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 
 import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
+import { createEvent, createTurnContext } from '../contracts.js'
+import { turnStore } from '../kernel/state-pipeline.js'
 import { collectSchema } from '../admin/schema.js'
 
 const PNG = Buffer.from(
@@ -290,4 +292,18 @@ test('DRAW-13 控制台：/draw 的 9 个开关在「生图」页的独立折叠
   assert.match(String(info.text || ''), /命令 \/draw/)
 })
 
-
+test('工具路径共用冷却，主人在群友冷却期间仍可生图', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+  const tool = h.kernel.toolDefs.get('generate_image')
+  const draw = (isMaster) => {
+    const ev = createEvent({ chatKey: 'group:123', sender: { qq: isMaster ? ADMIN_QQ : MEMBER_QQ, isMaster } })
+    return turnStore.run(createTurnContext(ev), () => tool.execute({ prompt: '猫', target: ev.chatKey }))
+  }
+  assert.equal((await draw(false)).ok, true)
+  assert.equal((await draw(false)).blocked, true)
+  assert.equal((await draw(true)).ok, true)
+  assert.equal((await draw(false)).blocked, true)
+  assert.equal(gens(station).length, 2)
+})
