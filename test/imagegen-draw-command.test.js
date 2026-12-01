@@ -20,6 +20,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 
 import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
+import { collectSchema } from '../admin/schema.js'
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL9WQAAAABJRU5ErkJggg==',
@@ -264,6 +265,29 @@ test('DRAW-12 文字在前、图在后（正文变成 `/draw …[图片]`）也�
   assert.equal(edits(station).length, 1, '应走图生图')
   assert.match(edits(station)[0].text, /手放在胸前/)
   assert.doesNotMatch(edits(station)[0].text, /\[图片\]/, '提示词里不该混进 [图片] 标记')
+})
+
+test('DRAW-13 控制台：/draw 的 9 个开关在「生图」页的独立折叠块里', async (t) => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+  const schema = collectSchema(h.kernel, h.raw)
+  const keys = [
+    'imagegen.drawCommand', 'imagegen.drawRequireAt', 'imagegen.drawPermission',
+    'imagegen.drawMasterNoCooldown', 'imagegen.drawImageRefs', 'imagegen.drawRefTtlMin',
+    'imagegen.drawMaxPromptChars', 'imagegen.drawSize', 'imagegen.drawPromptSuffix',
+  ]
+  for (const key of keys) {
+    const hit = schema.controls.filter((c) => c.key === key)
+    assert.equal(hit.length, 1, `${key} 应唯一`)
+    assert.equal(hit[0].group, '生图', key)
+    assert.equal(hit[0].section, '命令 /draw', `${key} 应在独立折叠块里`)
+    assert.ok(String(hit[0].hint || '').trim(), `${key} 要有说明`)
+  }
+  // 主块里要有一句"开关在下面折叠块"的提示，否则用户翻不到
+  const info = schema.controls.find((c) => c.key === 'imagegen.drawEntryInfo')
+  assert.ok(info, '缺少入口提示')
+  assert.match(String(info.text || ''), /命令 \/draw/)
 })
 
 

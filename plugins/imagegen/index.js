@@ -921,6 +921,11 @@ export default {
       hint: '这一级最多等多久（秒），超时就判定失败。默认 90 秒。',
     },
     enabled: { type: 'bool', default: true, group: '生图', label: '生图', hint: '开：群里叫它画图时调用生图模型出图并发出来；关：完全不出图。' },
+    drawEntryInfo: {
+      type: 'info', group: '生图',
+      text: '**`/draw` 命令（不经过聊天模型）的开关在「命令 /draw」折叠块里**（本页下方，默认收起）：'
+        + '命令开关、群聊必须 @、谁能用、主人免冷却、附图/引用图生图、记住自己发过的图、提示词上限、默认尺寸、追加提示词。',
+    },
     localFirst: {
       type: 'bool', default: false, group: '生图', label: '优先用本机画图服务',
       hint: '开：每次生图先探一下下面填的本机画图服务，**活着就用它出图**（免费、不出外网）；'
