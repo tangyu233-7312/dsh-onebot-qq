@@ -200,7 +200,7 @@ const BILI_BAD = /翻唱|鬼畜|MAD|mad|合集|全集|直播|reaction|钢琴|伴
  * 探测结果缓存在模块级，避免每次点歌都 spawn 一次。
  */
 let ytdlpExeCache  // undefined=未探测; null=没有; string=可执行文件路径
-export function ytdlpCmd(py) {
+function ytdlpCmd(py) {
   if (ytdlpExeCache !== undefined) return ytdlpExeCache ? { cmd: ytdlpExeCache, prefix: [] } : { cmd: py, prefix: ['-m', 'yt_dlp'] }
   const candidates = process.platform === 'win32'
     ? ['yt-dlp.exe', 'yt-dlp']
