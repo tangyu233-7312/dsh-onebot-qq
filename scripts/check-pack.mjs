@@ -13,6 +13,7 @@
  * 退出码：0 = 清单合规；1 = 违规或 npm pack 失败。
  */
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
@@ -124,6 +125,18 @@ if (files.length === 0) {
 const paths = files.map((f) => String(f.path).split(path.sep).join('/')).sort()
 
 const violations = []
+const readDoc = (name) => readFileSync(path.join(ROOT, name), 'utf8')
+const readmeVersion = readDoc('README.md').match(/^当前版本\s+\*\*([^*]+)\*\*/m)?.[1]
+if (readmeVersion !== info.version) {
+  violations.push({ path: 'README.md', why: '当前版本必须与发布包 ' + info.version + ' 一致' })
+}
+for (const doc of ['README.md', 'docs/安装与卸载.md']) {
+  for (const match of readDoc(doc).matchAll(/dsh-onebot-qq-[\w.+-]+\.tgz/g)) {
+    if (match[0] !== info.filename) {
+      violations.push({ path: doc, why: '安装示例应使用 ' + info.filename })
+    }
+  }
+}
 for (const p of paths) {
   for (const rule of FORBIDDEN) {
     if (!rule.re.test(p)) continue

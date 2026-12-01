@@ -1,6 +1,6 @@
 # dsh-onebot-qq
 
-运行在 DSH 中的 QQ 机器人，通过 OneBot v11 协议连接 QQ，支持聊天、人设、生图、长期记忆、视频理解和语音唱歌。支持 Linux / Windows；日常配置集中在 DSH 设置里的「QQ 控制台」。
+运行在 DSH 中的 QQ 机器人，通过 OneBot v11 协议连接 QQ，支持聊天、人设、生图、长期记忆、视频理解和语音唱歌。日常配置集中在 DSH 设置里的「QQ 控制台」。
 
 ![license](https://img.shields.io/badge/license-MIT-blue) ![node](https://img.shields.io/badge/node-%3E%3D22-green) ![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--rc.2-7c3aed)
 
@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-1.0.0.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-1.1.0.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -60,7 +60,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | **图片缓存 / 设备时间** | 群与私聊图片保存到独立磁盘目录，按每日计划清理；设备时间工具默认开启 | 可写数据目录；设备系统时钟，不需联网校时 |
 | **链接媒体搬运** | `link-parser.enabled` 默认关闭 | 同一套解析侧车，将下载的媒体发送到 QQ |
 | **侧车自动启动** | `sidecar-control.autoStart` 默认关闭 | 配好侧车目录后，可用控制台或主人命令 `/sidecar start` 手动启动，也可开启自动拉起 |
-| **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过模型**的直达命令（群聊必须同一条消息 @，可附图/引用图做图生图） |
+| **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过模型**的直达命令（群聊默认须在同一条消息 @，可附图/引用图做图生图） |
 | **长期记忆 / 语气守卫** | 按各自开关和作用域工作；长期记忆默认只记私聊 | 各自的模型接口配置；接口调用可能产生费用 |
 | **联网搜索** | 联网工具行随 preset 启用；能否真的搜到取决于 profile 里的搜索插件 | 引擎 API key（可选，有免 key 引擎），见[联网与搜索](docs/联网与搜索.md) |
 
@@ -119,7 +119,7 @@ node scripts/check-doc-links.mjs
 
 ## 版本与支持
 
-当前版本 **1.0.0**（首个独立发布版本），变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **1.1.0**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`
