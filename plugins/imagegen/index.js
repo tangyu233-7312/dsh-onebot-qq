@@ -1563,7 +1563,6 @@ export default {
         const m = /^(group|private):(\d{1,12})$/.exec(target)
         if (!m) throw new Error(`target 格式错误: "${target}"，应为 group:<群号> 或 private:<QQ号>`)
         const kind = m[1]
-        const gid = m[2]
         const raw = String(args.user || '').trim().replace(/^@/, '')
         if (!raw) throw new Error('user 不能为空（QQ 号，或群会话里的群名片/昵称）')
 

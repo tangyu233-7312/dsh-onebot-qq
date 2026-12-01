@@ -59,8 +59,6 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
   /** 上次回放时发现文件末尾有“写到一半的残行”（下一个 append 要先补换行）。 */
   let tailBroken = false
 
-  const abs = (p) => path.join(root, p)
-
   // ── 回放 ────────────────────────────────────────────────────────────────
   function applyEvent(ev, { count = true } = {}) {
     if (!ev || typeof ev !== 'object') return
