@@ -10,7 +10,7 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 
 /** 假侧车：返回一个真 JPEG 帧 */
 function setup(over = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-'))
+  const dir = over.dir || fs.mkdtempSync(path.join(os.tmpdir(), 'vw-'))
   const frame = path.join(dir, 'f0.jpg')
   fs.writeFileSync(frame, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]))
 
@@ -54,6 +54,8 @@ function setup(over = {}) {
   const selfLogRows = []
   const shared = {}
   const prompts = []
+  const sessions = new Map([['desk:video-wander', 'old-wander']])
+  const scopes = new Map()
   /** 侧车 /read 的请求体（断言长视频分档真的传下去了） */
   const readBodies = []
   let turnEndCb = null
@@ -90,27 +92,44 @@ function setup(over = {}) {
   const bot = {
     cfg,
     log: quiet,
-    core: { dataDir: dir, adminQq: 10001, markScope: (sid, label, allowed) => { shared.__scope = { sid, label, allowed } } },
+    core: { dataDir: dir, adminQq: 10001,
+      markScope: (sid, label, allowed, options) => {
+        shared.__scope = { sid, label, allowed, ...options }
+        scopes.set(sid, shared.__scope)
+      }, scopeOf: (sid) => scopes.get(sid) },
     shared,
     dsh: {
-      async ensureSession(key, title) { shared.__session = { key, title }; return 'sess-wander' },
+      sessions,
+      sessionOf: (key) => over.legacyEvents ? sessions.get(key) : '',
+      async readSessionEvents() { return over.legacyEvents || [] },
+      async ensureSession(key, title) {
+        shared.__session = { key, title }
+        const sid = 'sess-wander-' + sessions.size
+        sessions.set(key, sid)
+        return sid
+      },
       async rename() {},
       onTurnEnd(sid, fn) { turnEndCb = fn; return () => { turnEndCb = null } },
       async prompt(sid, text, imageParts) {
         prompts.push({ sid, text, imageParts })
+        const exec = { agent: { session: { id: sid } }, concludeTurn() {
+          shared.__concluded = (shared.__concluded || 0) + 1
+          turnEndCb?.()
+        } }
+        if (over.onPrompt) return over.onPrompt({ tools, sid, exec, shared })
         if (over.twoPhase) {
           // 真实线上行为：先回一句话（turn 结束），过一会儿才调工具
           setTimeout(() => turnEndCb?.(), 5)
           setTimeout(() => {
-            if (over.skipReason) tools.skip_watching.execute({ reason: over.skipReason })
-            else tools.report_watched.execute({ thought: over.thought || '这片子挺有意思的，画面里是街道。' })
+            if (over.skipReason) tools.skip_watching.execute({ reason: over.skipReason }, exec)
+            else tools.report_watched.execute({ thought: over.thought || '这片子挺有意思的，画面里是街道。' }, exec)
           }, 60)
           return
         }
         setTimeout(() => {
           if (over.noReport) { turnEndCb?.(); return }
-          if (over.skipReason) tools.skip_watching.execute({ reason: over.skipReason })
-          else tools.report_watched.execute({ thought: over.thought || '这片子挺有意思的，画面里是街道。' })
+          if (over.skipReason) tools.skip_watching.execute({ reason: over.skipReason }, exec)
+          else tools.report_watched.execute({ thought: over.thought || '这片子挺有意思的，画面里是街道。' }, exec)
           turnEndCb?.()
         }, 5)
       },
@@ -132,7 +151,7 @@ function setup(over = {}) {
   }
 
   plugin.setup(bot)
-  const restore = () => { globalThis.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }) }
+  const restore = () => { shared.__dispose?.(); globalThis.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }) }
   return { bot, tools, delivered, pluginDelivered, selfLogRows, shared, prompts, cfg, restore, dir, readBodies, triggerTurnEnd: () => turnEndCb?.() }
 }
 
@@ -399,7 +418,7 @@ test('看画面的提示可在控制台改（watchPrompt），默认带「跟主
   try {
     await s.shared.videoWanderRunNow('测试')
     const p = (s.prompts[s.prompts.length - 1] || {}).text || ''
-    assert.match(p, /只看你看得见的/, '默认提示应该在 prompt 里')
+    assert.match(p, /抽样画面/, '默认提示应该在 prompt 里')
     assert.match(p, /附带一句想对主人说的话/, '默认值应包含这句（用户明确要的）')
   } finally { s.restore() }
 })
@@ -419,7 +438,7 @@ test('watchPrompt 被清空：回落到默认，不是「没有任何要求」',
   try {
     await s.shared.videoWanderRunNow('测试')
     const p = (s.prompts[s.prompts.length - 1] || {}).text || ''
-    assert.match(p, /只看你看得见的/, '清空应回落默认')
+    assert.match(p, /抽样画面/, '清空应回落默认')
   } finally { s.restore() }
 })
 
@@ -602,7 +621,7 @@ test('WATCH-READ 翻自己看过的视频：给完整感想，并能带出当时
     assert.ok(watched?.bvid, '流水账里要记下这次看的是哪条')
     const bvidDir = path.join(framesRoot, days[0], watched.bvid)
     assert.ok(fs.existsSync(bvidDir), '按 bvid 分目录')
-    assert.ok(fs.readdirSync(bvidDir).some((f) => /\.jpg$/i.test(f)), '帧文件要真的在')
+    assert.ok(fs.readdirSync(bvidDir, { recursive: true }).some((f) => /\.jpg$/i.test(f)), '帧文件要真的在')
 
     // ② watch_read 要把感想原文带出来 + 帧路径
     const r = await s.tools.watch_read.execute({})
@@ -617,14 +636,14 @@ test('WATCH-READ 翻自己看过的视频：给完整感想，并能带出当时
 })
 
 test('WATCH-READ 只看到保留期内；按 bvid 查单条；没交感想要如实说', async () => {
-  const s = setup({ cfg: { autoEnabled: true, masterQq: '10001' } })
+  const s = setup({ cfg: { autoEnabled: true, masterQq: '10001', historyKeepDays: 30 } })
   try {
     const old = Date.now() - 20 * 86400 * 1000
     s.selfLogRows.push({ kind: 'watch', ts: old, at: '09:00', bvid: 'BVold', what: '看完了「很久以前」', thought: '早忘光了' })
     s.selfLogRows.push({ kind: 'watch', ts: Date.now(), at: '10:00', bvid: 'BVempty', what: '看完了「没交感想的那条」', thought: '' })
 
-    const r = await s.tools.watch_read.execute({})
-    assert.equal(r.count, 1, '20 天前那条超出 7 天保留期，不该出现')
+    const r = await s.tools.watch_read.execute({ days: '3' })
+    assert.equal(r.count, 1, '缩短查询窗口不应返回 20 天前的记录')
     assert.match(r.items[0].thought, /没交感想，只记了标题/, '没感想要说没有，别让它编')
 
     const one = await s.tools.watch_read.execute({ bvid: 'BVold', days: '30' })
@@ -637,39 +656,163 @@ test('WATCH-READ 只看到保留期内；按 bvid 查单条；没交感想要如
   } finally { s.restore() }
 })
 
-test('帧清理每天最多一次：第一次扫掉过期的，24 小时内不再扫（2026-10-31 用户要求）', async () => {
-  const s = setup({ cfg: { autoEnabled: true, masterQq: '10001' } })
-  const localDate = (ms) => {
-    const d = new Date(ms)
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-  }
+test('连续视频使用不同会话；原映射保留；过期 self-log 不影响重载后读感想和留帧', async () => {
+  const s = setup()
+  let reloaded
+  try {
+    await s.shared.videoWanderRunNow('第一条')
+    await s.shared.videoWanderRunNow('第二条')
+    assert.notEqual(s.prompts[0].sid, s.prompts[1].sid)
+    assert.equal(s.bot.dsh.sessions.get('desk:video-wander'), 'old-wander')
+    assert.equal(s.shared.__concluded, 2, '每次报告通过宿主接口结束，不额外要求模型确认')
+    assert.ok(s.prompts.every((p) => p.imageParts.length === 1), '只发送本条视频的画面')
+    const bvid = s.selfLogRows[0].bvid
+    s.selfLogRows.length = 0
+    s.shared.__dispose?.()
+    reloaded = setup({ dir: s.dir })
+    const r = await reloaded.tools.watch_read.execute({ bvid })
+    assert.equal(r.items.length, 1)
+    assert.match(r.items[0].thought, /街道/)
+    assert.ok(r.images.length > 0)
+    assert.equal(reloaded.delivered.length, 0, '查询旧记录不发送 QQ 消息')
+  } finally { reloaded?.restore(); s.restore() }
+})
+
+test('最终提交只接受当前观看的首次结果；旧会话及重复提交不能覆盖', async () => {
+  const replies = []
+  const s = setup({ onPrompt: async ({ tools, sid, exec }) => {
+    replies.push(await tools.report_watched.execute({ thought: '旧会话内容' }, { ...exec, agent: { session: { id: 'old-wander' } } }))
+    replies.push(await tools.report_watched.execute({ thought: '应保留的最终感想' }, exec))
+    replies.push(await tools.skip_watching.execute({ reason: '不应覆盖' }, exec))
+    assert.ok(sid)
+  } })
+  try {
+    await s.shared.videoWanderRunNow('测试')
+    assert.deepEqual(replies.map((r) => r.ok), [false, true, false])
+    assert.equal(s.delivered.length, 1)
+    assert.match(s.delivered[0].text, /应保留的最终感想/)
+    assert.equal(s.shared.__concluded, 1)
+    assert.equal((await s.tools.watch_read.execute({})).items[0].thought, '应保留的最终感想')
+  } finally { s.restore() }
+})
+
+test('旧观看记录补建索引：原始材料配对成功报告，忽略压缩摘要，重载不重复', async () => {
+  const ts = Date.now() - 86400000
+  const message = (seq, title, surfaceOp = 'append') => ({ type: 'user/message', seq, time: ts, surfaceOp,
+    data: { content: [{ type: 'text', text: '[看视频的地方]\n视频：' + title }] } })
+  const events = [message(1, '旧视频完整标题'),
+    { type: 'tool/call', seq: 2, data: { name: 'mcp__qq__report_watched', callId: 'r', arguments: JSON.stringify({ thought: '旧感想原文' }) } },
+    { type: 'tool/result', seq: 3, data: { message: { source: { callId: 'r' }, content: [{ type: 'text', text: '{"ok":true}' }] } } },
+    message(4, '压缩摘要不可当成观看', { op: 'replace', startSeq: 1, endSeq: 3 })]
+  const s = setup({ legacyEvents: events })
+  try {
+    s.selfLogRows.push({ kind: 'watch', ts: ts + 1000, bvid: 'BVold', what: '看完了「旧视频完整标题」', thought: '截短的旧感想' })
+    const day = new Date(ts)
+    const dayName = [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-')
+    const fd = path.join(s.dir, 'state', 'video-wander', 'frames', dayName, 'BVold')
+    fs.mkdirSync(fd, { recursive: true })
+    fs.copyFileSync(path.join(s.dir, 'f0.jpg'), path.join(fd, '00.jpg'))
+    const r = await s.tools.watch_read.execute({ bvid: 'BVold' })
+    assert.equal(r.count, 1)
+    assert.equal(r.items[0].thought, '旧感想原文')
+    assert.equal(r.items[0].sessionId, 'old-wander')
+    assert.equal(r.images.length, 1)
+    assert.equal((await s.tools.watch_read.execute({ query: '压缩摘要' })).count, 0)
+    assert.equal((await s.tools.watch_read.execute({})).count, 1)
+    assert.equal(s.prompts.length, 0, '索引迁移不能调用模型')
+  } finally { s.restore() }
+})
+
+test('保留期控制查询窗和分页；查询及修改天数不提前清理档案', async () => {
+  const s = setup({ cfg: { historyKeepDays: 30 } })
+  try {
+    for (let i = 0; i < 8; i += 1) s.selfLogRows.push({ kind: 'watch', ts: Date.now() - i * 86400000,
+      bvid: 'BV' + i, what: '看完了「历史测试' + i + '」', thought: '感想' + i })
+    const first = await s.tools.watch_read.execute({ frames: '0' })
+    assert.equal(first.items.length, 5)
+    assert.equal(first.nextOffset, 5)
+    const next = await s.tools.watch_read.execute({ offset: String(first.nextOffset), frames: '0' })
+    assert.equal(next.items.length, 3)
+    assert.equal((await s.tools.watch_read.execute({ query: '历史测试7' })).items[0].thought, '感想7')
+    s.cfg.historyKeepDays = 3
+    const pruned = await s.tools.watch_read.execute({ bvid: 'BV7', days: '30' })
+    assert.equal(pruned.count, 0)
+    const files = fs.readdirSync(path.join(s.dir, 'state', 'video-wander', 'history', 'records'))
+    assert.equal(files.length, 8, '物理清理须等待23:00，查询不能触发删除')
+    s.cfg.historyKeepDays = 30
+    assert.equal((await s.tools.watch_read.execute({ bvid: 'BV7' })).count, 1, '未到清理时间，可按调大的窗口查询尚存记录')
+    assert.equal(s.selfLogRows.length, 8, '原始 self-log 由原保留策略管理')
+    assert.equal(s.bot.dsh.sessions.get('desk:video-wander'), 'old-wander')
+  } finally { s.restore() }
+})
+
+test('每日北京时间23:00清理超过3天的档案和帧；重载、观看、查询与改配置不额外扫描', async (t) => {
+  const begin = Date.parse('2026-12-02T22:59:00+08:00')
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: begin })
+  const s = setup()
   const framesRoot = path.join(s.dir, 'state', 'video-wander', 'frames')
-  const oldDay = localDate(Date.now() - 10 * 86400 * 1000)
-  const stale = (day) => {
-    const d = path.join(framesRoot, day, 'BVstale')
+  const stale = (name, ts, nested = false) => {
+    const d = path.join(framesRoot, '2026-11-29', name, ...(nested ? ['watch-id'] : []))
     fs.mkdirSync(d, { recursive: true })
-    fs.writeFileSync(path.join(d, '00.jpg'), 'x')
-    return d
+    const file = path.join(d, '00.jpg')
+    fs.writeFileSync(file, 'x')
+    fs.utimesSync(file, ts / 1000, ts / 1000)
+    return file
   }
   try {
-    // ① 第一次跑：超过 7 天的目录被扫掉
-    const first = stale(oldDay)
-    await s.shared.videoWanderRunNow('测试')
-    assert.equal(fs.existsSync(first), false, '超过保留期的帧目录该删')
-
-    // ② 同一天再跑一次：新造一个过期目录，**不该**被扫（省 CPU）
-    const second = stale(oldDay)
-    await s.shared.videoWanderRunNow('测试')
-    assert.equal(fs.existsSync(second), true, '24 小时内不再扫第二次')
-
-    // ③ 时间戳要落盘（重启后不该立刻又扫）
-    const st = JSON.parse(fs.readFileSync(path.join(s.dir, 'video-wander-state.json'), 'utf8'))
-    assert.ok(Number(st.framesPrunedAt) > 0, '清理时间要存进状态文件')
-
-    // ④ 间隔必须是「每天一次」——有人把它改回按小时，这条会红
+    const expiredAt = begin - 3 * 86400000 - 60000
+    const liveAt = begin - 3 * 86400000 + 120000
+    const oldFrame = stale('BVold', expiredAt)
+    const liveFrame = stale('BVlive', liveAt, true)
+    s.selfLogRows.push({ kind: 'watch', ts: expiredAt, bvid: 'BVold', what: '看完了「旧视频」', thought: '旧感想' },
+      { kind: 'watch', ts: liveAt, bvid: 'BVlive', what: '看完了「边界内视频」', thought: '边界内感想' })
+    await s.tools.watch_read.execute({})
+    const recordsDir = path.join(s.dir, 'state', 'video-wander', 'history', 'records')
+    assert.equal(fs.readdirSync(recordsDir).length, 2)
+    s.shared.videoWanderReload()
+    s.bot.currentTurn = () => ({ _wakeKind: 'at', nextImageParts: [] })
+    assert.equal((await s.tools.watch_now.execute({}, { agent: { session: { id: 'private-test' } } })).ok, true)
+    assert.ok(fs.existsSync(oldFrame), '重载、查询和观看均不清理过期帧')
     const status = s.shared.videoWanderStatus()
-    assert.equal(status.frames.pruneEveryHours, 24, '帧清理间隔应为 24 小时（宁可多占盘，也别频繁扫）')
-    assert.equal(status.frames.keepDays, 7, '帧保留期跟感想一致，7 天')
+    assert.equal(status.frames.keepDays, 3)
+    assert.equal(status.frames.cleanupTime, '23:00')
+    assert.equal(status.frames.nextCleanupAt, Date.parse('2026-12-02T23:00:00+08:00'))
+    t.mock.timers.tick(59000)
+    assert.ok(fs.existsSync(oldFrame), '到点前不清理')
+    t.mock.timers.tick(1000)
+    assert.equal(fs.existsSync(oldFrame), false, '23:00删除超过保留期的旧版帧')
+    assert.ok(fs.existsSync(liveFrame), '同一天未满3天的新目录帧必须保留')
+    assert.equal(fs.readdirSync(recordsDir).length, 2, '旧档案删除，新观看和边界内档案保留')
+    assert.equal((await s.tools.watch_read.execute({ bvid: 'BVlive' })).items[0].thought, '边界内感想')
+    const st = JSON.parse(fs.readFileSync(path.join(s.dir, 'video-wander-state.json'), 'utf8'))
+    assert.equal(st.framesPrunedAt, Date.now())
+
+    const lateFrame = stale('BVlate', expiredAt, true)
+    s.cfg.historyKeepDays = 1
+    s.shared.videoWanderReload()
+    await s.tools.watch_read.execute({})
+    assert.ok(fs.existsSync(lateFrame), '改天数、重载、查询不立即清理')
+    t.mock.timers.tick(86400000 - 1000)
+    assert.ok(fs.existsSync(lateFrame), '一整天内不重复清理')
+    t.mock.timers.tick(1000)
+    assert.equal(fs.existsSync(lateFrame), false, '下一次23:00按新天数清理')
+    assert.equal(fs.existsSync(liveFrame), false)
+    assert.equal(fs.readdirSync(recordsDir).length, 0)
+    assert.equal(s.selfLogRows.length, 3, '原始self-log不被档案清理改写')
+    assert.equal(s.bot.dsh.sessions.get('desk:video-wander'), 'old-wander')
+
+    const disabledFrame = stale('BVdisabled', expiredAt)
+    s.cfg.enabled = false
+    s.shared.videoWanderReload()
+    assert.equal(s.shared.videoWanderStatus().frames.nextCleanupAt, 0)
+    t.mock.timers.tick(86400000)
+    assert.ok(fs.existsSync(disabledFrame), '停用插件取消清理定时器')
+    s.cfg.enabled = true
+    s.shared.videoWanderReload()
+    assert.ok(fs.existsSync(disabledFrame), '重新启用也等待下一次23:00')
+    s.shared.__dispose()
+    t.mock.timers.tick(86400000)
+    assert.ok(fs.existsSync(disabledFrame), '卸载后不再清理')
   } finally { s.restore() }
 })
 

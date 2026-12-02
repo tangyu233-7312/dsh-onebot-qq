@@ -618,12 +618,16 @@ export async function apply(ctx, bundleConfig = {}) {
      * @param {string} label 排错用的人类可读名（出现在报错里）
      * @param {Iterable<string>} tools 允许的工具名（带不带 mcp 前缀都认）
      */
-    markScope: (sessionId, label, tools) => {
+    markScope: (sessionId, label, tools, options = {}) => {
       const id = String(sessionId || '')
       if (!id) return
       // 允许传带前缀的名字（mcp__qq__report_watched），统一剥成裸名再存
       const set = new Set([...(tools || [])].map((t) => String(t).replace(/^.*__/, '')).filter(Boolean))
-      kernel.scopedSessions.set(id, { label: String(label || id), tools: set })
+      kernel.scopedSessions.set(id, { label: String(label || id), tools: set,
+        ...(options.externalTools ? { external: {
+          names: new Set(options.externalTools.names || []), maxCalls: options.externalTools.maxCalls,
+          used: 0, calls: new Set(), inFlight: new Set(),
+        }, closed: Boolean(options.closed) } : {}) })
     },
     clearScope: (sessionId) => kernel.scopedSessions.delete(String(sessionId || '')),
     scopeOf: (sessionId) => kernel.scopedSessions.get(String(sessionId || '')) || null,
@@ -1055,6 +1059,26 @@ export async function apply(ctx, bundleConfig = {}) {
   const prefix = String(runtime.toolPrefix || 'mcp__qq__')
   ctx.inject(['tools'], (child) => {
     const tools = child.tools
+    // 仅显式登记补查预算的观看会话限制外部工具，普通聊天不受影响。
+    tools.guard((exec) => {
+      const scope = kernel.scopedSessions.get(String(exec.agent?.session?.id || ''))
+      if (!scope?.external) return
+      if (scope.closed) return '本次观看已结束，不能继续调用工具'
+      const name = String(exec.name || '').replace(/^.*__/, '')
+      if (String(exec.name || '').startsWith(prefix) && scope.tools.has(name)) return
+      const budget = scope.external
+      if (!budget.names.has(name)) return '观看会话仅允许报告、跳过、查看状态及 web_search / web_fetch 补查'
+      const token = exec.token || exec.callId
+      if (budget.calls.has(token)) return
+      if (budget.used >= budget.maxCalls) return '本视频补查次数已用完；保留不确定处，提交感想或跳过'
+      budget.calls.add(token)
+      budget.inFlight.add(token)
+      budget.used += 1
+    })
+    child.on('tools/result', (exec) => {
+      const scope = kernel.scopedSessions.get(String(exec.agent?.session?.id || ''))
+      scope?.external?.inFlight.delete(exec.token || exec.callId)
+    })
     for (const [toolName, def] of kernel.toolDefs) {
       try {
         tools.register(defineTool({

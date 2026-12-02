@@ -163,7 +163,7 @@ export function createTurnContext(ev) {
  * | `bot.onebot` | 只读适配器（`groupHistory / memberInfo / recall / fetchAvatar / friendList / msgById / getFile`）；**没有 raw send** |
  * | `bot.core` | 只读核心配置快照：`{ adminQq, dataDir, configPath, toolPrefix, outbound, archive, pacing, credentials, dsh, onebot, compat, keywordTable, tmp }` |
  * | `bot.credentials` | 实例配置的凭据段（如 `credentials.gptImage`）；也能从 `bot.core.credentials` 取 |
- * | `bot.dsh` | 会话驱动：`{ ensureSession(chatKey), rename(sessionId,title), cancel(sessionId) }` |
+ * | `bot.dsh` | 会话驱动：`{ ensureSession(chatKey), rename(sessionId,title), cancel(sessionId), readSessionEvents(sessionId) }`；历史读取固定截点、只读、不激活模型 |
  */
 
 /**

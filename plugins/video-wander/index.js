@@ -12,7 +12,7 @@
  * 四条纪律（改之前先读）：
  *   ① **本插件不 spawn 子进程**（包内红线）。下载/抽帧全在侧车，插件只发 HTTP + 读帧文件。
  *   ② **只在专用会话里干活**：会话由 bot.dsh.ensureSession 建，用 bot.core.markScope 登记工具白名单
- *      （只放行 report_watched / skip_watching / watch_status），**连 send_message 都调不到** ——
+ *      （QQ 只放行 report_watched / skip_watching / watch_status，另允许有限只读联网补查），**连 send_message 都调不到** ——
  *      这样它绝不可能在看视频的时候顺手往群里说话。发消息由本插件自己 deliver。
  *   ③ **失败一律静默降级**：侧车挂了 / 排行榜拉不到 / 模型没写 —— 只记日志，不打扰主人。
  *      主动找上门的消息只该是「我真的看到点东西了」，不能变成错误播报器。
@@ -24,6 +24,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import { createWatchHistory } from './history.js'
+import { isInsidePath } from '../../platform/paths.js'
 
 const STATE_FILE = 'video-wander-state.json'
 // 状态文件保留多久的「看过」记录。内部闸门，不做成用户项：太小会让去重失效、太大只是多个几百字节
@@ -89,7 +92,7 @@ const BRIEF_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
  * 「自己找视频看 → 看到画面后让它怎么想」整段重写。
  * 放成常量是为了 buildPrompt 里能在「用户清空」时回落。
  */
-const DEFAULT_WATCH_PROMPT = '下面这些图就是这个视频的画面。**只看你看得见的**：画面里有什么、在讲什么、你的感觉。\n'
+const DEFAULT_WATCH_PROMPT = '下面这些图就是这个视频的抽样画面：说说画面里有什么、在讲什么、你的感觉。\n'
   + '看不清、看不懂、觉得无聊 —— 都可以直接说，别编画面里没有的东西。\n'
   + '写完感想还可以附带一句想对主人说的话。'
 
@@ -157,7 +160,7 @@ function readState(dataDir) {
       chatLastAt: Number(raw.chatLastAt) || 0,
       runs: Array.isArray(raw.runs) ? raw.runs.slice(-100) : [],
       seen: raw.seen && typeof raw.seen === 'object' ? raw.seen : {},
-      // 上次清理过期帧的时间（每天最多扫一次；重启不该立刻又扫）
+      // 上次每日 23:00 清理的时间；启动、观看和查询不触发额外扫描。
       framesPrunedAt: Number(raw.framesPrunedAt) || 0,
     }
   } catch {
@@ -326,7 +329,7 @@ export default {
       type: 'text', group: '自己找视频看',
       label: '看到画面后让它怎么想',
       default: DEFAULT_WATCH_PROMPT,
-      hint: '塞在「这是视频信息」和「你现在只有两个动作可做」之间。\n'
+      hint: '塞在视频信息和最终提交要求之间。\n'
         + '想让它多抒情、少点分析，或者明确要求跟主人说一句话，都改这里。\n'
         + '整段会被原样拼进 prompt，换行保留。',
     },
@@ -335,6 +338,16 @@ export default {
       min: 30, max: 2000, step: 10,
       label: '感想最多多少字',
       hint: '提示里要求它写多长；超了会按这个数字截断再发（免得一条私聊甩几千字过来）。',
+    },
+    researchMaxCalls: {
+      type: 'int', default: 2, min: 0, max: 2, unit: '次', group: '自己找视频看', advanced: true,
+      label: '每条视频最多补查几次',
+      hint: '按需调用 web_search / web_fetch 的合计上限，默认 2；0 = 不联网补查。查清关键点就停。',
+    },
+    historyKeepDays: {
+      type: 'int', default: 3, min: 1, max: 365, unit: '天', group: '自己找视频看',
+      label: '观看记录和画面保留几天',
+      hint: '默认 3 天，控制 watch_read 查询窗口及观看档案和本插件留帧的保留期。每天北京时间 23:00 才扫描删除，修改天数后等待下一次清理；正常运行时磁盘实际保留约 3～4 天。原始 DSH 会话由宿主管理。',
     },
     // ── 挑视频 ──────────────────────────────────────────────
     candidatesLimit: {
@@ -470,10 +483,24 @@ export default {
     const SESSION_KEY = 'desk:video-wander'
     const SESSION_TITLE = '看视频的地方'
     const ALLOWED_TOOLS = ['report_watched', 'skip_watching', 'watch_status']
+    const researchLimit = () => Math.max(0, Math.min(2, Math.round(num(cfg().researchMaxCalls, 2))))
+    const keepDays = () => Math.max(1, Math.min(365, Math.round(num(cfg().historyKeepDays, 3))))
+    const scopeOptions = (closed = false) => ({ externalTools: { names: ['web_search', 'web_fetch'], maxCalls: researchLimit() }, closed })
+    const history = createWatchHistory({ dataDir, dsh, selfLog: bot.selfLog, log })
     let running = false
     let timer = null
+    let cleanupTimer = null
+    let nextCleanupAt = 0
     /** 本轮它交上来的东西（report_watched / skip_watching 写这里，轮次结束后统一发） */
     let pending = null
+    let activeWatch = null
+
+    // 老会话保留在原映射里，重启后仍不能借观看会话向 QQ 发消息。
+    for (const [key, sid] of dsh.sessions || []) {
+      if (key === SESSION_KEY || key.startsWith(SESSION_KEY + ':')) {
+        bot.core?.markScope?.(sid, SESSION_TITLE, ALLOWED_TOOLS, scopeOptions(true))
+      }
+    }
 
     const state = () => readState(dataDir)
     const save = (st) => writeState(dataDir, st)
@@ -679,11 +706,11 @@ export default {
     }
 
     // ── 会话 ────────────────────────────────────────────────
-    async function ensureSession() {
-      const sessionId = await dsh.ensureSession(SESSION_KEY, SESSION_TITLE)
-      // 登记工具白名单：这个会话里除三件套之外的工具一律被内核拒掉
-      try { bot.core?.markScope?.(sessionId, SESSION_TITLE, ALLOWED_TOOLS) } catch { /* 老内核没有这个槽，工具守卫仍在 */ }
-      try { if (typeof dsh.rename === 'function') await dsh.rename(sessionId, SESSION_TITLE) } catch { /* 改名失败不影响 */ }
+    async function ensureSession(id, video) {
+      const title = SESSION_TITLE + ' ' + localDate() + ' ' + String(video.title || video.bvid).slice(0, 50)
+      const sessionId = await dsh.ensureSession(SESSION_KEY + ':' + id, title)
+      bot.core.markScope(sessionId, SESSION_TITLE, ALLOWED_TOOLS, scopeOptions())
+      try { if (typeof dsh.rename === 'function') await dsh.rename(sessionId, title) } catch { /* 改名失败不影响 */ }
       return sessionId
     }
 
@@ -745,6 +772,7 @@ export default {
       lines.push('[看视频的地方] 这是你自己挑的一个 B 站视频，已经抽了几帧画面给你（按时间顺序）。')
       lines.push('')
       lines.push('视频：' + (video.title || '（无标题）'))
+      lines.push('链接：https://www.bilibili.com/video/' + video.bvid)
       if (video.owner) lines.push('UP 主：' + video.owner)
       const meta = []
       if (video.tname) meta.push('分区 ' + video.tname)
@@ -759,7 +787,10 @@ export default {
       lines.push(watchPrompt)
       lines.push('')
       const maxChars = Math.max(30, num(cfg().thoughtMaxChars, 300))
-      lines.push('**你现在只有两个动作可做，必须选一个调用：**')
+      lines.push('先理解本条画面；缺少影响理解的背景、名词或发现矛盾时，主动用 web_search / web_fetch 补查。')
+      lines.push('通常先针对关键疑问查一次，最多合计 ' + researchLimit() + ' 次；足够就停，不必为了流程额外查证。')
+      lines.push('这些是抽样画面，没有完整对白。区分亲眼所见与查到的背景；联网资料不能冒充本视频讲过的内容。')
+      lines.push('补查结束后再最终提交，不要与补查并行调用。提交会立即结束本次观看，不会再让你修改：')
       lines.push('')
       lines.push('1. report_watched(thought="你的感想") —— 正常看完了，想把感觉说出来')
       lines.push('   不超过 ' + maxChars + ' 字，用你自己平时说话的语气，别写成影评/复述简介。')
@@ -822,9 +853,15 @@ export default {
         const durSec = Number(data.durationSec) || video.duration
         // 把抽到的帧**留一份自己的**（2026-10-31）：侧车的 frames/ 只留 10 分钟（frameTtlMs），
         // 主人隔几小时在私聊追问「那天那个视频画面是什么」时早就被清掉了。
-        // 留一份到 <dataDir>/state/video-wander/frames/<日期>/<bvid>/，跟感想一起留 7 天。
-        const kept = keepFrames(video.bvid, data.frames, st)
-        const sessionId = await ensureSession()
+        // 留一份到 <dataDir>/state/video-wander/frames/<日期>/<bvid>/<观看 id>/，按控制台保留期清理。
+        await history.importLegacy()
+        const id = crypto.randomUUID()
+        const kept = keepFrames(video.bvid, data.frames, id)
+        const sessionId = await ensureSession(id, video)
+        const row = { id, ts: now(), bvid: video.bvid, title: video.title, channel: trigger, sessionId,
+          status: 'watching', thought: '', frames: kept?.frames || [] }
+        history.put(row)
+        activeWatch = { sessionId, row }
         const turn = await promptAndWait(
           sessionId,
           buildPrompt(video, durSec ? mmss(durSec) : ''),
@@ -855,6 +892,9 @@ export default {
         const got = turn.got
         pending = null
         if (!got) {
+          row.status = turn.timeout ? 'timeout' : 'no_report'
+          history.put(row)
+          await dsh.cancel?.(sessionId)
           st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: false, reason: turn.timeout ? 'timeout' : 'no_report' })
           logWatchedNoThought()
           save(st)
@@ -884,6 +924,7 @@ export default {
         })
         const to = masterTarget()
         if (!to) {
+          history.put({ ...row, sent: false, deliveryReason: 'no_master' })
           log.warn('[看视频的地方] 没有可用的主人 QQ（masterQq 与 adminQq 都为空），本次不发')
           st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: false, reason: 'no_master' })
           save(st)
@@ -899,6 +940,7 @@ export default {
         // 只出站、**不插话**（不会触发新一轮），但这条内容进入该会话的记录，
         // 再配上出站后写的那行流水账，它就记得「我看了什么、想到了什么」。
         await bot.deliver(to, text)
+        history.put({ ...row, sent: true })
         st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: true, reason: 'sent' })
         save(st)
         log.info('[看视频的地方] 已发给 ' + to + '：' + video.bvid + '（' + got.thought.length + ' 字）')
@@ -911,6 +953,11 @@ export default {
         save(st)
         return { ok: false, reason: String(e?.message || e) }
       } finally {
+        if (activeWatch) {
+          const scope = bot.core?.scopeOf?.(activeWatch.sessionId)
+          if (scope) scope.closed = true
+        }
+        activeWatch = null
         running = false
         pending = null
       }
@@ -919,9 +966,8 @@ export default {
     // ── 帧留存（2026-10-31）────────────────────────────────
     // 侧车 frames/ 的 TTL 只有 10 分钟（sidecar.config.json 的 frameTtlMs），主人几小时后追问
     // 「那天那个视频画面是什么」时早就没了。所以看完顺手把抽到的帧**复制一份**到
-    //   <dataDir>/state/video-wander/frames/<YYYY-MM-DD>/<bvid>/00.jpg、01.jpg…
-    // 按天分目录，超过 KEEP_FRAME_DAYS 天整目录删掉 —— 跟感想原文同一个保留期。
-    const KEEP_FRAME_DAYS = 7
+    //   <dataDir>/state/video-wander/frames/<YYYY-MM-DD>/<bvid>/<观看 id>/00.jpg、01.jpg…
+    // 观看档案和留帧共用控制台保留期；原始 DSH 会话由宿主管理。
     function framesRoot() {
       return path.join(dataDir, 'state', 'video-wander', 'frames')
     }
@@ -929,9 +975,9 @@ export default {
       return path.join(framesRoot(), day, String(bvid || '').replace(/[^\w.-]/g, ''))
     }
     /** 把侧车抽的帧复制一份留着；失败只 warn（不影响这一轮） */
-    function keepFrames(bvid, frames, st) {
+    function keepFrames(bvid, frames, id) {
       try {
-        const dir = frameDirOf(bvid)
+        const dir = path.join(frameDirOf(bvid), id)
         fs.mkdirSync(dir, { recursive: true })
         const kept = []
         const list = Array.isArray(frames) ? frames : []
@@ -942,48 +988,64 @@ export default {
           const dst = path.join(dir, String(i).padStart(2, '0') + ext)
           try { fs.copyFileSync(src, dst); kept.push({ sec: Number(f?.sec) || 0, file: dst }) } catch { /* 单张失败就少一张 */ }
         })
-        pruneFrames(st)
         return kept.length ? { dir, count: kept.length, frames: kept } : null
       } catch (e) {
         log.warn('[看视频的地方] 留帧失败（不影响这次）：' + e.message)
         return null
       }
     }
-    /**
-     * 删掉过期天的帧目录。
-     * **每天最多扫一次**（2026-10-31 用户要求）：宁可多占几天盘，也别为清一个目录反复
-     * readdir + stat 耗 CPU。时间戳存进状态文件（framesPrunedAt），重启不会立刻又扫一遍。
-     */
-    const FRAME_PRUNE_EVERY_MS = 24 * 3600 * 1000
-    function pruneFrames(st) {
+    /** 每天北京时间 23:00 清一次；按帧保存时间判断，不整天误删未过期画面。 */
+    function pruneFrames() {
       const t = now()
-      const last = Number(st?.framesPrunedAt) || 0
-      if (last && t - last < FRAME_PRUNE_EVERY_MS) return
-      if (st) st.framesPrunedAt = t // 跟着本轮 runOnce 的 save(st) 一起落盘
+      const cutoff = t - keepDays() * 86400000
       try {
+        history.prune(cutoff)
         const root = framesRoot()
-        for (const n of fs.readdirSync(root)) {
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(n)) continue
-          const day = new Date(n + 'T00:00:00').getTime()
-          if (Number.isFinite(day) && t - day > KEEP_FRAME_DAYS * 86400 * 1000) {
-            try { fs.rmSync(path.join(root, n), { recursive: true, force: true }) } catch { /* 下次再删 */ }
+        function sweep(dir, depth = 0) {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const target = path.resolve(dir, entry.name)
+            if (!isInsidePath(root, target)) throw new Error('留帧清理路径越界')
+            if (entry.isDirectory() && depth < 3 && (depth > 0 || /^\d{4}-\d{2}-\d{2}$/.test(entry.name))) {
+              sweep(target, depth + 1)
+              if (!fs.readdirSync(target).length) fs.rmdirSync(target)
+            } else if (entry.isFile() && depth >= 2 && /\.(jpe?g|png|webp)$/i.test(entry.name)
+              && fs.statSync(target).mtimeMs < cutoff) {
+              fs.unlinkSync(target)
+            }
           }
         }
-      } catch { /* 目录不存在 */ }
+        if (fs.existsSync(root)) sweep(root)
+        const st = state()
+        st.framesPrunedAt = t
+        save(st)
+      } catch (e) { log.warn('[看视频的地方] 清理过期档案失败: ' + e.message) }
     }
-    /** 找某条视频留下的帧目录（先找看着那天的，再往前翻 KEEP_FRAME_DAYS 天） */
-    function findFrameDir(bvid) {
-      const root = framesRoot()
-      for (let i = 0; i < KEEP_FRAME_DAYS; i += 1) {
-        const day = localDate(now() - i * 86400 * 1000)
-        const d = frameDirOf(bvid, day)
-        try {
-          if (fs.statSync(d).isDirectory()) {
-            const files = fs.readdirSync(d).filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).sort()
-            if (files.length) return { day, dir: d, files: files.map((f) => path.join(d, f)) }
-          }
-        } catch { /* 那一天没有 */ }
-      }
+    function scheduleCleanup() {
+      clearTimeout(cleanupTimer)
+      cleanupTimer = null
+      nextCleanupAt = 0
+      if (!pluginOn()) return
+      const stamp = now(), offset = 8 * 3600000
+      const date = new Date(stamp + offset)
+      nextCleanupAt = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 23) - offset
+      if (nextCleanupAt <= stamp) nextCleanupAt += 86400000
+      cleanupTimer = setTimeout(() => {
+        try { if (pluginOn()) pruneFrames() } finally { scheduleCleanup() }
+      }, nextCleanupAt - stamp)
+      cleanupTimer.unref?.()
+    }
+    /** 旧版帧按观看日查，新版直接使用该次观看保存的路径，避免串到同视频的另一次观看。 */
+    function findFrameDir(row) {
+      const explicit = (row.frames || []).map((f) => f.file).filter((f) => f && fs.existsSync(f))
+      if (explicit.length) return { dir: path.dirname(explicit[0]), files: explicit }
+      if (!row.bvid || row.frames?.length) return null
+      const d = frameDirOf(row.bvid, localDate(row.ts))
+      try {
+        if (fs.statSync(d).isDirectory()) {
+          const files = fs.readdirSync(d).filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).sort()
+          if (files.length) return { dir: d, files: files.map((f) => path.join(d, f)) }
+        }
+      } catch { /* 那一天没有 */ }
       return null
     }
 
@@ -1013,17 +1075,32 @@ export default {
     }
 
     // ── 工具（只在这个会话里能调）───────────────────────────
+    function submitFinal(exec, result) {
+      const sid = String(exec?.agent?.session?.id || '')
+      if (!activeWatch || sid !== activeWatch.sessionId) return { ok: false, reason: '只能提交当前观看会话的结果' }
+      if (activeWatch.finalized) return { ok: false, reason: '本次观看已经提交，不能重复或修改' }
+      if (bot.core?.scopeOf?.(sid)?.external?.inFlight.size) return { ok: false, reason: '补查仍在进行，等结果返回后再最终提交' }
+      if (typeof exec.concludeTurn !== 'function') return { ok: false, reason: '宿主不支持结束观看，本次不提交' }
+      Object.assign(activeWatch.row, { status: result.kind === 'report' ? 'reported' : 'skipped',
+        thought: result.thought || '', reason: result.reason || '', sent: false })
+      history.put(activeWatch.row)
+      exec.concludeTurn()
+      activeWatch.finalized = true
+      const scope = bot.core?.scopeOf?.(sid)
+      if (scope) scope.closed = true
+      pending = { ...result, at: now() }
+      return { ok: true, message: result.kind === 'report' ? '已最终提交，将转发给主人；本次观看结束' : '好，这次不写，观看结束' }
+    }
     bot.registerTool('report_watched', {
-      description: '把看完这个视频的感想交上去（由内核转成一条私聊发给主人）。只在你自己的「看视频的地方」会话里可用。',
+      description: '最终提交感想并结束本次观看（由内核私聊发给主人）。需要补查就先查，不能与补查并行或提交后继续。只在当前观看会话可用。',
       parameters: {
         thought: { type: 'string', required: true, description: '你的感想：看到什么、想到什么，用平时说话的语气，别写成影评' },
       },
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
         const text = String(args.thought ?? '').trim()
         log.info('[看视频的地方] report_watched 被调用（' + text.length + ' 字）')
         if (!text) return { ok: false, reason: 'thought 不能为空' }
-        pending = { kind: 'report', thought: text, at: now() }
-        return { ok: true, message: '记下了，我会替你发给主人' }
+        return submitFinal(exec, { kind: 'report', thought: text })
       },
     })
 
@@ -1032,10 +1109,9 @@ export default {
       parameters: {
         reason: { type: 'string', description: '为什么不写（一句话就够，会记进日志给你自己看）' },
       },
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
         log.info('[看视频的地方] skip_watching 被调用（' + String(args.reason ?? '').slice(0, 40) + '）')
-        pending = { kind: 'skip', reason: String(args.reason ?? '').slice(0, 200), at: now() }
-        return { ok: true, message: '好，这次不写' }
+        return submitFinal(exec, { kind: 'skip', reason: String(args.reason ?? '').slice(0, 200) })
       },
     })
 
@@ -1085,52 +1161,61 @@ export default {
     // 它只剩标题、说"画面没送过来，只能照标题瞎猜" —— 因为看视频那一轮在别的会话里。
     // 现在：感想原文进流水账（每轮能看到），这份工具有需要时再翻完整记录 + 当时抽的帧。
     bot.registerTool('watch_read', {
-      description: '翻你自己最近看过哪些 B 站视频：完整感想原文、什么时候看的、链接，以及当时抽的画面帧（返回可直接看图）。'
+      description: '翻你自己看过哪些 B 站视频：完整感想原文、什么时候看的、链接，以及当时抽的画面帧（返回可直接看图）。'
         + '想回答「我前几天看的那个视频说了什么」「那天画面是什么样的」就调它；'
         + '流水账里标了「看·无感想」的那次是真的没交感想，别拿它编内容。',
       parameters: {
         bvid: { type: 'string', description: '想查某一条就填 BV 号；留空 = 看最近的几条' },
-        days: { type: 'string', description: '往前翻几天，默认 7（跟保留期一致），最多 30' },
+        query: { type: 'string', description: '可选：标题关键词' },
+        days: { type: 'string', description: '可选：只查最近几天；不填就查控制台设置的保留期内全部记录' },
+        offset: { type: 'string', description: '可选：跳过几条结果，用于继续翻页，默认 0' },
         frames: { type: 'string', description: '要不要连画面一起看：1/true = 带上帧（默认带），0/false = 只看文字' },
       },
       async execute(args = {}) {
         const wantBvid = String(args.bvid || '').trim()
-        const days = Math.max(1, Math.min(30, Math.round(Number(args.days) || 7)))
+        const days = Math.min(keepDays(), Math.max(1, Math.round(Number(args.days) || keepDays())))
+        const query = String(args.query || '').trim().toLowerCase()
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0))
         const withFrames = !/^(0|false|no|否)$/i.test(String(args.frames ?? '1').trim())
         const since = now() - days * 86400 * 1000
-        const rows = (bot.selfLog?.readSinceDays?.(days) || [])
-          .filter((r) => String(r.kind) === 'watch' && Number(r.ts) >= since)
+        try { await history.importLegacy() } catch { /* 下方明确提示索引未完成，不冒充无记录 */ }
+        const rows = history.all()
+          .filter((r) => Number(r.ts) >= since)
           .filter((r) => (wantBvid ? String(r.bvid || '').toLowerCase() === wantBvid.toLowerCase() : true))
-          .reverse() // 新的在前
+          .filter((r) => !query || String(r.title || '').toLowerCase().includes(query))
         if (!rows.length) {
           return {
             ok: true,
             items: [],
+            count: 0,
+            historyWarning: history.warning(),
             note: (wantBvid ? '没找到 ' + wantBvid : '最近 ' + days + ' 天没有看过视频的记录')
-              + '（记录只留 ' + KEEP_FRAME_DAYS + ' 天）',
+              + '（控制台保留期 ' + keepDays() + ' 天）',
           }
         }
-        const picked = rows.slice(0, wantBvid ? 1 : 5)
+        const picked = rows.slice(offset, offset + (wantBvid ? 1 : 5))
         const items = []
         const images = []
         for (const r of picked) {
           const item = {
-            when: localDate(Number(r.ts)) + ' ' + String(r.at || ''),
-            title: String(r.what || '').replace(/^看完了(（[^）]*）)?/, '').trim(),
+            when: localDate(Number(r.ts)) + ' ' + new Date(r.ts).toLocaleTimeString('zh-CN', { hour12: false }),
+            title: String(r.title || ''),
             bvid: String(r.bvid || ''),
             url: r.bvid ? 'https://www.bilibili.com/video/' + r.bvid : '',
             thought: String(r.thought || '') || '（这次没交感想，只记了标题）',
             channel: String(r.channel || ''),
+            sessionId: r.sessionId || '',
+            status: r.status,
           }
           if (withFrames && r.bvid) {
-            const fd = findFrameDir(r.bvid)
+            const fd = findFrameDir(r)
             if (fd) {
               item.framesDir = fd.dir
               item.frames = fd.files.map((f, i) => ({ n: i + 1, path: f }))
               images.push(...fd.files.slice(0, 6).map((f, i) => ({ path: f, name: String(r.bvid) + '#' + (i + 1) })))
             } else {
               item.frames = []
-              item.framesGone = '帧已过期（只留 ' + KEEP_FRAME_DAYS + ' 天）或当时没留'
+              item.framesGone = '未找到当次保存画面；可能此前已过期清理或当时未留存，不能据标题编画面'
             }
           }
           items.push(item)
@@ -1141,6 +1226,8 @@ export default {
           items,
           // 帧文件路径也给出来：想看画面就直接读这些图（模型侧按路径看图）
           images: images.slice(0, 6),
+          nextOffset: offset + picked.length < rows.length ? offset + picked.length : null,
+          historyWarning: history.warning(),
           note: withFrames ? '' : '按你的要求没带画面',
         }
       },
@@ -1297,6 +1384,7 @@ export default {
             return { ok: false, code: got0.code, reason: why }
           }
           const { video, data } = got0
+          await history.importLegacy()
           const imageParts = []
           for (const fr of Array.isArray(data.frames) ? data.frames : []) {
             try {
@@ -1309,6 +1397,10 @@ export default {
             backoff(state())
             return { ok: false, reason: '一帧都没读出来，这次不看了' }
           }
+          const id = crypto.randomUUID()
+          const kept = keepFrames(video.bvid, data.frames, id)
+          history.put({ id, ts: now(), bvid: video.bvid, title: video.title, sessionId: sid,
+            channel, status: 'inline', thought: '', frames: kept?.frames || [] })
           // **关键**：帧挂进当前这一轮，下一轮它自己能看见
           if (Array.isArray(turn.nextImageParts)) turn.nextImageParts.push(...imageParts)
           // 记账（跨会话台账 + 本插件的 runs）
@@ -1372,6 +1464,7 @@ export default {
     function start() {
       if (timer) clearInterval(timer)
       timer = null
+      scheduleCleanup()
       if (!autoOn()) return null
       // 60 秒一查：比最短的间隔（1 分钟）也够用，每次只是一次 Map 查找，开销可以忽略；
       // 用长间隔会让「到点」偏出好几分钟，反而显得不自然
@@ -1385,6 +1478,9 @@ export default {
     function stop() {
       if (timer) clearInterval(timer)
       timer = null
+      clearTimeout(cleanupTimer)
+      cleanupTimer = null
+      nextCleanupAt = 0
     }
 
     start()
@@ -1416,13 +1512,17 @@ export default {
         nextDueAt: dueAt(st),
         running,
         quiet: { enabled: quietOn(), start: num(cfg().quietStart, 1), end: num(cfg().quietEnd, 8), active: inQuiet() },
-        // 帧留存：留几天、多久扫一次（宁多占盘也别频繁扫 CPU，2026-10-31）
+        // 清理使用到点定时器，自动观看关闭也按每天北京时间 23:00 执行。
         frames: {
           dir: framesRoot(),
-          keepDays: KEEP_FRAME_DAYS,
-          pruneEveryHours: FRAME_PRUNE_EVERY_MS / 3600000,
+          keepDays: keepDays(),
+          pruneEveryHours: 24,
+          cleanupTime: '23:00',
+          timezone: 'Asia/Shanghai',
+          nextCleanupAt,
           lastPrunedAt: Number(st.framesPrunedAt) || 0,
         },
+        history: { dir: history.root, keepDays: keepDays(), warning: history.warning() },
         recent: (st.runs || []).slice(-8).reverse(),
       }
     }

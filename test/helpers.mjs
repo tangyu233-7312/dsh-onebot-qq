@@ -53,6 +53,7 @@ export function createMockCtx(opts = {}) {
   const listeners = new Map()
   const sessions = new Map()
   const prompts = []
+  const guards = []
   let sessionSeq = 0
   let promptHandler = opts.onPrompt || null
 
@@ -119,6 +120,10 @@ export function createMockCtx(opts = {}) {
   }
 
   const toolsService = {
+    guard(fn) {
+      guards.push(fn)
+      return () => { const i = guards.indexOf(fn); if (i >= 0) guards.splice(i, 1) }
+    },
     register(toolDef) {
       const name = String(toolDef?.name || '')
       registeredTools.set(name, toolDef)
@@ -179,6 +184,15 @@ export function createMockCtx(opts = {}) {
     _workspaceRegistry: workspaceRegistry,
     _agentPresets: agentPresets,
     _listeners: listeners,
+    async dispatchTool(name, args, execution) {
+      const exec = { callId: 'call-' + Math.random(), token: {}, signal: new AbortController().signal,
+        name, arguments: args, ...execution }
+      for (const guard of guards) {
+        const denial = guard(exec)
+        if (denial !== undefined) throw new Error(typeof denial === 'string' ? denial : denial.reason)
+      }
+      try { return await registeredTools.get(name).execute(args, exec) } finally { ctx.emit('tools/result', exec) }
+    },
   }
   return ctx
 }

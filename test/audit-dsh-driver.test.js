@@ -35,6 +35,69 @@ test('1. 同 chatKey 10 路并发 ensureSession 只建 1 个会话（防重复�
   assert.equal(h.ctx._sessions.size, before + 1)
 })
 
+test('历史被动翻页固定截点；分页失败不返回不完整成功，不创建或唤醒会话', async (t) => {
+  const h = await boot(t)
+  const requests = []
+  h.ctx.sessionController.events = async (req) => {
+    requests.push(req)
+    const ids = req.beforeSeq === undefined ? [3, 4] : [1, 2]
+    return { cursor: req.throughSeq ?? 4, hasMore: req.beforeSeq === undefined,
+      records: ids.map((seq) => ({ type: 'event', event: { seq, type: 'turn/start' } })) }
+  }
+  const count = h.ctx._sessions.size
+  assert.deepEqual((await h.kernel.dsh.readSessionEvents('old')).map((e) => e.seq), [1, 2, 3, 4])
+  assert.equal(requests[1].throughSeq, 4)
+  assert.equal(requests[1].beforeSeq, 3)
+  assert.equal(h.ctx._sessions.size, count)
+  assert.equal(h.ctx._prompts.length, 0)
+  h.ctx.sessionController.events = async () => ({ cursor: 4, hasMore: true, records: [] })
+  await assert.rejects(h.kernel.dsh.readSessionEvents('old'), /翻页没有前进/)
+})
+
+test('观看补查最多两次，等待结果后才能提交；普通聊天及其他 scope 不受预算影响', async (t) => {
+  const h = await boot(t, { config: { pluginConfig: { 'video-wander': { sidecarUrl: 'http://sidecar.invalid', reportGraceSec: 1 } } } })
+  const frame = path.join(h.dataDir, 'frame.jpg')
+  fs.writeFileSync(frame, Buffer.from([255, 216, 255, 224]))
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => String(url).includes('/read')
+    ? { ok: true, json: async () => ({ ok: true, frames: [{ path: frame, sec: 1 }] }) }
+    : { ok: true, json: async () => ({ code: 0, data: { list: [{ bvid: 'BV1GJ411x7h7', title: '未知名词测试', duration: 90 }] } }) }
+  t.after(() => { globalThis.fetch = originalFetch })
+  let releaseSearch
+  let searches = 0
+  h.ctx.tools.register({ name: 'web_search', async execute() {
+    searches += 1
+    if (searches === 1) await new Promise((resolve) => { releaseSearch = resolve })
+    return { text: '背景资料' }
+  } })
+  let concluded = 0
+  h.ctx.setPromptHandler(async (req) => {
+    const execution = { agent: { session: { id: req.sessionId } }, concludeTurn() { concluded += 1 } }
+    const searching = h.ctx.dispatchTool('web_search', {}, execution)
+    const early = await h.ctx.dispatchTool('mcp__qq__report_watched', { thought: '太早的报告' }, execution)
+    assert.equal(early.ok, false)
+    assert.match(early.reason, /补查仍在进行/)
+    releaseSearch()
+    await searching
+    await h.ctx.dispatchTool('web_search', {}, execution)
+    await assert.rejects(h.ctx.dispatchTool('web_search', {}, execution), /次数已用完/)
+    await assert.rejects(h.ctx.dispatchTool('mcp__qq__send_message', { text: '不应发送' }, execution), /仅允许/)
+    const report = await h.ctx.dispatchTool('mcp__qq__report_watched', { thought: '画面与查到的背景已经区分' }, execution)
+    assert.equal(report.ok, true)
+    await assert.rejects(h.ctx.dispatchTool('web_search', {}, execution), /观看已结束/)
+  })
+  const result = await h.kernel.shared.videoWanderRunNow('组件验证')
+  assert.equal(result.sent, true)
+  assert.equal(searches, 2, '第三次补查不能真正执行')
+  assert.equal(concluded, 1)
+  assert.equal(h.sent.length, 1, '只有完成后的感想被投递到模拟 QQ')
+  for (const sid of ['ordinary', 'other-scope']) {
+    if (sid === 'other-scope') h.kernel.scopedSessions.set(sid, { label: '其他后台任务', tools: new Set() })
+    await h.ctx.dispatchTool('web_search', {}, { agent: { session: { id: sid } } })
+  }
+  assert.equal(searches, 4)
+})
+
 test('2. 重置语义：forgetSession 删映射（返回旧 id）；归档走 registry；再 ensure 得到全新会话', async (t) => {
   const h = await boot(t)
   const first = await h.kernel.dsh.ensureSession(`group:${GROUP_ID}`)

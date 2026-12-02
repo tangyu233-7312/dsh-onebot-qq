@@ -372,6 +372,38 @@ export function createDshDriver(opts) {
     return registry.archiveSession(sessionId)
   }
 
+  /** 被动读取完整日志；固定首屏截点，翻页不激活会话、不调用模型。 */
+  async function readSessionEvents(sessionId) {
+    const controller = ctx.sessionController
+    const page = controller.events || controller.page
+    if (typeof page !== 'function') throw new Error('宿主未提供会话历史分页接口')
+    const events = new Map()
+    let throughSeq
+    let beforeSeq
+    for (;;) {
+      const result = await page.call(controller, {
+        address: { kind: 'session', sessionId }, maxMessages: 200,
+        ...(throughSeq === undefined ? {} : { throughSeq }),
+        ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      }, AbortSignal.timeout(30000))
+      if (!Number.isSafeInteger(result?.cursor)) throw new Error('会话历史未返回有效截点')
+      throughSeq ??= result.cursor
+      const rows = (result.records || []).filter((r) => r.type === 'event').map((r) => r.event)
+      let first = beforeSeq ?? Infinity
+      for (const event of rows) {
+        if (!Number.isSafeInteger(event?.seq) || event.seq > throughSeq) continue
+        events.set(event.seq, event)
+        first = Math.min(first, event.seq)
+      }
+      if (!result.hasMore) break
+      if (!Number.isFinite(first) || (beforeSeq !== undefined && first >= beforeSeq)) {
+        throw new Error('会话历史翻页没有前进，未标记读取完成')
+      }
+      beforeSeq = first
+    }
+    return [...events.values()].sort((a, b) => a.seq - b.seq)
+  }
+
   // ── 群上文增量注入 ──────────────────────────────────────────
   /**
    * 取群聊上文（给 before-turn 拼 `ev.historyBlock`）。
@@ -659,6 +691,7 @@ export function createDshDriver(opts) {
     cancel,
     rename,
     archive,
+    readSessionEvents,
     findChatKeyBySession,
     forgetSession,
     runIsolatedTask,

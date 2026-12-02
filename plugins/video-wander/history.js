@@ -1,0 +1,129 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { readJsonFile, writeJsonFileSync } from '../../platform/atomic.js'
+
+const textOf = (content) => typeof content === 'string' ? content
+  : (Array.isArray(content) ? content.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : '')
+const stampOf = (value) => Number(value) || Date.parse(value) || 0
+const titleOf = (row) => String(row.title || (String(row.what || '').match(/「(.+)」/) || [])[1] || row.what || '')
+const keyOf = (value) => crypto.createHash('sha256').update(String(value)).digest('hex')
+
+/** 观看档案独立于短期 self-log；原会话、原日志和图片均不改写。 */
+export function createWatchHistory({ dataDir, dsh, selfLog, log }) {
+  const root = path.join(dataDir, 'state', 'video-wander', 'history')
+  const recordsDir = path.join(root, 'records')
+  let importing = null
+  let warning = ''
+  function put(row) {
+    if (!row.id) throw new Error('观看记录缺少 id')
+    writeJsonFileSync(path.join(recordsDir, keyOf(row.id) + '.json'), row)
+    return row
+  }
+  function all() {
+    if (!fs.existsSync(recordsDir)) return []
+    return fs.readdirSync(recordsDir).filter((n) => n.endsWith('.json')).flatMap((n) => {
+      try { return [readJsonFile(path.join(recordsDir, n))] } catch (e) {
+        warning = '部分观看档案读取失败，原始会话仍保留'
+        log.warn('[观看档案] ' + n + ' 读取失败: ' + e.message)
+        return []
+      }
+    }).sort((a, b) => b.ts - a.ts)
+  }
+  function prune(cutoff) {
+    if (!fs.existsSync(recordsDir)) return
+    for (const name of fs.readdirSync(recordsDir).filter((n) => /^[a-f0-9]{64}\.json$/.test(n))) {
+      const file = path.resolve(recordsDir, name)
+      if (path.dirname(file) !== path.resolve(recordsDir)) throw new Error('观看档案清理路径越界')
+      const row = readJsonFile(file)
+      if (Number(row.ts) > 0 && Number(row.ts) < cutoff) fs.unlinkSync(file)
+    }
+  }
+  function oldRows() {
+    const rows = [...(selfLog?.readSinceDays?.(90) || [])]
+    const logRoot = selfLog?.rootOf?.()
+    if (logRoot && fs.existsSync(logRoot)) {
+      for (const name of fs.readdirSync(logRoot).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n))) {
+        for (const line of fs.readFileSync(path.join(logRoot, name), 'utf8').split('\n').filter(Boolean)) {
+          rows.push(JSON.parse(line))
+        }
+      }
+    }
+    return rows.filter((r) => r.kind === 'watch').map((r) => ({
+      id: 'self-log:' + keyOf([r.ts, r.bvid, r.what, r.thought].join('|')),
+      ts: Number(r.ts) || 0, title: titleOf(r), bvid: String(r.bvid || ''),
+      thought: String(r.thought || ''), channel: String(r.channel || ''), status: r.thought ? 'reported' : 'no_report',
+    }))
+  }
+  async function importLegacy() {
+    if (importing) return importing
+    importing = (async () => {
+      const marker = path.join(root, 'legacy-import.json')
+      if (fs.existsSync(marker)) return
+      const supplements = oldRows()
+      const stateFile = path.join(dataDir, 'video-wander-state.json')
+      if (fs.existsSync(stateFile)) {
+        for (const r of readJsonFile(stateFile).runs || []) {
+          supplements.push({ id: 'run:' + keyOf([r.at, r.bvid, r.reason].join('|')), ts: Number(r.at) || 0,
+            title: titleOf(r), bvid: String(r.bvid || ''), thought: '', channel: String(r.trigger || ''),
+            status: r.reason === 'inline' ? 'inline' : r.reason === 'sent' ? 'reported' : 'no_report', reason: r.reason })
+        }
+      }
+      const sid = dsh.sessionOf?.('desk:video-wander') || ''
+      const imported = []
+      if (sid) {
+        const events = await dsh.readSessionEvents(sid)
+        let current = null
+        const calls = new Map()
+        for (const event of events) {
+          if (event.type === 'user/message' && event.surfaceOp === 'append') {
+            const text = textOf(event.data?.content)
+            const title = text.match(/^视频：(.+)$/m)?.[1]
+            if (text.startsWith('[看视频的地方]') && title) {
+              current = { id: 'session:' + sid + ':' + event.seq, ts: stampOf(event.time), title,
+                bvid: text.match(/^链接：.*\/(BV[\w]{10})/m)?.[1] || '', thought: '', status: 'no_report',
+                sessionId: sid, sourceSeq: event.seq }
+              imported.push(current)
+            }
+          }
+          if (event.type === 'tool/call' && current && /(?:^|__)(report_watched|skip_watching)$/.test(event.data?.name || '')) {
+            try { calls.set(event.data.callId, { row: current, data: event.data, args: JSON.parse(event.data.arguments), seq: event.seq }) } catch { /* 原日志保留无法解析的调用 */ }
+          }
+          if (event.type === 'tool/result') {
+            const msg = event.data?.message
+            const call = calls.get(msg?.source?.callId)
+            if (!call || msg.isError) continue
+            let value
+            try { value = JSON.parse(textOf(msg.content)) } catch { continue }
+            if (value?.ok !== true) continue
+            Object.assign(call.row, { thought: String(call.args.thought || ''), reason: String(call.args.reason || ''),
+              status: call.data.name.endsWith('skip_watching') ? 'skipped' : 'reported', sourceReportSeq: call.seq })
+          }
+        }
+      }
+      // 旧 prompt 没有 BV 号，用相近时间的原台账补齐；不从标题猜视频编号。
+      for (const row of supplements.sort((a, b) => Boolean(b.thought) - Boolean(a.thought))) {
+        const matches = imported.filter((r) => Math.abs(r.ts - row.ts) < (r.sourceSeq !== undefined ? 30 * 60000 : 5000)
+          && ((row.bvid && r.bvid === row.bvid) || (row.title && (r.title.startsWith(row.title) || row.title.startsWith(r.title)))))
+          .sort((a, b) => Math.abs(a.ts - row.ts) - Math.abs(b.ts - row.ts))
+        const match = matches[0]
+        if (match) {
+          if (!match.bvid) match.bvid = row.bvid
+          if (!match.thought && row.thought) { match.thought = row.thought; match.status = row.status }
+          if (!match.channel) match.channel = row.channel
+        } else imported.push({ ...row })
+      }
+      for (const row of imported) put(row)
+      writeJsonFileSync(marker, { completedAt: Date.now(), sessionId: sid, count: imported.length })
+      log.info('[观看档案] 已保留旧记录 ' + imported.length + ' 条；原观看会话未修改')
+    })().catch((e) => {
+      importing = null
+      warning = '旧观看索引尚未导入完成，原会话和文件仍保留'
+      log.warn('[观看档案] ' + warning + ': ' + e.message)
+      throw e
+    })
+    await importing
+    warning = ''
+  }
+  return { put, all, prune, importLegacy, warning: () => warning, root }
+}
