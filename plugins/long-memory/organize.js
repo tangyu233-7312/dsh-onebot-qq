@@ -276,8 +276,8 @@ export function createOrganizer({
       maxMemories: num(cfg.maxMemoriesPerRound, 5, 1, 20),
       activePlans,
     })
-    // 按作用域取会话模型；缺会话时退到 DSH 默认路由，最后才试通用独立整理 API。
-    // 同一轮每条路线最多试一次，路由相同的会话/默认模型合并，避免重复烧 token。
+    // 开关开启时只按记忆作用域取对应会话模型；失败后交给通用独立整理 API。
+    // 不读取 DSH 默认路由，避免调用用户未为机器人选择的模型。
     const llm = llmOf()
     const candidates = []
     const seenRoutes = new Set()
@@ -297,7 +297,6 @@ export function createOrganizer({
       } catch (e) {
         log(`[long-memory] 读取会话模型失败 ${scope}: ${String(e?.message || e).slice(0, 120)}`)
       }
-      try { addRoute(await llm.route(), 'DSH 默认模型') } catch { /* 默认路由不可用，继续独立 API */ }
     }
     candidates.push({ kind: 'standalone', label: '独立整理 API' })
 

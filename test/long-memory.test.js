@@ -490,7 +490,7 @@ test('集成：接口没配置时只降级（不抛、不写）', async (t) => {
   assert.equal(lm.store.size(), 0)
 })
 
-test('集成：按 QQ 作用域优先走对应会话模型，失败后降级到 DSH 默认与通用独立 API', async (t) => {
+test('集成：按 QQ 作用域优先走对应会话模型，失败后直接降级到通用独立 API', async (t) => {
   const { h, lm } = await boot(t)
   const archiveDir = String(h.kernel.archive?.dir || path.join(h.dataDir, 'logs', 'qq_chat'))
   fs.mkdirSync(archiveDir, { recursive: true })
@@ -511,7 +511,7 @@ test('集成：按 QQ 作用域优先走对应会话模型，失败后降级到 
     async complete(route) {
       calls.push(['complete', route.provider, route.model])
       if (route.provider === 'session-provider') return { ok: true, text: '不是 JSON' }
-      return { ok: false, reason: '默认模型暂不可用' }
+      return { ok: false, reason: '不应调用 DSH 默认模型' }
     },
   }
   const org = createOrganizer({
@@ -536,11 +536,41 @@ test('集成：按 QQ 作用域优先走对应会话模型，失败后降级到 
   assert.equal(result.added, 1)
   assert.deepEqual(calls, [
     ['route', 'dsh-session-for-qq'],
-    ['route', 'default'],
     ['complete', 'session-provider', 'session-model'],
-    ['complete', 'default-provider', 'default-model'],
   ])
   assert.equal(lm.store.get(result.ids[0]).scope, scope, '整理结果仍写入原 QQ 的记忆作用域')
+})
+
+test('集成：关闭会话模型时只调用通用独立整理 API', async (t) => {
+  const { h, lm } = await boot(t)
+  const archiveDir = String(h.kernel.archive?.dir || path.join(h.dataDir, 'logs', 'qq_chat'))
+  fs.mkdirSync(archiveDir, { recursive: true })
+  const scope = `private:${ADMIN_QQ}`
+  const file = archiveFileOf(archiveDir, scope)
+  fs.writeFileSync(file, `${JSON.stringify({
+    dir: 'in', ts: Date.now(), sender: { qq: ADMIN_QQ }, messageId: 1, text: '我喜欢海边',
+  })}\n`)
+
+  let hostRouteCalls = 0
+  const org = createOrganizer({
+    store: lm.store,
+    cfgOf: () => ({ minNewMessages: 0, useSessionModel: false, llmBaseUrl: 'https://example.invalid/v1', llmApiKey: 'k', llmModel: 'backup' }),
+    archiveDirOf: () => archiveDir,
+    sessionIdOf: () => 'dsh-session-for-qq',
+    llmOf: () => ({
+      async route() { hostRouteCalls += 1; throw new Error('关闭开关时不应读取宿主模型路由') },
+      async complete() { throw new Error('关闭开关时不应调用宿主模型') },
+    }),
+    fetchImpl: async (_url, init) => {
+      assert.equal(JSON.parse(init.body).model, 'backup')
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: '[{"text":"我喜欢海边","importance":0.8}]' } }],
+      }), { status: 200 })
+    },
+  })
+  const result = await org.organizeOne({ scope })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(hostRouteCalls, 0)
 })
 
 test('集成：search 只返回未遗忘的，遗忘后 hint 里不再出现', async (t) => {

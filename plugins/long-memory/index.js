@@ -91,7 +91,7 @@ export default {
               ? `整理接口：✅ 已配置（${n.model || '未填模型'}）｜${detail}`
             : `独立整理接口：❌ 未配置（${detail}${(n.missing || []).length ? `，缺 ${n.missing.join(' / ')}` : ''}）`
               + (cfg.useSessionModel !== false
-                ? ' —— 会话模型/DSH 默认模型仍会尝试；独立接口未配置时没有最后一级备用'
+                ? ' —— 会话模型仍会尝试；独立接口未配置时，会话模型失败后没有备用'
                 : ' —— 优先使用会话模型已关闭，自动整理需要配置独立接口'),
             `上次整理：${orgText}` + (org.error ? `｜原因：${String(org.error).slice(0, 90)}` : ''),
             `目录：${s.dir}`,
@@ -148,7 +148,7 @@ export default {
       type: 'bool', default: true, group: '记忆', section: '整理模型',
       configPath: ['pluginConfig', 'long-memory', 'useSessionModel'],
       label: '优先使用会话模型',
-      hint: '开：先用对应 QQ 会话的模型，再试不同的 DSH 默认模型，最后试下方独立整理接口；每级失败或输出格式不对才会继续。关：只用下方独立整理接口。',
+      hint: '开：先用该 QQ/群对应会话当前选择的模型；调用失败或输出格式不对时，再用下方通用独立整理接口。不会尝试 DSH 其他默认模型。关：只用下方独立整理接口。',
     },
     llmBaseUrl: {
       type: 'str', default: '', group: '记忆', section: '整理模型',
@@ -160,13 +160,13 @@ export default {
       type: 'str', default: '', group: '记忆', section: '整理模型',
       configPath: ['pluginConfig', 'long-memory', 'llmModel'],
       label: '模型',
-      hint: '独立整理接口作为最后一级备用；会话模型与 DSH 默认模型都失败或输出格式不对时才调用。',
+      hint: '独立整理接口在会话模型调用失败或输出格式不对时作为备用；接口配置对所有 QQ/群通用。',
     },
     llmApiKey: {
       type: 'str', default: '', secret: true, group: '记忆', section: '整理模型',
       configPath: ['pluginConfig', 'long-memory', 'llmApiKey'],
       label: 'API Key',
-      hint: '只存在实例配置里，控制台只回显掩码。启用「优先使用会话模型」时可留空；会话模型和 DSH 默认模型都失败后，独立整理 API 才会作为备用。',
+      hint: '只存在实例配置里，控制台只回显掩码。启用「优先使用会话模型」时可留空；会话模型失败后，独立整理 API 才会作为备用。',
     },
     llmReasoningEffort: {
       type: 'enum', default: '', group: '记忆', section: '整理模型',

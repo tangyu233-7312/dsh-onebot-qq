@@ -1493,7 +1493,7 @@ window.__ModuleLoader__.load({
 		      + `上次整理：${org.at ? fmtTime(org.at) : '还没跑过'}` + (org.error ? `｜原因：${org.error}` : '') + '\n'
 		      + `目录：${st.dir || ''}`
 		      + (llm.configured ? '' : (st.useSessionModel
-		        ? '\n独立整理 API 未配置：会优先尝试各 QQ/群对应的会话模型与 DSH 默认模型；需要通用备用时，再展开「整理模型」填写独立 API。'
+		        ? '\n独立整理 API 未配置：会优先尝试各 QQ/群对应的会话模型；会话模型失败后没有备用。需要备用时，展开「整理模型」填写独立 API。'
 		        : '\n整理模型未配置：展开下面的「整理模型」填写独立 API，或开启「优先使用会话模型」。'))),
 		    h('div', { style: S.row, key: 'r3' }, [
 		      h('button', { key: 'o', style: S.btn, disabled: busy2, onClick: () => act('整理一轮', { op: 'organize', force: true }, async () => { await loadStatus(); await loadList() }) }, '⚙ 立刻整理一轮'),
