@@ -74,6 +74,18 @@ test('记忆库每条记录都有编辑入口，打开后可改正文、标签�
   assert.match(editCall[2].entities, /10001: 主人/)
 })
 
+test('记忆页ⓘ是可悬停、可聚焦的说明按钮', async t => {
+  const schema = await bootSchema(t)
+  const page = renderClientPage({ tab: 'group:记忆', schema, click: /存储范围与整理模型/ })
+  const info = findElement(page.tree, n => n.type === 'button' && String(n.props['aria-label'] || '').includes('查看说明'))
+  assert.ok(info, '说明入口应是 button，支持键盘操作')
+  assert.equal(info.props.type, 'button')
+  assert.equal(typeof info.props.onMouseEnter, 'function')
+  assert.equal(typeof info.props.onFocus, 'function')
+  assert.equal(typeof info.props.onKeyDown, 'function')
+  assert.equal(info.props['aria-expanded'], false)
+})
+
 test('记忆页彻底删除后重新拉列表，不会把操作结果当搜索词（2026-11-30 回归）', async t => {
   const schema = await bootSchema(t)
   const item = {

@@ -109,6 +109,7 @@ window.__ModuleLoader__.load({
 			const { busy, run, call, setMsg, setTip, tip } = api
 			// 提示里的 ** 是文档粗体标记，tooltip 会原样露出星号 → 渲染前统一去掉
 			const plainHint = String(c.hint || '').replace(/\*\*/g, '')
+			const tipId = 'qq-hint-' + String(c.key || '').replace(/[^A-Za-z0-9_-]/g, '-')
 			// 纯说明块（新手引导的分步骤图文）：不渲染输入框、不参与读写
 			if (c.type === 'info') {
 				return h('div', {
@@ -227,8 +228,7 @@ window.__ModuleLoader__.load({
 					c.unit ? h('span', { key: 'u', style: S.msg }, c.unit) : null,
 				])
 			}
-			// 悬停说明：挂在行尾 ⓘ 上，用**自绘气泡**（深色、跟界面同色、能换行）——2026-11-12。
-			// 原生 title 是系统浅色配色，盖在行上就是一块"白板"；整行挂 title 更糟（鼠标一进这一行就弹）。
+			// 悬停说明：使用自绘气泡，避免原生 title 的浅色提示盖住深色面板。
 			const TIP = tip && tip.key === c.key ? tip.text : ''
 			return h('div', {
 				style: c.hint && TIP ? Object.assign({}, S.row, { position: 'relative' }) : S.row,
@@ -236,16 +236,44 @@ window.__ModuleLoader__.load({
 			}, [
 				h('span', { style: S.label, key: 'l' }, [
 					c.label,
-					c.hint ? h('span', {
-						key: 'i', style: { marginLeft: 6, opacity: .5, cursor: 'help' },
-						onMouseEnter: () => setTip && setTip({ key: c.key, text: plainHint }),
-						onMouseLeave: () => setTip && setTip(null),
-						onClick: () => setTip && setTip(tip && tip.key === c.key ? null : { key: c.key, text: plainHint }),
+					c.hint ? h('button', {
+						key: 'i',
+						type: 'button',
+						style: {
+							marginLeft: 6, padding: 0, width: 18, height: 18, border: 0,
+							borderRadius: '50%', background: 'transparent', color: 'inherit',
+							font: 'inherit', lineHeight: 1, opacity: .65, cursor: 'help',
+						},
+						'aria-label': `${c.label}：查看说明`,
+						'aria-expanded': Boolean(TIP),
+						'aria-describedby': TIP ? tipId : undefined,
+						onMouseEnter: () => {
+							if (setTip && !(tip && tip.key === c.key && tip.pinned)) setTip({ key: c.key, text: plainHint })
+						},
+						onMouseLeave: () => {
+							if (setTip && tip && tip.key === c.key && !tip.pinned) setTip(null)
+						},
+						onFocus: () => {
+							if (setTip && !(tip && tip.key === c.key && tip.pinned)) setTip({ key: c.key, text: plainHint })
+						},
+						onBlur: () => {
+							if (setTip && tip && tip.key === c.key && !tip.pinned) setTip(null)
+						},
+						onClick: () => {
+							if (!setTip) return
+							setTip(tip && tip.key === c.key && tip.pinned
+								? null
+								: { key: c.key, text: plainHint, pinned: true })
+						},
+						onKeyDown: (e) => {
+							if (e.key === 'Escape' && setTip && tip && tip.key === c.key) setTip(null)
+						},
 					}, 'ⓘ') : null,
 				]),
 				renderInput(),
 				c.hint && TIP ? h('div', {
 					key: 'tip',
+					id: tipId,
 					style: {
 						position: 'absolute', left: 0, top: '100%', zIndex: 50, marginTop: 4,
 						maxWidth: 520, padding: '7px 11px', borderRadius: 8, fontSize: 12.5, lineHeight: 1.6,
@@ -1464,7 +1492,9 @@ window.__ModuleLoader__.load({
 		      `范围：${st.scopeSummary || '—'}｜最早 ${when(st.oldest)}，最新 ${when(st.newest)}\n`
 		      + `上次整理：${org.at ? fmtTime(org.at) : '还没跑过'}` + (org.error ? `｜原因：${org.error}` : '') + '\n'
 		      + `目录：${st.dir || ''}`
-		      + (llm.configured ? '' : `\n整理模型没配好的话：展开下面的「整理模型」填地址/模型/Key，再点「🔌 测试整理接口」`)),
+		      + (llm.configured ? '' : (st.useSessionModel
+		        ? '\n独立整理 API 未配置：会优先尝试各 QQ/群对应的会话模型与 DSH 默认模型；需要通用备用时，再展开「整理模型」填写独立 API。'
+		        : '\n整理模型未配置：展开下面的「整理模型」填写独立 API，或开启「优先使用会话模型」。'))),
 		    h('div', { style: S.row, key: 'r3' }, [
 		      h('button', { key: 'o', style: S.btn, disabled: busy2, onClick: () => act('整理一轮', { op: 'organize', force: true }, async () => { await loadStatus(); await loadList() }) }, '⚙ 立刻整理一轮'),
 		      h('button', { key: 't', style: S.btn, disabled: busy2, onClick: () => act('测试接口', { op: 'testLlm' }) }, '🔌 测试整理接口'),

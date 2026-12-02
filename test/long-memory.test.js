@@ -26,12 +26,45 @@ import {
   effectiveImportance, freshness, isForgettable, grams, diceCoefficient, relevanceOf,
   scoreMemory, rankMemories, buildInjection, agoText,
 } from '../plugins/long-memory/decay.js'
+import { createTextCompletion } from '../kernel/llm-text.js'
 import { createStore } from '../plugins/long-memory/store.js'
 import { createOrganizer, buildPrompt, normalizeMemory, archiveFileOf, DEFAULT_ORGANIZE_PROMPT } from '../plugins/long-memory/organize.js'
 import { parseMemoryJson, completionsUrl, normalizeLlmConfig, extractText } from '../plugins/long-memory/relay.js'
 
 const DAY = 86400 * 1000
 const tmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `lm-${tag}-`))
+
+test('文本补全按传入的 DSH 会话读取当前模型选择', async () => {
+  const calls = []
+  const session = {
+    projections: {
+      faceOf(name) {
+        assert.equal(name, 'modelSelection')
+        return { getSnapshot: () => ({ next: { provider: 'qq-provider', model: 'qq-model' } }) }
+      },
+    },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'llm') return {
+        stream: async function* (opts) {
+          calls.push(opts)
+          yield { type: 'text-delta', text: '[{"text":"ok"}]' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      }
+      if (name === 'sessions') return { binding: (id) => id === 'session-for-qq' ? { session } : null }
+      return null
+    },
+  }
+  const text = createTextCompletion({ ctx, env: {} })
+  const route = await text.route({ sessionId: 'session-for-qq' })
+  assert.deepEqual(route, { provider: 'qq-provider', model: 'qq-model', source: '当前会话模型' })
+  const result = await text.complete({ sessionId: 'session-for-qq', prompt: '整理' })
+  assert.equal(result.ok, true)
+  assert.equal(calls[0].provider, 'qq-provider')
+  assert.equal(calls[0].model, 'qq-model')
+})
 
 // ── 纯函数：衰减 ───────────────────────────────────────────────────────────
 test('衰减：宽限期内不掉，宽限后按半衰期掉，重要的事掉得更慢', () => {
@@ -455,6 +488,59 @@ test('集成：接口没配置时只降级（不抛、不写）', async (t) => {
   assert.equal(r.ok, false)
   assert.equal(r.code, 'not_configured')
   assert.equal(lm.store.size(), 0)
+})
+
+test('集成：按 QQ 作用域优先走对应会话模型，失败后降级到 DSH 默认与通用独立 API', async (t) => {
+  const { h, lm } = await boot(t)
+  const archiveDir = String(h.kernel.archive?.dir || path.join(h.dataDir, 'logs', 'qq_chat'))
+  fs.mkdirSync(archiveDir, { recursive: true })
+  const scope = `private:${ADMIN_QQ}`
+  const file = archiveFileOf(archiveDir, scope)
+  fs.writeFileSync(file, `${JSON.stringify({
+    dir: 'in', ts: Date.now(), sender: { qq: ADMIN_QQ }, messageId: 1, text: '我准备搬家',
+  })}\n`)
+
+  const calls = []
+  const llm = {
+    async route(preferred = {}) {
+      calls.push(['route', preferred.sessionId || 'default'])
+      return preferred.sessionId
+        ? { provider: 'session-provider', model: 'session-model' }
+        : { provider: 'default-provider', model: 'default-model' }
+    },
+    async complete(route) {
+      calls.push(['complete', route.provider, route.model])
+      if (route.provider === 'session-provider') return { ok: true, text: '不是 JSON' }
+      return { ok: false, reason: '默认模型暂不可用' }
+    },
+  }
+  const org = createOrganizer({
+    store: lm.store,
+    cfgOf: () => ({ minNewMessages: 0, useSessionModel: true, llmBaseUrl: 'https://example.invalid/v1', llmApiKey: 'k', llmModel: 'backup' }),
+    archiveDirOf: () => archiveDir,
+    sessionIdOf: (askedScope) => {
+      assert.equal(askedScope, scope)
+      return 'dsh-session-for-qq'
+    },
+    llmOf: () => llm,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      assert.equal(body.model, 'backup', '独立整理 API 保持全局通用')
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: '[{"text":"我准备搬家","importance":0.8}]' } }],
+      }), { status: 200 })
+    },
+  })
+  const result = await org.organizeOne({ scope })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.added, 1)
+  assert.deepEqual(calls, [
+    ['route', 'dsh-session-for-qq'],
+    ['route', 'default'],
+    ['complete', 'session-provider', 'session-model'],
+    ['complete', 'default-provider', 'default-model'],
+  ])
+  assert.equal(lm.store.get(result.ids[0]).scope, scope, '整理结果仍写入原 QQ 的记忆作用域')
 })
 
 test('集成：search 只返回未遗忘的，遗忘后 hint 里不再出现', async (t) => {

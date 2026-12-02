@@ -10,9 +10,10 @@
  *
  * 路由解析（按优先级，每次**现取**，控制台换默认模型后下一句话就生效）：
  *   ① 显式传的 { provider, model }
- *   ② 宿主的 agentDefaultModel.currentSelection()（新 agent 的默认 provider/model）
- *   ③ 宿主默认模型配置 DSH_DEFAULT_MODEL / DSH_DEFAULT_PROVIDER 环境变量
- *   ④ 宿主只注册了一个 provider 时用它 + 该 provider 目录里的第一个模型
+ *   ② 指定 sessionId 时，读取该会话 modelSelection 投影
+ *   ③ 宿主的 agentDefaultModel.currentSelection()（新 agent 的默认 provider/model）
+ *   ④ 宿主默认模型配置 DSH_DEFAULT_MODEL / DSH_DEFAULT_PROVIDER 环境变量
+ *   ⑤ 宿主只注册了一个 provider 时用它 + 该 provider 目录里的第一个模型
  *
  * 永不 throw 到底：拿不到路由/没服务/流里报错，统一返回 `{ ok:false, reason }`，由调用方决定降级。
  */
@@ -49,12 +50,27 @@ function finishOfChunk(chunk) {
  * 解析一次调用要用的路由。**拿不到就返回 null**（不抛）。
  * @returns {{provider:string, model:string, source:string}|null}
  */
-async function resolveRoute(llm, preferred, env = process.env) {
+async function resolveRoute(llm, preferred, env = process.env, ctx = llm?.ctx) {
   const p = String(preferred?.provider || '').trim()
   const m = String(preferred?.model || '').trim()
   if (p && m) return { provider: p, model: m, source: '显式指定' }
 
-  const dm = serviceOf(llm?.ctx, 'agentDefaultModel')
+  const sessionId = String(preferred?.sessionId || '').trim()
+  if (sessionId) {
+    const sessions = serviceOf(ctx, 'sessions')
+    try {
+      const session = sessions?.binding?.(sessionId)?.session
+      const projection = session?.projections?.faceOf?.('modelSelection')
+      const selection = projection?.getSnapshot?.()
+      for (const current of [selection?.next, selection?.lastUsed]) {
+        const provider = String(current?.provider || '').trim()
+        const model = String(current?.model || '').trim()
+        if (provider && model) return { provider, model, source: '当前会话模型' }
+      }
+    } catch { /* 会话未加载或旧宿主没有此投影 → 回退到宿主默认路由 */ }
+  }
+
+  const dm = serviceOf(ctx, 'agentDefaultModel')
   if (dm && typeof dm.currentSelection === 'function') {
     try {
       const sel = await dm.currentSelection()
@@ -100,7 +116,7 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
 
   return {
     available: () => Boolean(llm && typeof llm.stream === 'function'),
-    route: (preferred) => resolveRoute(llm, preferred, env),
+    route: (preferred) => resolveRoute(llm, preferred, env, ctx),
 
     async complete(opts = {}) {
       const prompt = String(opts.prompt ?? '').trim()
@@ -108,7 +124,9 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
       if (!llm || typeof llm.stream !== 'function') {
         return { ok: false, text: '', reason: '宿主没有提供 llm 服务（DSH 版本过低或 profile 未加载 dsh-llm）' }
       }
-      const route = await resolveRoute(llm, { provider: opts.provider, model: opts.model }, env)
+      const route = await resolveRoute(llm, {
+        provider: opts.provider, model: opts.model, sessionId: opts.sessionId,
+      }, env, ctx)
       if (!route) {
         return { ok: false, text: '', reason: '找不到可用的模型路由（宿主未配置默认模型）' }
       }

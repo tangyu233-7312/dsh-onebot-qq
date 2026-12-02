@@ -89,8 +89,10 @@ export default {
             `已记 ${s.entries} 条（已遗忘 ${s.forgotten} 条，可找回）｜范围：${s.scopeSummary || '—'}`,
             n.configured
               ? `整理接口：✅ 已配置（${n.model || '未填模型'}）｜${detail}`
-              : `整理接口：❌ 未配置（${detail}${(n.missing || []).length ? `，缺 ${n.missing.join(' / ')}` : ''}）`
-                + ' —— 现在只支持手动记 / 它自己调 remember，自动整理不跑',
+            : `独立整理接口：❌ 未配置（${detail}${(n.missing || []).length ? `，缺 ${n.missing.join(' / ')}` : ''}）`
+              + (cfg.useSessionModel !== false
+                ? ' —— 会话模型/DSH 默认模型仍会尝试；独立接口未配置时没有最后一级备用'
+                : ' —— 优先使用会话模型已关闭，自动整理需要配置独立接口'),
             `上次整理：${orgText}` + (org.error ? `｜原因：${String(org.error).slice(0, 90)}` : ''),
             `目录：${s.dir}`,
           ].join('\n')
@@ -142,6 +144,12 @@ export default {
       ],
       hint: '绝大多数中转站/官方都选第一个。',
     },
+    useSessionModel: {
+      type: 'bool', default: true, group: '记忆', section: '整理模型',
+      configPath: ['pluginConfig', 'long-memory', 'useSessionModel'],
+      label: '优先使用会话模型',
+      hint: '开：先用对应 QQ 会话的模型，再试不同的 DSH 默认模型，最后试下方独立整理接口；每级失败或输出格式不对才会继续。关：只用下方独立整理接口。',
+    },
     llmBaseUrl: {
       type: 'str', default: '', group: '记忆', section: '整理模型',
       configPath: ['pluginConfig', 'long-memory', 'llmBaseUrl'],
@@ -152,13 +160,13 @@ export default {
       type: 'str', default: '', group: '记忆', section: '整理模型',
       configPath: ['pluginConfig', 'long-memory', 'llmModel'],
       label: '模型',
-      hint: '建议用便宜的小模型（如 glm-5.3-flash / deepseek-flash），整理是后台高频任务，不值得用主模型。',
+      hint: '独立整理接口作为最后一级备用；会话模型与 DSH 默认模型都失败或输出格式不对时才调用。',
     },
     llmApiKey: {
       type: 'str', default: '', secret: true, group: '记忆', section: '整理模型',
       configPath: ['pluginConfig', 'long-memory', 'llmApiKey'],
       label: 'API Key',
-      hint: '只存在实例配置里，控制台只回显掩码。留空 = 不自动整理（照样能手动记、能查、能注入）。',
+      hint: '只存在实例配置里，控制台只回显掩码。启用「优先使用会话模型」时可留空；会话模型和 DSH 默认模型都失败后，独立整理 API 才会作为备用。',
     },
     llmReasoningEffort: {
       type: 'enum', default: '', group: '记忆', section: '整理模型',
@@ -377,6 +385,8 @@ export default {
       store,
       cfgOf,
       archiveDirOf,
+      llmOf: () => bot.llm,
+      sessionIdOf: (scope) => bot.dsh?.sessionOf?.(scope) || '',
       log: (m) => log.info?.(m),
       inScope: (scope) => scopeAllowed(scope),
     })
@@ -610,6 +620,7 @@ export default {
           },
           running: organizer.isRunning(),
           autoOrganize: cfg.autoOrganize !== false,
+          useSessionModel: cfg.useSessionModel !== false,
           injectEnabled: cfg.injectEnabled !== false,
           archiveDir: archiveDirOf(),
           scopeSummary: describeScopes(cfg),

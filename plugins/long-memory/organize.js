@@ -178,7 +178,10 @@ export function normalizeMemory(raw, { scope, key, sourceMsgIds = [], now = Date
  * @param {(m:object)=>boolean} [o.inScope]    作用域是否允许（存储范围）
  * @param {Function} [o.fetchImpl]             测试注入
  */
-export function createOrganizer({ store, cfgOf, archiveDirOf, log = () => {}, inScope = () => true, fetchImpl = null }) {
+export function createOrganizer({
+  store, cfgOf, archiveDirOf, log = () => {}, inScope = () => true, fetchImpl = null,
+  llmOf = () => null, sessionIdOf = () => '',
+}) {
   let running = null
   let lastRun = null
 
@@ -273,19 +276,77 @@ export function createOrganizer({ store, cfgOf, archiveDirOf, log = () => {}, in
       maxMemories: num(cfg.maxMemoriesPerRound, 5, 1, 20),
       activePlans,
     })
-    // 接口配置走扁平字段（configSchema 一条一条渲染，别套嵌套对象 —— 控制台只认扁平键）
-    const r = await chatComplete({
-      protocol: cfg.llmProtocol || 'openai-chat',
-      baseUrl: cfg.llmBaseUrl || '',
-      apiKey: cfg.llmApiKey || '',
-      model: cfg.llmModel || '',
-      reasoningEffort: cfg.llmReasoningEffort || '',
-      ...(cfg.llmTimeoutMs ? { timeoutMs: Number(cfg.llmTimeoutMs) } : {}),
-      fetchImpl,
-    }, { prompt })
-    if (!r.ok) return { ok: false, scope, code: r.code, reason: r.reason, ms: r.ms }
-    const parsed = parseMemoryJson(r.text)
-    if (!parsed.ok) return { ok: false, scope, code: 'bad_output', reason: parsed.reason, raw: r.text.slice(0, 500) }
+    // 按作用域取会话模型；缺会话时退到 DSH 默认路由，最后才试通用独立整理 API。
+    // 同一轮每条路线最多试一次，路由相同的会话/默认模型合并，避免重复烧 token。
+    const llm = llmOf()
+    const candidates = []
+    const seenRoutes = new Set()
+    const addRoute = (route, label) => {
+      const provider = String(route?.provider || '').trim()
+      const model = String(route?.model || '').trim()
+      if (!provider || !model) return
+      const key = `${provider}\0${model}`
+      if (seenRoutes.has(key)) return
+      seenRoutes.add(key)
+      candidates.push({ kind: 'host', provider, model, label })
+    }
+    if (cfg.useSessionModel !== false && llm && typeof llm.route === 'function') {
+      try {
+        const sessionId = String(sessionIdOf(scope) || '').trim()
+        if (sessionId) addRoute(await llm.route({ sessionId }), '会话模型')
+      } catch (e) {
+        log(`[long-memory] 读取会话模型失败 ${scope}: ${String(e?.message || e).slice(0, 120)}`)
+      }
+      try { addRoute(await llm.route(), 'DSH 默认模型') } catch { /* 默认路由不可用，继续独立 API */ }
+    }
+    candidates.push({ kind: 'standalone', label: '独立整理 API' })
+
+    let r = null
+    let parsed = null
+    const failures = []
+    for (const candidate of candidates) {
+      try {
+        if (candidate.kind === 'host') {
+          if (typeof llm?.complete !== 'function') {
+            failures.push({ label: candidate.label, code: 'unavailable', reason: '宿主文本模型服务不可用' })
+            continue
+          }
+          r = await llm.complete({
+            provider: candidate.provider,
+            model: candidate.model,
+            prompt,
+            ...(cfg.llmTimeoutMs ? { timeoutMs: Number(cfg.llmTimeoutMs) } : {}),
+          })
+        } else {
+          // 独立接口配置仍是全局通用的，不按 QQ/群拆分。
+          r = await chatComplete({
+            protocol: cfg.llmProtocol || 'openai-chat',
+            baseUrl: cfg.llmBaseUrl || '',
+            apiKey: cfg.llmApiKey || '',
+            model: cfg.llmModel || '',
+            reasoningEffort: cfg.llmReasoningEffort || '',
+            ...(cfg.llmTimeoutMs ? { timeoutMs: Number(cfg.llmTimeoutMs) } : {}),
+            fetchImpl,
+          }, { prompt })
+        }
+        if (!r?.ok) {
+          failures.push({ label: candidate.label, code: r?.code || 'call_failed', reason: String(r?.reason || '调用失败').slice(0, 160) })
+          continue
+        }
+        parsed = parseMemoryJson(r.text)
+        if (!parsed.ok) {
+          failures.push({ label: candidate.label, code: 'bad_output', reason: parsed.reason })
+          continue
+        }
+        break
+      } catch (e) {
+        failures.push({ label: candidate.label, code: 'exception', reason: String(e?.message || e).slice(0, 160) })
+      }
+    }
+    if (!parsed?.ok) {
+      const reason = failures.map((x) => `${x.label}：${x.reason}`).join('；') || '没有可用的整理模型'
+      return { ok: false, scope, code: candidates.length === 1 ? (failures[0]?.code || 'all_routes_failed') : 'all_routes_failed', reason, ms: r?.ms }
+    }
     const maxPer = num(cfg.maxMemoriesPerRound, 5, 1, 20)
     const maxCharsMem = num(cfg.maxCharsPerMemory, 240, 40, 800)
     const srcIds = fresh.map((x) => Number(x.messageId)).filter((n) => Number.isFinite(n))
