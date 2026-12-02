@@ -87,7 +87,7 @@ const configSchema = {
     hint: '同一人分条发出的候选接话短暂合并，默认 1 秒，连续收集最多 3 秒。',
   },
   keywordCooldownMs: {
-    type: 'int', default: 60000, unit: '秒', scale: 1000, group: '唤醒', label: '关键词冷却',
+    type: 'int', default: 60000, unit: '毫秒', group: '唤醒', label: '关键词冷却',
     hint: '同群同一人命中唤醒词后这段时间内再命中只记日志；接话窗口内放行（防刷屏）；纯呼名不参与冷却。',
   },
   callAck: { type: 'bool', default: true, group: '唤醒', label: '被叫但没正文时先答应一声', hint: '开：有人只叫了它名字却没接着说事，先回一声「在」再等下文；关：安静等对方把话说完。' },

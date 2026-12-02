@@ -261,7 +261,7 @@ export default {
 
     // ── 工具 ③：切换生效版本 ────────────────────────────────
     bot.registerTool('persona_switch', {
-      description: '让某一版人设**生效**（不传 name = 最新那版）。返回里带「现在生效的是哪一版」，务必对一下。',
+      description: '让某一版人设**生效**（不传 name = 最新那版）。返回里带「现在生效的是哪一版」，务必对一下。若返回配套文件缺失，必须把文件名和工作区可能保留旧文件的情况告知用户。',
       parameters: {
         name: { type: 'string', description: '版本名；留空 = 最新一版' },
       },
@@ -280,13 +280,20 @@ export default {
         const wanted = String(a.name || '').trim()
         const target = wanted || versions[versions.length - 1]
         if (versions.indexOf(target) < 0) return { ok: false, reason: '没有这一版：' + target }
-        switchTo(target)
+        const switchResult = switchTo(target) || {}
         const now = currentName()
+        const missing = Array.isArray(switchResult.missing) ? switchResult.missing.map(String) : []
+        const missingWarning = missing.length
+          ? `缺少配套源文件：${missing.join(', ')}。切换器未覆盖工作区对应文件，已有旧文件可能保留，请核对这些文件。句池与唤醒词仍按插件现有回退规则读取。`
+          : ''
         bot.log.info('[人设版本] 生效 ' + target + '（原 ' + cur + '）')
+        if (missingWarning) bot.log.warn?.('[人设版本] ' + missingWarning)
         return {
           ok: true,
           switchedTo: target,
           nowActive: now,
+          missing,
+          missingWarning,
           warn: now && now !== target ? '切换后读回来不是目标版本（' + now + '）：可能配置里钉死了 activePersona，去控制台看一眼' : '',
         }
       },

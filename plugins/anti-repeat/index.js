@@ -61,12 +61,12 @@ export default {
       hint: '旧机器人是 3：第 4 次（>3）才算刷屏。改小更容易拦，但也更容易误伤正常重复。',
     },
     windowMin: {
-      type: 'int', default: 10, min: 1, max: 1440, step: 1, group: '唤醒',
+      type: 'int', default: 10, min: 1, max: 1440, step: 1, unit: '分钟', group: '唤醒',
       label: '计数窗口（分钟）',
       hint: '只统计这段时间内的重复。窗口外的老记录不算，不会"昨天说过一次今天就被拦"。',
     },
     cooldownMin: {
-      type: 'int', default: 10, min: 1, max: 1440, step: 1, group: '唤醒',
+      type: 'int', default: 10, min: 1, max: 1440, step: 1, unit: '分钟', group: '唤醒',
       label: '刷屏后冷却（分钟）',
       hint: '命中刷屏后这段时间内不再回话（默认 10 分钟）。'
         + '别设太长：一直不回他，他会以为机器人坏了 —— 罚一下、让他冷静一下就够了。'

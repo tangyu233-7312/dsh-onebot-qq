@@ -110,10 +110,11 @@ B 站视频可同时读取画面与可用字幕；字幕开关、Cookie 获取�
 node --test test/history-images.test.js
 npm run check
 node scripts/check-no-secrets.mjs --tracked
-node scripts/check-doc-links.mjs
+# 跨多个核心模块或需要完整验收时
+npm run verify
 ~~~
 
-默认先列测试计划，只跑改动相关套件；跨多个核心模块且相关覆盖不足，或用户明确要求时，再运行 `npm run verify` 全量检查。`check` 检查语法、脱敏和发布包；`--tracked` 补查所有Git跟踪文件。新增文件先精确暂存，待推送的历史提交另行审查。多处安装核验流程见[维护与交接](docs/维护与交接.md)。
+默认先列测试计划，只跑改动相关套件。`npm run check` 执行语法、隐私、文档链接、配置参考一致性和发布包检查；`npm run verify` 先跑完整测试再执行这些守卫。CI 使用 `npm run verify`，另检查所有 Git 跟踪文件。配置表单独核对可运行 `npm run check:config-docs`。新增文件先精确暂存，再补查跟踪文件和待推送历史。多处安装核验流程见[维护与交接](docs/维护与交接.md)。
 
 实例配置、真实 QQ/群号、密钥、聊天数据、音色模型和本地部署备份不应提交。文档使用占位值，运行数据保留在实例数据目录。
 

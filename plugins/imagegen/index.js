@@ -321,6 +321,13 @@ function secToMs(value, defaultSec = 90) {
   return Math.max(10000, Math.min(600000, Math.round(sec * 1000)))
 }
 
+/** 提示词优化超时配置以秒存储，调用模型接口时换算为毫秒。 */
+function promptTimeoutMsFromSeconds(value) {
+  const n = Number(value)
+  const seconds = Number.isFinite(n) && n > 0 ? n : 30
+  return Math.max(5000, Math.round(seconds * 1000))
+}
+
 /**
  * 从控制台字段收集备用接口（第 3/4 级）。
  * 每级：baseUrl 非空才算配了；protocol/model 留空跟随主站；
@@ -584,7 +591,7 @@ async function previewOptimizeText({ bot, cfg, log, payload }) {
     llm: bot.llm,
     prompt: demand,
     system,
-    timeoutMs: Math.max(5000, Number(cfg.promptOptimizeTimeoutMs) || 30000),
+    timeoutMs: promptTimeoutMsFromSeconds(cfg.promptOptimizeTimeoutMs),
     maxTokens: 400,
     log,
   })
@@ -621,7 +628,7 @@ async function optimizePromptMaybe({ bot, cfg, log, prompt, genTarget }) {
     prompt,
     system,
     context: promptContextOf(bot, genTarget),
-    timeoutMs: Math.max(5000, Number(cfg.promptOptimizeTimeoutMs) || 30000),
+    timeoutMs: promptTimeoutMsFromSeconds(cfg.promptOptimizeTimeoutMs),
     maxTokens: 400,
     log,
   })
@@ -1538,7 +1545,7 @@ export default {
           llm,
           prompt: demand,
           system: String(args.template ?? '').trim() || String(cfg.promptOptimizeText || '').trim() || DEFAULT_OPTIMIZE_PROMPT,
-          timeoutMs: Math.max(5000, Number(cfg.promptOptimizeTimeoutMs) || 30000),
+          timeoutMs: promptTimeoutMsFromSeconds(cfg.promptOptimizeTimeoutMs),
           maxTokens: 400,
           log,
         })

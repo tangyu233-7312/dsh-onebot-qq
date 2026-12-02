@@ -40,7 +40,7 @@ function setup(opts = {}) {
     core: {
       dataDir: dir,
       paths: { personaDir: personas, workspaceDir: path.join(dir, 'workspace') },
-      switchPersona: (name) => { switched.push(name); return { ok: true, name } },
+      switchPersona: (name) => { switched.push(name); return opts.switchResult || { ok: true, name } },
     },
     personaLabel: opts.label || '蓝色大肥鱼20261030',
     selfLog: { append: (e) => logged.push(e) },
@@ -144,6 +144,16 @@ test('switch：默认切最新版，并回报「现在生效的是哪一版」',
     assert.equal(r.ok, true)
     assert.equal(r.switchedTo, '蓝色大肥鱼20261030-2')
     assert.equal(s.switched[0], '蓝色大肥鱼20261030-2')
+  } finally { s.restore() }
+})
+
+test('switch：配套源文件缺失时返回用户可见警告', async () => {
+  const s = setup({ switchResult: { ok: true, missing: ['lines.txt', 'wake.txt'] } })
+  try {
+    const r = await s.tools.persona_switch.execute({})
+    assert.deepEqual(r.missing, ['lines.txt', 'wake.txt'])
+    assert.match(r.missingWarning, /工作区对应文件/)
+    assert.match(r.missingWarning, /已有旧文件可能保留/)
   } finally { s.restore() }
 })
 

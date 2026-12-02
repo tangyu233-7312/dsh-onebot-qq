@@ -1226,7 +1226,13 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
 
     const after = personaList()
-    const fallbackMessage = `已切到「${name}」：人设 + 句池一起换 —— 下一条消息生效（不用重置、不丢上下文）`
+    const missing = Array.isArray(switched.missing) ? switched.missing.map(String) : []
+    const missingNotice = missing.length
+      ? ` 配套源文件缺少：${missing.join(', ')}。工作区对应文件没有覆盖，已有旧文件可能保留，请核对。`
+      : ''
+    const fallbackMessage = missing.length
+      ? `已切到「${name}」，下一条消息生效。${missingNotice}`
+      : `已切到「${name}」：人设 + 句池一起换 —— 下一条消息生效（不用重置、不丢上下文）`
     return {
       ok: true,
       op,
@@ -1235,7 +1241,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       ...after,
       backup,
       // ops 实现自己的提示优先（可能说明了它额外做了什么）
-      message: toStr(switched.message) || fallbackMessage,
+      message: (toStr(switched.message) || fallbackMessage) + (toStr(switched.message) ? missingNotice : ''),
     }
   }
 

@@ -351,12 +351,12 @@ export default {
       hint: '默认 3：前两次照常按人设回话（hint 里一个字符都不加），第 3 次起进攻击态。',
     },
     windowMin: {
-      type: 'int', default: 60, min: 5, max: 1440, group: TITLE, section: '处置', label: '辱骂计数窗口（分钟）',
+      type: 'int', default: 60, min: 5, max: 1440, unit: '分钟', group: TITLE, section: '处置', label: '辱骂计数窗口（分钟）',
       hint: '辱骂：只统计这段时间内的次数，过期清零；**按累计**，中间他说了正常话也不重置。'
         + '垃圾消息的「连续」也用这个窗口判定（超过这个时间没再发，就不算连续）。',
     },
     attackMin: {
-      type: 'int', default: 15, min: 1, max: 1440, group: TITLE, section: '处置', label: '攻击态持续（分钟）',
+      type: 'int', default: 15, min: 1, max: 1440, unit: '分钟', group: TITLE, section: '处置', label: '攻击态持续（分钟）',
       hint: '进了攻击态之后，这段时间里他每说一句都继续怼（再骂会重新计时）；到点自动回人设。',
     },
     attackPrompt: {
@@ -371,7 +371,7 @@ export default {
       hint: '默认 2，且必须是**连续**两条：中间他发过别的消息就重新数（垃圾号通常连发，正常人不会）。',
     },
     spamMuteMin: {
-      type: 'int', default: 15, min: 1, max: 1440, group: TITLE, section: '处置', label: '垃圾消息屏蔽（分钟）',
+      type: 'int', default: 15, min: 1, max: 1440, unit: '分钟', group: TITLE, section: '处置', label: '垃圾消息屏蔽（分钟）',
       hint: '这段时间内他发的消息直接被拦在 pre-gate：不判定、不进模型、0 token。到点自动解除。',
     },
     spamSilent: {

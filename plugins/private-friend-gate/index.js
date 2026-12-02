@@ -109,7 +109,7 @@ export default {
         + '那是最难排查的故障。',
     },
     cacheMin: {
-      type: 'int', default: 10, min: 1, max: 120, step: 1, group: '门禁',
+      type: 'int', default: 10, min: 1, max: 120, step: 1, unit: '分钟', group: '门禁',
       label: '好友列表缓存（分钟）',
       hint: '隔多久重新拉一次协议端的好友列表（本插件自带定时刷新，不依赖有没有人说话）。'
         + '太短会给协议端添压力，太长则刚加的好友要等一会儿才认。',

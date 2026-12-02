@@ -540,7 +540,7 @@ function cmdPersona(flags, positional) {
       return 1
     }
     console.log(`✅ 已切换人设：${result.name}（${result.mode === 'symlink' ? '软链模式' : '复制模式（无 symlink 权限时的降级）'}）`)
-    if (result.missing.length) console.log(`⚠️  缺少文件（对应能力保持默认）：${result.missing.join(', ')}`)
+    if (result.missing.length) console.log(`⚠️  缺少配套源文件：${result.missing.join(', ')}。工作区对应文件未覆盖，已有旧文件可能保留，请人工核对。`)
     // 同步 config.json 的 activePersona，否则配置优先级会盖过刚投递的文件
     if (raw) {
       raw.pluginConfig = raw.pluginConfig && typeof raw.pluginConfig === 'object' ? raw.pluginConfig : {}

@@ -147,3 +147,19 @@ test('persona: 列表 / 切换（symlink 不可用自动 copy）', () => {
   assert.equal(activePersona({ workspaceDir: ws }), '测试人设')
   assert.equal(activePersona({ configured: '显式人设', workspaceDir: ws }), '显式人设')
 })
+
+test('persona: 配套源文件缺失时保留工作区已有目标文件并返回缺失项', () => {
+  const dir = tmpRoot()
+  const personaDir = path.join(dir, 'personas')
+  const ws = path.join(dir, 'qq-lines')
+  write(path.join(personaDir, '测试人设.md'), '# persona\n')
+  write(path.join(ws, 'lines.txt'), '旧句池内容\n')
+
+  try {
+    const r = switchPersona({ workspaceDir: ws, personaDir, name: '测试人设', mode: 'copy' })
+    assert.ok(r.missing.includes('lines.txt'))
+    assert.equal(fs.readFileSync(path.join(ws, 'lines.txt'), 'utf8'), '旧句池内容\n')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -549,6 +549,7 @@ test('生图优化：开启时用优化后的提示词打生图上游，并回�
 
   assert.equal(r.ok, true)
   assert.equal(llm.calls.length, 1, '每次生图只优化一次')
+  assert.equal(llm.calls[0].timeoutMs, 30000, '配置的 30 秒需换算为模型接口使用的毫秒')
   assert.ok(llm.calls[0].prompt.includes('画只胖鱼吃拉面'), '优化请求里带上用户原话')
   assert.ok(llm.calls[0].prompt.includes('生图提示词'), '默认优化提示词是"把需求改写成生图提示词"')
   assert.equal(upstreamPrompt(calls), '一只圆滚滚的蓝色大肥鱼，面馆木桌，暖黄顶灯，近景侧光，厚涂质感', '生图模型收到的是优化后的提示词')
