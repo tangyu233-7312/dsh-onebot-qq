@@ -42,9 +42,7 @@ if (files.length === 0) {
 }
 
 const failures = []
-let index = 0
 for (const file of files) {
-  index += 1
   const rel = path.relative(ROOT, file)
   const r = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' })
   if (r.error) {

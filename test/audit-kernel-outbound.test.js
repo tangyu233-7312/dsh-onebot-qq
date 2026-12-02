@@ -28,6 +28,22 @@ import { tmpDir, ADMIN_QQ, GROUP_ID, MEMBER_QQ, bootKernel } from './helpers.mjs
 
 const quietLog = () => ({ info() {}, warn() {}, error() {}, debug() {} })
 
+test('一次性维护会话的发送及只读 QQ 工具均被拒绝', async (t) => {
+  const env = await bootKernel()
+  t.after(() => env.dispose())
+  const sessionId = 'maintenance-test'
+  env.kernel.maintSessionIds.add(sessionId)
+  for (const [name, args] of [
+    ['send_message', { target: `group:${GROUP_ID}`, text: '这条不应发出' }],
+    ['get_current_time', {}],
+  ]) {
+    const tool = env.ctx._registeredTools.get('mcp__qq__' + name)
+    assert.ok(tool, name)
+    await assert.rejects(() => tool.execute(args, { agent: { session: { id: sessionId } } }), /后台任务不能调用 QQ 工具/)
+  }
+  assert.equal(env.sent.length, 0)
+})
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 一、六项出口脱敏
 // ─────────────────────────────────────────────────────────────────────────────

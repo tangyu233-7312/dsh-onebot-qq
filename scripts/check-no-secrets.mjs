@@ -29,9 +29,6 @@ const TEXT_EXTS = new Set([
 ])
 const SKIP_DIRS = new Set(['node_modules', '.git', '_reference', 'coverage', 'data', 'dist'])
 
-/** 允许出现"旧路径说明"的文件（当前为空：历史迁移文档已移除）。 */
-const LEGACY_PATH_WHITELIST = new Set()
-
 /** 合成占位 QQ（文档/示例/测试统一用这些值；真实号码一律不放过）。 */
 const SAFE_QQ = new Set([
   '10000', '10001', '10002', '20001', '20002', '30001',
@@ -132,30 +129,26 @@ function* iterLines(text) {
   }
 }
 
-/** 逐行规则表。`allow` = 允许命中该规则的文件（仓库相对路径，posix 分隔符）。 */
+/** 逐行规则表。 */
 const LINE_RULES = [
   {
     name: 'private-path:/opt',
     re: /\/opt\/[A-Za-z0-9._/-]+/g,
-    allow: LEGACY_PATH_WHITELIST,
     message: '私有绝对路径（生产部署目录），文档/示例请改用 dataDir 或占位路径',
   },
   {
     name: 'private-path:/root',
     re: /\/root\/[A-Za-z0-9._/-]+/g,
-    allow: LEGACY_PATH_WHITELIST,
     message: '私有绝对路径（站点用户主目录），文档/示例请改用 <dataDir> 或相对路径',
   },
   {
     name: 'private-path:/var/log',
     re: /\/var\/log\/[A-Za-z0-9._/-]+/g,
-    allow: LEGACY_PATH_WHITELIST,
     message: '私有绝对路径（站点日志目录），请改用配置项或相对路径',
   },
   {
     name: 'private-path:C:\\Users',
     re: /C:\\Users\\(?!(?:<|%|你的|YOUR|USER|user|username|用户名)[^\\\s]*)[A-Za-z0-9._-]+/g,
-    allow: LEGACY_PATH_WHITELIST,
     message: '疑似真实 Windows 用户目录，请改用 C:\\... 或 %USERPROFILE% 占位',
   },
   {
@@ -181,8 +174,8 @@ const LINE_RULES = [
 ]
 
 const hits = []
-function addHit(file, lineNo, rule, message, detail) {
-  hits.push({ file, lineNo, rule, message, detail })
+function addHit(file, lineNo, rule, message) {
+  hits.push({ file, lineNo, rule, message })
 }
 
 const files = collectFiles()
@@ -204,7 +197,6 @@ for (const abs of files) {
 
   for (const { lineNo, line } of iterLines(text)) {
     for (const rule of LINE_RULES) {
-      if (rule.allow?.has(rel)) continue
       rule.re.lastIndex = 0
       let m
       while ((m = rule.re.exec(line)) !== null) {
@@ -224,13 +216,13 @@ for (const abs of files) {
         }
         if (rule.name === 'credential:sk-' && /(?:YOUR|EXAMPLE|REPLACE|PLACEHOLDER|xxx|REDACTED)/i.test(m[0])) continue
         if (rule.name === 'credential:assignment' && isPlaceholder(captured)) continue
-        addHit(rel, lineNo, rule.name, rule.message, line.trim().slice(0, 120))
+        addHit(rel, lineNo, rule.name, rule.message)
         break // 同一行同一规则只报一次
       }
     }
     if (privateNames.length) {
       for (const name of privateNames) {
-        if (line.includes(name)) addHit(rel, lineNo, 'private-name', `命中私有名词：${name}`, line.trim().slice(0, 120))
+        if (line.includes(name)) addHit(rel, lineNo, 'private-name', '命中本地配置的私有名词')
       }
     }
   }

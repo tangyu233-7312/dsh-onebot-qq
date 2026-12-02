@@ -274,12 +274,6 @@ export default {
 
     const today = () => dayOf(readState(dataDir), localDateOf(Date.now()))
 
-    /** 配图目录（相对 dataDir 由内核解析；这里再兜底一次） */
-    const imageDir = () => {
-      const raw = String(cfg().imageDir || 'qzone-imgs').trim() || 'qzone-imgs'
-      return path.isAbsolute(raw) ? raw : path.join(dataDir, raw)
-    }
-
     /** 配图校验：必须存在；只读引用，不改图库（表情包库里的图也能发） */
     const checkImage = (p) => {
       const abs = path.resolve(String(p || '').trim())

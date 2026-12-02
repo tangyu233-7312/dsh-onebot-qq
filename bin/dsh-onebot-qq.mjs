@@ -336,7 +336,6 @@ async function cmdDoctor(flags) {
   }
 
   // 3) 数据目录可写
-  let dataDirOk = false
   for (const [label, dir] of [
     ['数据目录可写', dataDir],
     ['人设目录可写', path.join(dataDir, 'personas')],
@@ -344,7 +343,6 @@ async function cmdDoctor(flags) {
     ensureDir(dir)
     const w = checkWritable(dir)
     add(w.ok, label, w.ok ? dir : w.error)
-    if (dir === dataDir) dataDirOk = w.ok
   }
 
   // 4) 人设投递能力（symlink / copy）

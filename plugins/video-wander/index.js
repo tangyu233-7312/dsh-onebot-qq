@@ -86,7 +86,6 @@ const BILI_APIS = {
 const API_GAP_MS = 900
 const BRIEF_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
 
-/** 分区表：控制台「从哪些分区挑」用这里；value 是 B 站 rid */
 /**
  * 看画面之后的默认提示 —— 只是**出厂值**，用户可以在控制台
  * 「自己找视频看 → 看到画面后让它怎么想」整段重写。
@@ -96,6 +95,7 @@ const DEFAULT_WATCH_PROMPT = '下面这些图就是这个视频的抽样画面�
   + '看不清、看不懂、觉得无聊 —— 都可以直接说，别编画面里没有的东西。\n'
   + '写完感想还可以附带一句想对主人说的话。'
 
+/** 分区表：控制台「从哪些分区挑」用这里；value 是 B 站 rid */
 const BILI_REGIONS = [
   { value: '0', label: '全站' },
   { value: '1000', label: '知识' },
@@ -516,12 +516,6 @@ export default {
     }
 
     /**
-     * 今天的次数（自然日，本地时间）。
-     * trigger 传 'timer' / 'chat' 就只数那一条路；不传 = 两条加起来。
-     * 两条路各自有配额，互不占用（2026-10-29 改：原来共用一份，
-     * 定时器刚看过就会把「主人让它看」也挡掉，用户体感是「不是我要它看，是插件硬塞的」）。
-     */
-    /**
      * 今天某条通道看了几个。
      * trigger: 'timer' | 'chat'(=它自己起的念头) | 'master' | 'manual' | undefined(全部)
      * ⚠️ 额度统计必须按 run 行上的 quota 字段算，**不能按 trigger 算**：
@@ -549,29 +543,10 @@ export default {
     const logSelf = (entry) => {
       try { bot.selfLog?.append?.({ kind: 'watch', ...entry }) } catch { /* 记账失败不许影响看视频 */ }
     }
-    /**
-     * 这一轮是谁起的？（2026-10-30 修）
-     * 判据优先级：
-     *   1. 合成轮（pacing 起的）→ self
-     *   2. **这一轮是主人发的话触发的** → master（不受冷却、不占额度）
-     *   3. 群友发的 → master（别人让看也是"被叫的"，不该占它自己的额度）
-     * 只有 pacing 自己起念那一类才算 self。
-     *
-     * ⚠️ 踩过的坑：只认 _wakeKind 会漏 —— 那是合成轮专用标记，主人正常说话触发的轮
-     * 它是空的，于是主人叫它看也被当成"它自己想看"，吃了自己的冷却：
-     * 「本鱼刚点过了，系统说刚看过一个、要等 15 分钟…看来冷却也管着本鱼自己点的」。
-     */
+    /** 只有 pacing 主动轮占自主观看额度；被叫或无法识别来源时按 master 处理。 */
     const turnChannelOf = () => {
       const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
-      if (!turn) return { channel: 'master', turn: null }
-      const kind = String(turn._wakeKind || '')
-      // ① 合成轮（pacing 自己起念）→ self
-      if (kind === 'proactive') return { channel: 'self', turn }
-      // ② 内核贴的 _triggeredBy：主人发的话触发的轮 → master（不受冷却、不占额度）
-      const by = String(turn._triggeredBy || '')
-      if (by === 'master' || by === 'other') return { channel: 'master', turn }
-      // ③ 老内核没有这个标记：默认当 master（宁可多让它看，也别把主人叫的挡掉）
-      return { channel: 'master', turn }
+      return String(turn?._wakeKind || '') === 'proactive' ? 'self' : 'master'
     }
 
 
@@ -831,8 +806,6 @@ export default {
           backoff(st)
           return { ok: false, reason: tried.size ? 'all_failed' : 'no_candidate' }
         }
-        const url = 'https://www.bilibili.com/video/' + video.bvid
-
         // 读帧 → base64（跟 video-link-read 同一套）
         const imageParts = []
         for (const f of Array.isArray(data.frames) ? data.frames : []) {
@@ -1267,7 +1240,7 @@ export default {
         //   master = 主人在对话里让它看（正常被唤醒的轮）      → 不占额度、不受冷却
         // 判据来自 TurnContext 的 _wakeKind（内核在 runProactiveTurn 里贴的），
         // 拿不到就按 master 处理（宁可多让它看，也别把主人叫的挡掉）。
-        const { channel } = turnChannelOf()
+        const channel = turnChannelOf()
 
         const st = state()
         if (channel === 'self') {
@@ -1354,7 +1327,7 @@ export default {
         if (!sid) return { ok: false, reason: '认不出当前会话' }
 
         // 通道与配额：和 watch_video 同一套
-        const channel = turnChannelOf().channel
+        const channel = turnChannelOf()
         const st0 = state()
         if (channel === 'self') {
           const cap = Math.max(0, num(cfg().chatMaxPerDay, 6))
