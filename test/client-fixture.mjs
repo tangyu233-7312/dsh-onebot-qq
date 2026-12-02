@@ -85,7 +85,7 @@ function renderClientPage({ tab, schema, page = [], click = null }) {
   react.__shell()
   const shellOut = ShellComp({ ctx })
   react.__other()
-  const pageEl = findComponent(shellOut)
+  let pageEl = findComponent(shellOut)
   assert.ok(pageEl, 'tab=' + tab + ' 没渲染出页面')
   const expand = (node, key = 'root') => {
     if (!node || typeof node !== 'object') return node
@@ -95,20 +95,22 @@ function renderClientPage({ tab, schema, page = [], click = null }) {
     }
     return { ...node, props: { ...node.props, children: expand(node.props?.children, key + '/children') } }
   }
-  react.__page()
-  let tree = pageEl.type(pageEl.props || {})
-  react.__other()
-  tree = expand(tree)
+  const rerender = () => {
+    react.__shell()
+    const currentShell = ShellComp({ ctx })
+    react.__other()
+    pageEl = findComponent(currentShell)
+    assert.ok(pageEl, '当前 tab 页面组件仍应存在')
+    return expand(pageEl)
+  }
+  let tree = rerender()
   if (click) {
     const btn = findElement(tree, (n) => n.type === 'button' && typeof n.props.onClick === 'function' && click.test(textOfNode(n)))
     assert.ok(btn, '页面上没找到按钮：' + click)
     btn.props.onClick()
-    react.__page()
-    tree = pageEl.type(pageEl.props || {})
-    react.__other()
-    tree = expand(tree)
+    tree = rerender()
   }
-  return { tree, page, requests, renderShell() {
+  return { get tree() { return tree }, rerender() { tree = rerender(); return tree }, page, requests, renderShell() {
     react.__shell()
     const shell = ShellComp({ ctx })
     react.__other()

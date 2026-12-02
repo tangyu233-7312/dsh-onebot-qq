@@ -74,7 +74,7 @@ test('记忆库每条记录都有编辑入口，打开后可改正文、标签�
   assert.match(editCall[2].entities, /10001: 主人/)
 })
 
-test('记忆页ⓘ是可悬停、可聚焦的说明按钮', async t => {
+test('记忆页ⓘ悬停时显示深色说明，点击固定后可关闭', async t => {
   const schema = await bootSchema(t)
   const page = renderClientPage({ tab: 'group:记忆', schema, click: /存储范围与整理模型/ })
   const info = findElement(page.tree, n => n.type === 'button' && String(n.props['aria-label'] || '').includes('查看说明'))
@@ -84,6 +84,27 @@ test('记忆页ⓘ是可悬停、可聚焦的说明按钮', async t => {
   assert.equal(typeof info.props.onFocus, 'function')
   assert.equal(typeof info.props.onKeyDown, 'function')
   assert.equal(info.props['aria-expanded'], false)
+
+  info.props.onMouseEnter()
+  let tree = page.rerender()
+  let hovered = findElement(tree, n => n.type === 'button' && String(n.props['aria-label'] || '') === info.props['aria-label'])
+  let tooltip = findElement(tree, n => n.type === 'div' && n.props.id === hovered.props['aria-describedby'])
+  assert.ok(tooltip, '悬停后应渲染说明气泡')
+  assert.match(String(tooltip.props.style.background), /24,34,46/, '气泡使用深色背景')
+  assert.ok(textOfNode(tooltip).length > 0)
+
+  hovered.props.onClick()
+  tree = page.rerender()
+  const pinned = findElement(tree, n => n.type === 'button' && String(n.props['aria-label'] || '') === info.props['aria-label'])
+  pinned.props.onMouseLeave()
+  tree = page.rerender()
+  tooltip = findElement(tree, n => n.type === 'div' && n.props.id === pinned.props['aria-describedby'])
+  assert.ok(tooltip, '点击固定的说明不应因鼠标离开而消失')
+
+  const pinnedAgain = findElement(tree, n => n.type === 'button' && String(n.props['aria-label'] || '') === info.props['aria-label'])
+  pinnedAgain.props.onClick()
+  tree = page.rerender()
+  assert.equal(findElement(tree, n => n.type === 'div' && n.props.id), null, '再次点击应关闭说明')
 })
 
 test('记忆页彻底删除后重新拉列表，不会把操作结果当搜索词（2026-11-30 回归）', async t => {
