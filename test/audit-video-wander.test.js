@@ -52,7 +52,7 @@ function setup(over = {}) {
   const delivered = []
   const pluginDelivered = []
   const selfLogRows = []
-  const shared = {}
+  const shared = { ...(over.shared || {}) }
   const prompts = []
   const sessions = new Map([['desk:video-wander', 'old-wander']])
   const scopes = new Map()
@@ -84,7 +84,7 @@ function setup(over = {}) {
       const failList = over.sidecarFailBvids || []
       const hitFail = typeof body.url === 'string' && failList.some((b) => body.url.includes(b))
       if (over.sidecarFails || hitFail) return { ok: true, async json() { return { ok: false, code: 'download_failed', error: 'x' } } }
-      return { ok: true, async json() { return { ok: true, platform: 'bilibili', title: '测试视频甲', durationSec: 212, frames: [{ path: frame, sec: 35 }] } } }
+      return { ok: true, async json() { return { ok: true, platform: 'bilibili', title: '测试视频甲', durationSec: 212, frames: [{ path: frame, sec: 35 }], ...(over.sidecarData || {}) } } }
     }
     throw new Error('unexpected fetch ' + u)
   }
@@ -959,4 +959,78 @@ test('watch_now 传 url：直接看这条，不挑热门；非 B 站链接如实
     assert.match(bad.reason, /不是 B 站视频/)
     assert.equal(s.readBodies.length, before, '认不出的链接不该去打侧车')
   } finally { s.restore() }
+})
+
+test('字幕贯通：当前观看和独立观看都同步设置、提供字幕，重载后仍能回看', async (t) => {
+  for (const mode of ['inline', 'background']) await t.test(mode, async () => {
+    let s
+    let reloaded
+    let syncs = 0
+    const shared = {
+      videoSubtitleSettings: () => ({ subtitle: true, subtitleMaxChars: 500 }),
+      syncVideoSidecar: async (url) => {
+        assert.equal(url, 'http://127.0.0.1:3972')
+        assert.equal(s.readBodies.length, 0, '读取前同步登录态与字幕设置')
+        syncs += 1
+      },
+    }
+    s = setup({ shared, turnCtx: { nextImageParts: [] }, sidecarData: {
+      subtitleStatus: 'available', subtitle: { text: '字幕内容'.repeat(200), lines: 80, truncated: false },
+    } })
+    try {
+      if (mode === 'inline') {
+        const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
+        assert.equal(r.subtitle.text.length, 500)
+        assert.equal(r.subtitle.truncated, true)
+        assert.equal(r.subtitleStatus, 'available')
+      } else {
+        await s.shared.videoWanderRunNow('字幕测试')
+        assert.match(s.prompts[0].text, /平台字幕/)
+        assert.ok(s.prompts[0].text.includes('字幕内容'.repeat(125)))
+        assert.doesNotMatch(s.prompts[0].text, /没有完整对白/)
+      }
+      assert.equal(syncs, 1)
+      assert.equal(s.readBodies[0].subtitle, true)
+      assert.equal(s.readBodies[0].subtitleMaxChars, 500)
+      const original = await s.tools.watch_read.execute({ frames: '0' })
+      assert.equal(original.items[0].subtitle.chars, 500)
+      s.shared.__dispose?.()
+      reloaded = setup({ dir: s.dir, shared: { videoSubtitleSettings: shared.videoSubtitleSettings } })
+      const old = await reloaded.tools.watch_read.execute({ frames: '0' })
+      assert.deepEqual(old.items[0].subtitle, original.items[0].subtitle)
+      assert.equal(old.items[0].subtitleStatus, 'available')
+      assert.equal(reloaded.readBodies.length, 0, '回看只读本地档案，不重新下载')
+      assert.equal(reloaded.delivered.length, 0)
+    } finally { reloaded?.restore(); s.restore() }
+  })
+})
+
+test('字幕降级：统一开关、无轨和下载失败如实返回，旧档案不冒充没有字幕轨', async (t) => {
+  for (const status of ['disabled', 'unavailable', 'login_required', 'download_failed']) await t.test(status, async () => {
+    const settings = { subtitle: status !== 'disabled', subtitleMaxChars: 6000 }
+    const s = setup({ turnCtx: { nextImageParts: [] },
+      shared: { videoSubtitleSettings: () => settings },
+      sidecarData: status === 'disabled' ? { subtitleStatus: 'available', subtitle: { text: '不应显示' } }
+        : { subtitleStatus: status, subtitle: null },
+    })
+    try {
+      const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
+      assert.equal(r.ok, true, '字幕失败不影响已有画面')
+      assert.equal(r.subtitle, null)
+      assert.equal(r.subtitleStatus, status)
+      const old = await s.tools.watch_read.execute({ frames: '0' })
+      assert.equal(old.items[0].subtitleStatus, status)
+      assert.equal(old.items[0].subtitle, null)
+    } finally { s.restore() }
+  })
+  await t.test('旧档案', async () => {
+    const s = setup()
+    try {
+      s.selfLogRows.push({ kind: 'watch', ts: Date.now(), bvid: 'BVold', what: '旧记录' })
+      const r = await s.tools.watch_read.execute({ frames: '0' })
+      assert.equal(r.items[0].subtitleStatus, 'not_recorded')
+      assert.equal(r.items[0].subtitle, null)
+      assert.equal(s.readBodies.length, 0)
+    } finally { s.restore() }
+  })
 })

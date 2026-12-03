@@ -347,7 +347,7 @@ export default {
     historyKeepDays: {
       type: 'int', default: 3, min: 1, max: 365, unit: '天', group: '自己找视频看',
       label: '观看记录和画面保留几天',
-      hint: '默认 3 天，控制 watch_read 查询窗口及观看档案和本插件留帧的保留期。每天北京时间 23:00 才扫描删除，修改天数后等待下一次清理；正常运行时磁盘实际保留约 3～4 天。原始 DSH 会话由宿主管理。',
+      hint: '默认 3 天，控制 watch_read 查询窗口及观看档案和本插件留帧的保留期；已取得的字幕随观看档案保存。每天北京时间 23:00 才扫描删除，修改天数后等待下一次清理；正常运行时磁盘实际保留约 3～4 天。原始 DSH 会话由宿主管理。',
     },
     // ── 挑视频 ──────────────────────────────────────────────
     candidatesLimit: {
@@ -648,17 +648,35 @@ export default {
     }
 
     // ── 侧车抽帧 ────────────────────────────────────────────
+    function subtitleSettings() {
+      const settings = bot.shared?.videoSubtitleSettings?.() || {}
+      return { subtitle: settings.subtitle !== false,
+        subtitleMaxChars: Math.max(500, Math.min(20000, Number(settings.subtitleMaxChars) || 6000)) }
+    }
+    function subtitleOf(data, legacy = false) {
+      const settings = subtitleSettings()
+      if (!settings.subtitle) return { subtitleStatus: 'disabled', subtitle: null }
+      const raw = String(data?.subtitle?.text || '').trim()
+      const text = raw.slice(0, settings.subtitleMaxChars)
+      return {
+        subtitleStatus: text ? 'available' : String(data?.subtitleStatus || (legacy ? 'not_recorded' : 'unavailable')),
+        subtitle: text ? { text, chars: text.length, lines: Number(data.subtitle.lines) || 0,
+          truncated: data.subtitle.truncated === true || text.length < raw.length } : null,
+      }
+    }
     async function readViaSidecar(url) {
       const base = String(cfg().sidecarUrl || '').trim().replace(/\/+$/, '')
       if (!base) return { ok: false, code: 'no_sidecar' }
       const timeoutMs = Math.max(30000, num(cfg().sidecarTimeoutSec, 300) * 1000)
       try {
+        await bot.shared?.syncVideoSidecar?.(base)
         const res = await fetch(base + '/read', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             url,
             platform: 'bilibili',
+            ...subtitleSettings(),
             frames: Math.max(1, num(cfg().frames, 8)),
             // 长视频分档（2026-11-25）：侧车按**实际时长**选帧数，
             // 超过 framesSplitSec 就用 framesLong。这里把分钟换成侧车要的秒。
@@ -742,7 +760,7 @@ export default {
     }
 
     /** 拼这一轮的提示词 —— 它看到的东西只有这些，别替它总结 */
-    function buildPrompt(video, durText) {
+    function buildPrompt(video, durText, subtitles) {
       const lines = []
       lines.push('[看视频的地方] 这是你自己挑的一个 B 站视频，已经抽了几帧画面给你（按时间顺序）。')
       lines.push('')
@@ -755,6 +773,11 @@ export default {
       if (video.view) meta.push('播放 ' + viewText(video.view))
       if (meta.length) lines.push('信息：' + meta.join(' ｜ '))
       if (video.desc) lines.push('简介：' + video.desc)
+      if (subtitles.subtitle) {
+        lines.push('')
+        lines.push('[视频字幕（平台字幕，可能为自动识别）' + (subtitles.subtitle.truncated ? '，已按字数上限取段' : '') + ']')
+        lines.push(subtitles.subtitle.text)
+      }
       lines.push('')
       // 这段文案可在控制台改（「自己找视频看」页的「看到画面后让它怎么想」）；
       // 清空 = 用默认值，别让用户手滑清掉就变成"没有要求"。
@@ -764,7 +787,9 @@ export default {
       const maxChars = Math.max(30, num(cfg().thoughtMaxChars, 300))
       lines.push('先理解本条画面；缺少影响理解的背景、名词或发现矛盾时，主动用 web_search / web_fetch 补查。')
       lines.push('通常先针对关键疑问查一次，最多合计 ' + researchLimit() + ' 次；足够就停，不必为了流程额外查证。')
-      lines.push('这些是抽样画面，没有完整对白。区分亲眼所见与查到的背景；联网资料不能冒充本视频讲过的内容。')
+      lines.push(subtitles.subtitle
+        ? '画面是抽样帧，字幕是平台文字线索，自动识别可能有误；区分画面、字幕与联网背景，不要补编未提供的内容。'
+        : '这些是抽样画面，本次没有取得可读字幕（状态：' + subtitles.subtitleStatus + '）。区分亲眼所见与查到的背景；联网资料不能冒充本视频讲过的内容。')
       lines.push('补查结束后再最终提交，不要与补查并行调用。提交会立即结束本次观看，不会再让你修改：')
       lines.push('')
       lines.push('1. report_watched(thought="你的感想") —— 正常看完了，想把感觉说出来')
@@ -831,13 +856,15 @@ export default {
         const id = crypto.randomUUID()
         const kept = keepFrames(video.bvid, data.frames, id)
         const sessionId = await ensureSession(id, video)
+        const subtitles = subtitleOf(data)
+        log.info('[看视频的地方] 字幕状态=' + subtitles.subtitleStatus + ' 字数=' + (subtitles.subtitle?.chars || 0))
         const row = { id, ts: now(), bvid: video.bvid, title: video.title, channel: trigger, sessionId,
-          status: 'watching', thought: '', frames: kept?.frames || [] }
+          status: 'watching', thought: '', frames: kept?.frames || [], ...subtitles }
         history.put(row)
         activeWatch = { sessionId, row }
         const turn = await promptAndWait(
           sessionId,
-          buildPrompt(video, durSec ? mmss(durSec) : ''),
+          buildPrompt(video, durSec ? mmss(durSec) : '', subtitles),
           imageParts,
           Math.max(1, num(cfg().turnTimeoutMinutes, 8)) * 60000,
         )
@@ -1134,8 +1161,9 @@ export default {
     // 它只剩标题、说"画面没送过来，只能照标题瞎猜" —— 因为看视频那一轮在别的会话里。
     // 现在：感想原文进流水账（每轮能看到），这份工具有需要时再翻完整记录 + 当时抽的帧。
     bot.registerTool('watch_read', {
-      description: '翻你自己看过哪些 B 站视频：完整感想原文、什么时候看的、链接，以及当时抽的画面帧（返回可直接看图）。'
+      description: '翻你自己看过哪些 B 站视频：完整感想原文、什么时候看的、链接、保存的平台字幕及当时抽的画面帧（返回可直接看图）。'
         + '想回答「我前几天看的那个视频说了什么」「那天画面是什么样的」就调它；'
+        + '字幕状态 not_recorded 表示旧记录当时没保存字幕，不能据此认定视频没有字幕轨。'
         + '流水账里标了「看·无感想」的那次是真的没交感想，别拿它编内容。',
       parameters: {
         bvid: { type: 'string', description: '想查某一条就填 BV 号；留空 = 看最近的几条' },
@@ -1174,11 +1202,12 @@ export default {
             when: localDate(Number(r.ts)) + ' ' + new Date(r.ts).toLocaleTimeString('zh-CN', { hour12: false }),
             title: String(r.title || ''),
             bvid: String(r.bvid || ''),
-            url: r.bvid ? 'https://www.bilibili.com/video/' + r.bvid : '',
+            url: biliTargetOf(r.bvid)?.url || '',
             thought: String(r.thought || '') || '（这次没交感想，只记了标题）',
             channel: String(r.channel || ''),
             sessionId: r.sessionId || '',
             status: r.status,
+            ...subtitleOf(r, !Object.hasOwn(r, 'subtitleStatus')),
           }
           if (withFrames && r.bvid) {
             const fd = findFrameDir(r)
@@ -1372,8 +1401,10 @@ export default {
           }
           const id = crypto.randomUUID()
           const kept = keepFrames(video.bvid, data.frames, id)
+          const subtitles = subtitleOf(data)
+          log.info('[看视频的地方] 字幕状态=' + subtitles.subtitleStatus + ' 字数=' + (subtitles.subtitle?.chars || 0))
           history.put({ id, ts: now(), bvid: video.bvid, title: video.title, sessionId: sid,
-            channel, status: 'inline', thought: '', frames: kept?.frames || [] })
+            channel, status: 'inline', thought: '', frames: kept?.frames || [], ...subtitles })
           // **关键**：帧挂进当前这一轮，下一轮它自己能看见
           if (Array.isArray(turn.nextImageParts)) turn.nextImageParts.push(...imageParts)
           // 记账（跨会话台账 + 本插件的 runs）
@@ -1399,10 +1430,13 @@ export default {
             channel,
             bvid: video.bvid,
             title: video.title,
-            url: 'https://www.bilibili.com/video/' + video.bvid,
+            url: biliTargetOf(video.bvid)?.url || '',
             frames: imageParts.length,
+            ...subtitles,
             info: meta.join(' ｜ '),
             message: '画面已经给你了（' + imageParts.length + ' 帧，按时间顺序）。'
+              + (subtitles.subtitle ? '同时提供了平台字幕' + (subtitles.subtitle.truncated ? '的取段' : '') + '，可能有自动识别误差。'
+                : '本次未取得可读字幕（状态：' + subtitles.subtitleStatus + '）。')
               + '你现在就把看到的说出来 —— 像平时那样跟对方说，别写成影评、别说"收到画面"这种话。'
               + '只说你看得见的；看不清就说看不清。',
           }
