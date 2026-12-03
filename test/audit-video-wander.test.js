@@ -502,16 +502,15 @@ test('everyMinutes 缺省：回落到 240 分钟（4 小时）', () => {
 })
 
 test('everyMinutes=20：19 分钟没到点不动，20 分钟后才看 —— 分钟级间隔真的能生效', async (t) => {
+  const T = Date.now()
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: T })
   const s = setup({ cfg: { autoEnabled: true, everyMinutes: 20, quietEnabled: false } })
   try {
-    const T = Date.now()
-    // 接管插件的 60 秒轮询与 Date.now()：不用真等 20 分钟（整小时口径下这条根本没法测）
-    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: T })
     const stateFile = path.join(s.dir, 'video-wander-state.json')
     const writeStateFile = (lastRunAt) => fs.writeFileSync(stateFile, JSON.stringify({
       lastRunAt, chatLastAt: 0, runs: [], seen: {}, framesPrunedAt: 0,
     }))
-    // 用 mock 的 setInterval 重开定时器（setup 时还没有 mock）
+    // 装配和重载都使用同一组假时钟，避免留下装配时创建的真实 interval。
     s.bot.shared.videoWanderReload()
 
     // ① 上次是 19 分钟前 → 还差 1 分钟，不该自己看
@@ -526,8 +525,8 @@ test('everyMinutes=20：19 分钟没到点不动，20 分钟后才看 —— 分
     await new Promise((res) => setTimeout(res, 1800))
     assert.equal(s.delivered.length, 1, '过了 20 分钟应触发一次（整小时口径下这里要等满 1 小时）')
   } finally {
-    t.mock.timers.reset()
     s.restore()
+    t.mock.timers.reset()
   }
 })
 

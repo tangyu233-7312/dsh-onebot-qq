@@ -3,5 +3,10 @@ _reference/
 .github/
 *.tgz
 *.bak-*
+*.before-*
+*.log
+sidecar/cookies*.txt
+sidecar/run.json
+sidecar/sidecar.config.json.tmp-*
 config.json
 data/

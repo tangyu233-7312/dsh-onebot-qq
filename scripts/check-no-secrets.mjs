@@ -8,7 +8,7 @@
  * 规则：
  *   1. 私有绝对路径：`/opt/…`、`/root/…`、`/var/log/…`、`C:\Users\<真名>`；
  *   2. QQ 号：QQ 字段上下文里的 5–12 位数字 + 裸 10/11 位号码；占位值放过。
- *   3. 凭据：`sk-…`、`apiKey/token/secret/password` 后跟长字面量（占位符放过）。
+ *   3. 凭据：`sk-…`、密钥赋值、B 站 Cookie 与侧车 Cookie 文件（占位符放过）。
  *   4. 私有名词（可选）：环境变量 `QQ_BOT_PRIVATE_NAMES=名字1,名字2` 时一并扫描（站点 CI 用，不进仓库）。
  *
  * 退出码：0 = 干净；1 = 命中。
@@ -171,6 +171,11 @@ const LINE_RULES = [
     re: /(?<![\w:-])(?:api[_-]?key|apikey|token|secret|password|passwd|credential)s?\b["']?\s*[:=]\s*["']([^"'\n]{16,})["']/gi,
     message: '疑似凭据字面量（请用空串、环境变量或 YOUR_*_TOKEN 占位）',
   },
+  {
+    name: 'credential:bili-cookie',
+    re: /(?<![\w:-])(?:biliCookies?|SESSDATA|bili_jct)\b["']?\s*[:=]\s*["']([^"'\n]+)["']/gi,
+    message: '疑似 B 站登录凭据（公开模板只允许空串或占位符）',
+  },
 ]
 
 const hits = []
@@ -191,6 +196,10 @@ const privateNames = String(process.env.QQ_BOT_PRIVATE_NAMES || '')
 
 for (const abs of files) {
   const rel = path.relative(ROOT, abs).split(path.sep).join('/')
+  if (/^sidecar\/cookies[^/]*\.txt$/i.test(rel)) {
+    addHit(rel, 1, 'credential:cookie-file', '侧车 Cookie 文件属于实例数据，不应位于发布源码中')
+    continue
+  }
   const buf = fs.readFileSync(abs)
   if (buf.includes(0)) continue // 二进制（图标等）跳过
   const text = buf.toString('utf8')
@@ -215,7 +224,7 @@ for (const abs of files) {
           if (skPart && TEST_FIXTURE_LITERALS.has(skPart)) continue
         }
         if (rule.name === 'credential:sk-' && /(?:YOUR|EXAMPLE|REPLACE|PLACEHOLDER|xxx|REDACTED)/i.test(m[0])) continue
-        if (rule.name === 'credential:assignment' && isPlaceholder(captured)) continue
+        if (['credential:assignment', 'credential:bili-cookie'].includes(rule.name) && isPlaceholder(captured)) continue
         addHit(rel, lineNo, rule.name, rule.message)
         break // 同一行同一规则只报一次
       }

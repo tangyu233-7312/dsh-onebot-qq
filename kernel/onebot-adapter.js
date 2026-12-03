@@ -687,7 +687,7 @@ export class OneBotAdapter {
         return { ok: false, selfId: this.selfId, nickname: this.selfNickname, error: this.loginError, checkedAt: this.loginCheckedAt }
       }
 
-      // 真·在线探测：get_stranger_info 需要 QQ 服务端往返。离线时协议端会返回
+      // 补充资料探针：get_stranger_info 可能使用协议端缓存，不能保证服务端往返。离线时可能返回
       // retcode!=0 / "网络连接异常" / coreInfo null；在线时 retcode=0。
       // 仅用 get_status/get_login_info 都会命中缓存，发现不了这种掉线（2026-10-22 实测）。
       let probePayload = null

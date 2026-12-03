@@ -37,7 +37,7 @@ node sidecar/server.mjs
 
 Windows 也可使用 sidecar/start.bat。登录自启脚本为 sidecar/install-autostart.ps1；Linux 可由自己的服务管理器托管。
 
-也可以将源码部署到实例数据目录中的 sidecar，或在控制台设置 sidecarDir。之后通过「侧车运维」相关按钮或主人命令 `/sidecar start` 启动。`autoStart` 默认关闭，开启后由插件检查并尝试拉起；已经交给外部服务管理器时不必重复启用。
+建议首次将包内侧车复制到实例数据目录中的 sidecar，或部署到专用目录并在控制台设置 sidecarDir。不要直接从 Git 工作区运行：控制台会向运行目录写配置和 Cookie。升级时先备份，只更新代码并保留实例的 sidecar.config.json、cookies*.txt 和本机启动配置。之后通过「侧车运维」相关按钮或主人命令 `/sidecar start` 启动。`autoStart` 默认关闭，开启后由插件检查并尝试拉起；已经交给外部服务管理器时不必重复启用。
 
 默认监听 `http://127.0.0.1:3972`。端口、路径和限额配置在 sidecar.config.json；重启后按配置运行。侧车向机器人返回本地路径，同机或共享文件系统部署最直接；跨机器使用要保证这些路径对机器人同样可读。
 

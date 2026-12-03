@@ -1,5 +1,5 @@
 /**
- * qq-sidecar — QQ 机器人的「解析 / 看视频」侧车（站点私有，不进 dsh-onebot-qq 包）
+ * qq-sidecar — 随包发布的「解析 / 看视频」独立侧车；实例配置与 Cookie 不入库。
  *
  * 为什么有这个进程：`dsh-onebot-qq` 的子插件跑在 DSH 宿主进程内，包内红线**禁止 child_process**，
  * 而下载 / 抽帧必须调 yt-dlp + ffmpeg。所以把「起子进程」挪到进程外，插件只发 HTTP。

@@ -164,6 +164,8 @@ test('schema（新手引导）：protocol enum / 模型 suggestions / info 控�
 
 test('功能自检：状态三态正确，每项都给「去哪配」', async (t) => {
   const h = await boot(t)
+  let sidecarUp = false
+  h.kernel.shared.sidecarStatus = async () => ({ up: sidecarUp, why: sidecarUp ? '' : '测试侧车不可达' })
   const endpoints = createAdminEndpoints({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet(), ops: null })
   const st = await endpoints.handle('status', {})
 
@@ -174,7 +176,7 @@ test('功能自检：状态三态正确，每项都给「去哪配」', async (t
     assert.ok(String(f.where).length > 0, `${f.id} 必须告诉用户去哪配`)
   }
 
-  // 测试环境没有侧车运行时 → 视频插件开着但依赖不在，必须是 unavailable（最坑的那种要显眼）
+  // 使用内核探针接口控制依赖状态，避免读取开发机实际运行的侧车。
   for (const id of ['videoRead', 'videoLink']) {
     const f = st.features.find((x) => x.id === id)
     assert.ok(f, `缺 ${id}`)
@@ -190,6 +192,12 @@ test('功能自检：状态三态正确，每项都给「去哪配」', async (t
   assert.equal(st.features.find((f) => f.id === 'tts').state, 'off', '语音默认关')
   assert.equal(st.features.find((f) => f.id === 'sing').state, 'off', '唱歌默认关')
   assert.equal(st.features.find((f) => f.id === 'longMemory').state, 'off', '记忆默认只记私聊')
+  sidecarUp = true
+  const onlineEndpoints = createAdminEndpoints({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet(), ops: null })
+  const available = await onlineEndpoints.handle('status', {})
+  for (const id of ['videoRead', 'videoLink']) {
+    assert.equal(available.features.find((f) => f.id === id).state, 'on', `${id}: 侧车可达时应可用`)
+  }
 })
 
 test('功能自检：开了开关但依赖没配 → unavailable，并指出缺什么', async (t) => {

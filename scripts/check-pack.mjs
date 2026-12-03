@@ -23,6 +23,10 @@ const IS_WIN = process.platform === 'win32'
 /** 禁止出现的路径（正则，对 package 内相对 posix 路径匹配）。 */
 const FORBIDDEN = [
   { re: /(^|\/)\.bak-|\.bak-[^/]*$/, why: '备份文件（*.bak-*）' },
+  { re: /\.before-[^/]*$/, why: '修改前备份（*.before-*）' },
+  { re: /^sidecar\/cookies[^/]*\.txt$/i, why: '侧车 Cookie 文件属于登录凭据' },
+  { re: /(^|\/)run\.json$|\.log$/, why: '运行记录或日志不进包' },
+  { re: /^sidecar\/sidecar\.config\.json\.tmp-/, why: '侧车配置写入临时文件' },
   { re: /(^|\/)standalone\.js$/, why: '旧 standalone 入口（v2 不再提供）' },
   { re: /(^|\/)qq-mcp\.js$/, why: '旧 MCP server（工具改为内核原生注册）' },
   { re: /(^|\/)admin-api\.js$/, why: '旧 admin-api（控制面已并入 admin/）' },

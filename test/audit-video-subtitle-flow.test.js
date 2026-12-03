@@ -11,7 +11,7 @@ import { renderPromptText } from '../kernel/prompt-texts.js'
 test('HTTP 字幕缓存：parse/read 两个方向复用，开关与登录态改变失效，字数改变复用', async t => {
   const s = await startSidecar(t)
   const base = { url: 'https://www.bilibili.com/video/BV1xx411c7mD', platform: 'bilibili' }
-  await s.request('/config', { biliCookies: 'fixture=value', subtitle: false })
+  await s.request('/config', { biliCookies: 'EXAMPLE_COOKIE=initial', subtitle: false })
   const off = await s.request('/read', base)
   assert.equal(off.subtitleStatus, 'disabled')
   const on = await s.request('/read', { ...base, subtitle: true })
@@ -22,7 +22,7 @@ test('HTTP 字幕缓存：parse/read 两个方向复用，开关与登录态改�
   assert.equal(parsed.reused, true)
   const smaller = await s.request('/read', { ...base, subtitle: true, subtitleMaxChars: 500 })
   assert.equal(smaller.mediaPath, on.mediaPath, '改字数不重复下载')
-  await s.request('/config', { biliCookies: 'fixture=updated', subtitle: true })
+  await s.request('/config', { biliCookies: 'EXAMPLE_COOKIE=updated', subtitle: true })
   const renewed = await s.request('/parse', base)
   assert.equal(renewed.ok, true)
   assert.notEqual(renewed.reused, true, '登录态改变需重新下载')
