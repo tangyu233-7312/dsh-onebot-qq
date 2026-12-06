@@ -44,7 +44,7 @@ test('说话与点歌分别发送模型 ID、保留零变调，PC 拒绝时不�
   })
   const tools = new Map()
   voice.setup({ cfg: { ttsEnabled: true, singEnabled: true, ttsPerTurn: 1, singPerTurn: 1,
-    ttsModelId: 'a', singModelId: 'b', ttsPitch: 0, singPitch: '0',
+    ttsModelId: 'a', singModelId: 'b', ttsPitch: 0, singPitch: '0', singPitchGuard: 'original',
     remoteUrl: 'http://example.invalid', biliProxy: 'http://proxy.invalid' },
     core: { dataDir: dir }, shared: {}, log: { warn() {}, info() {} }, state: { get: () => ({}) },
     currentTurn: () => ({ chatKey: 'private:10001' }), registerTool: (name, spec) => tools.set(name, spec),
@@ -55,4 +55,16 @@ test('说话与点歌分别发送模型 ID、保留零变调，PC 拒绝时不�
   assert.equal(calls.find(c => c.url.endsWith('/tts')).body.modelId, 'a')
   assert.equal(calls.find(c => c.url.endsWith('/sing-by-name')).body.modelId, 'b')
   assert.ok(calls.every(c => c.body.pitch === '0'))
+  assert.equal(calls.find(c => c.url.endsWith('/sing-by-name')).body.pitchGuard, 'original')
+  assert.equal(calls.find(c => c.url.endsWith('/tts')).body.pitchGuard, undefined)
+})
+
+test('音高检查菜单默认自动防错，可保存原始模式且拒绝未知值', () => {
+  const kernel = { shared: {}, pluginDefs: [voice] }
+  const control = collectSchema(kernel, {}).controls.find(c => c.key === 'voice.singPitchGuard')
+  assert.equal(control.type, 'enum')
+  assert.equal(control.value, 'auto')
+  assert.deepEqual(control.options.map(o => o.value), ['auto', 'original'])
+  assert.equal(writeValue(kernel, 'voice.singPitchGuard', 'original', {}).stored, 'original')
+  assert.throws(() => writeValue(kernel, 'voice.singPitchGuard', 'unknown', {}))
 })

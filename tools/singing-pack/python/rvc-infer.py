@@ -451,6 +451,7 @@ def cmd_infer(args):
             )
 
     index_path = os.path.abspath(args.index) if args.index and os.path.isfile(args.index) else ""
+    pitch_guard_report = {"mode": getattr(args, "pitch_guard", "original"), "status": "disabled"}
 
     def _build_and_infer(dev):
         r = RVCInference(
@@ -468,6 +469,11 @@ def cmd_infer(args):
             rms_mix_rate=float(args.rms_mix_rate),
             protect=float(args.protect),
         )
+        if pitch_guard_report["mode"] == "auto":
+            from pitch_guard import attach
+
+            attach(r.vc.pipeline, getattr(args, "pitch_cache", "")
+                   or os.path.join(os.path.dirname(out), ".pitch-cache"), pitch_guard_report)
         # 不用 r.infer_file()：它在 vc_single 出错时拿到的是个错误元组，
         # 直接丢给 scipy 写盘，报出来是 `AttributeError: 'tuple' object has no attribute 'dtype'`
         # —— 一句完全指错方向的话（真正的原因被吞在元组第一个元素里）。
@@ -538,6 +544,11 @@ def cmd_infer(args):
     if not os.path.isfile(intermediate):
         return _fail("推理未产出文件：%s" % intermediate)
 
+    if pitch_guard_report["mode"] == "auto":
+        if pitch_guard_report["status"] == "not_run":
+            pitch_guard_report.update(status="skipped", reason="模型未调用音高提取")
+        print("[音高检查] " + json.dumps(pitch_guard_report, ensure_ascii=False), file=sys.stderr)
+
     # 3) 输出成目标格式（mp3 更小，QQ 语音条也认）
     if inst_path and os.path.isfile(inst_path):
         # 带伴奏：转换后的人声 + 原伴奏混音；混音失败也要有产出（退回纯人声）
@@ -572,6 +583,7 @@ def cmd_infer(args):
         "index": index_path,
         "device": args.device,
         "pitch": effective_pitch,
+        "pitchGuard": pitch_guard_report,
         "sizeBytes": os.path.getsize(out) if os.path.isfile(out) else 0,
     }
     if auto_pitch_info:
@@ -639,6 +651,9 @@ def main():
     p_infer.add_argument("--rms-mix-rate", type=float, default=0.25, help="音量包络混合比")
     p_infer.add_argument("--protect", type=float, default=0.33, help="清辅音保护，越小越像目标音色")
     p_infer.add_argument("--f0-method", default="rmvpe", choices=["harvest", "crepe", "rmvpe", "pm"])
+    p_infer.add_argument("--pitch-guard", choices=["original", "auto"], default="original",
+                         help="音高检查：original=原始，auto=局部复核与保守防错")
+    p_infer.add_argument("--pitch-cache", default="", help="共用音高分析缓存目录，默认位于输出目录")
     p_infer.add_argument("--version", default="v2", choices=["v1", "v2"], help="模型版本")
     p_infer.add_argument("--device", default="", help="cpu:0 / cuda:0，留空自动判断")
     p_infer.add_argument("--ffmpeg", default="", help="手动指定 ffmpeg 路径")

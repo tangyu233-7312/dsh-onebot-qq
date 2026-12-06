@@ -355,6 +355,11 @@ export default {
       helper: kernel => kernel?.shared?.voiceModels?.defaultId?.() || '',
       hint: '与说话音色独立。切换只影响新任务，不复用其他音色的翻唱成品。',
     },
+    singPitchGuard: {
+      type: 'enum', default: 'auto', group: '语音与唱歌', section: '唱歌', label: '音高检查',
+      options: [{ value: 'auto', label: '自动防错' }, { value: 'original', label: '原始' }],
+      hint: '自动防错：复核可疑音高和短暂起音断点；原始：保留提取结果。仅影响翻唱，不改变说话。',
+    },
     singMaxSeconds: {
       type: 'int', default: 300, min: 30, max: 600, step: 10, group: '语音与唱歌',
       section: '唱歌',
@@ -490,10 +495,12 @@ export default {
     if (bot.shared) bot.shared.voiceModels = catalog
     const selection = kind => catalog.selection(kind)
     const pitchOf = kind => String(cfg()[kind === 'tts' ? 'ttsPitch' : 'singPitch'] ?? '').trim()
+    const pitchGuardMode = () => cfg().singPitchGuard === 'original' ? 'original' : 'auto'
     const modelRequest = kind => ({
       modelId: selection(kind),
       ...(selection(kind) ? {} : { model: String(cfg().singModel || '') }),
       pitch: pitchOf(kind),
+      ...(kind === 'sing' ? { pitchGuard: pitchGuardMode() } : {}),
     })
 
     // ── PC 算力网关（NAS 专用） ─────────────────────────────────────────────
@@ -734,6 +741,16 @@ export default {
     }
 
     /** 唱歌：曲库找歌 → ft 分离 + RVC → mp3。 */
+    function notePitchGuard(result) {
+      const guard = result?.pitchGuard
+      if (guard?.mode !== 'auto') return
+      if (guard.status === 'fallback' || guard.status === 'skipped') {
+        log.warn(`[唱歌] 音高检查未应用：${guard.reason || guard.status}`)
+      } else {
+        log.info(`[唱歌] 音高检查 ${guard.status}，调整 ${guard.changedFrames || 0} 帧${guard.cacheHit ? '（复用分析）' : ''}`)
+      }
+    }
+
     async function makeSong(query) {
       const libDir = musicDirOf(cfg(), bot.core)
 
@@ -756,6 +773,7 @@ export default {
             const outMp3 = path.join(dir2, `sing-${Date.now()}.mp3`)
             await fsp.writeFile(outMp3, Buffer.from(done.mp3, 'base64'))
             const meta = done.result || {}
+            notePitchGuard(meta)
             return { ok: true, audio: outMp3, name: meta.title || String(query || ''),
                      via: 'pc', ms: meta.ms, fromBili: true }
           }
@@ -846,12 +864,14 @@ export default {
             headers: {
               'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(path.basename(hit.file)),
               'X-Model-Id': requestModel.modelId, 'X-Model': requestModel.model || '', 'X-Pitch': requestModel.pitch,
+              'X-Pitch-Guard': requestModel.pitchGuard,
               ...(remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {}),
             },
           })
           const enq = await resp.json()
           const js = enq.ok && enq.job ? await remoteWait(enq.job, { timeoutMs: 600_000 }) : enq
           if (js.ok && js.mp3) {
+            notePitchGuard(js.result)
             await fsp.writeFile(out, Buffer.from(js.mp3, 'base64'))
             return { ok: true, audio: out, name: path.parse(hit.name).name, via: 'pc', ms: js.ms, fromBili: !!hit.fromBili }
           }
@@ -869,8 +889,10 @@ export default {
         ...modelArgs(mdl),
         '-i', hit.file, '-o', out,
         '--keep-bgm', '--device', 'cuda:0',
+        '--pitch-guard', pitchGuardMode(),
       ], { timeoutMs: 600_000 , cwd: rvcDir() })
       if (!r.ok) return { ok: false, reason: `转换失败：${r.error || r.reason}` }
+      notePitchGuard(r)
       return { ok: true, audio: out, name: path.parse(hit.name).name, ms: r.elapsedMs, fromBili: !!hit.fromBili }
     }
 
@@ -1046,6 +1068,7 @@ export default {
           `语音输出：${ttsOn() ? '开' : '关'}｜唱歌：${singOn() ? '开' : '关'}`,
           `说话：${c.ttsVoice || '冰糖'} + RVC(${selection('tts') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('tts') || '模型预设'}，语速 ×${c.ttsAtempo || 1}`,
           `唱歌：RVC(${selection('sing') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('sing') || '模型预设'}，单首上限 ${c.singMaxSeconds || 300}s，曲库 ${songs} 首`,
+          `音高检查：${pitchGuardMode() === 'auto' ? '自动防错' : '原始'}`,
           `自动朗读：${c.autoSpeak ? '开' : '关'}`,
           `tts python：${pyTts()}`,
           `rvc python：${pyRvc()}`,

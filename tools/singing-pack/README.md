@@ -58,7 +58,8 @@ singing-pack/
 ├─ install.bat            Windows 一键装环境
 ├─ install.sh             Linux / macOS 一键装环境
 ├─ python/
-│   └─ rvc-infer.py       核心脚本（install / info / infer 三个子命令）
+│   ├─ rvc-infer.py       核心脚本（install / info / infer 三个子命令）
+│   └─ pitch_guard.py     可选的自动音高防错，同目录部署
 ├─ voice-models/          ★ 放你的 .pth 音色（可配同名 .index）
 ├─ songs/                 ★ 放你的歌
 └─ skills/
@@ -66,6 +67,14 @@ singing-pack/
 ```
 
 ---
+
+## 自动音高防错
+
+翻唱可增加 `--pitch-guard auto`，沿用 RMVPE 主分析，对可疑片段用已有的 torchcrepe 局部复核，再保守修正错音和短暂起音断点。CLI 默认 `original` 保持已有直接调用行为；机器人唱歌菜单默认选择 `auto`，说话不启用。需要 `--f0-method rmvpe`，其他提取方法会明确返回 skipped。
+
+`rvc-infer.py` 与 [python/pitch_guard.py](python/pitch_guard.py) 必须一起更新。可用 `--pitch-cache <目录>` 指定共用缓存；默认位于输出目录的 `.pitch-cache`，缓存不含所选音色和变调，最终变调只应用一次。结果 JSON 的 `pitchGuard` 包含检查状态、修改帧数、是否复用缓存和耗时。复核失败时保留原曲线并返回 fallback 原因，不能声称已防错。
+
+这项功能不按歌名或歌词修补，也不将所有音高拉成直线；真实停顿、清辅音、颤音、滑音和旋律跳进需要保留。自动检测仍可能漏检或误判，应保留原始模式并比较实际听感。更多接入协议见[语音唱歌配置](../../docs/定制-语音唱歌与侧车.md#翻唱音高检查)。
 
 ## 四、安装依赖环境
 

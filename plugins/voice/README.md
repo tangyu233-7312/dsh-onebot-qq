@@ -25,6 +25,7 @@
 | `enabled` | **false** | 插件总开关（本仓库定制） |
 | `ttsEnabled` | **false** | 语音输出 |
 | `singEnabled` | **false** | 唱歌 |
+| `singPitchGuard` | `auto` | 翻唱音高检查：自动防错；选 `original` 保留原始曲线，说话不受影响 |
 | `ttsPython` / `rvcPython` | `''` | 留空 = PATH 里的 `python`。**原版这里硬编码了开发机路径，本仓库已去掉** |
 | `rvcDir` | `''` | 留空 = `<数据目录>/singing-pack` |
 | `ttsMaxChars` | 60 | 单条念几个字 |

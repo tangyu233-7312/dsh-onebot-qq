@@ -9,7 +9,7 @@ test('语音、唱歌和曲库共用一个页面，展开后能修改运维配�
   const opened = renderClientPage({ tab: 'group:语音与唱歌', schema, click: /运维/ }).tree
   assert.ok(countInputs(opened) > countInputs(page))
   assert.ok(textOfNode(opened).includes(schema.controls.find(c => c.key === 'voice.rvcDir').label))
-  for (const key of ['voice.ttsModelId', 'voice.singModelId']) {
+  for (const key of ['voice.ttsModelId', 'voice.singModelId', 'voice.singPitchGuard']) {
     assert.equal(schema.controls.find(c => c.key === key).type, 'enum')
   }
 })
