@@ -13,6 +13,19 @@ import { tmpDir, bootKernel, emitRaw, groupAtEvent, privateEvent, waitFor, GROUP
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 const coreText = '自称本鱼，得意又软；只认号码确定的主人，不迁怒，不写守护誓言'
+
+test('随包角色和模板使用紧凑核心，正文不混维护日志与过时运营规则', () => {
+  for (const name of ['蓝色大肥鱼', '_模板']) {
+    const dir = path.resolve(import.meta.dirname, '../examples/personas')
+    const core = loadCore({ personaDir: dir, workspaceDir: dir, label: name })
+    assert.equal(core.mode, 'core')
+    assert.ok(core.text.length <= 300, '每轮核心保持简短，细节按需读')
+    assert.match(core.text, /read_persona/)
+    const detail = fs.readFileSync(path.join(dir, name + '.md'), 'utf8')
+    assert.ok(Buffer.byteLength(detail) < 12000, '正文可在默认按需读取上限内完整返回')
+    assert.doesNotMatch(detail, /## 版本记录|待改写：|一天只有一条机会|22 点后|不能直接用表情库|只能用的只有这些/)
+  }
+})
 function personaAt(dir, name = 'fixture') {
   fs.mkdirSync(path.join(dir, 'personas'), { recursive: true })
   const file = path.join(dir, 'personas', name + '.md')

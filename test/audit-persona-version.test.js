@@ -83,7 +83,10 @@ test('revise：另存一个新版本文件，不碰旧版', async () => {
     const after = fs.readFileSync(path.join(s.personas, '蓝色大肥鱼20261030.md'), 'utf8')
     assert.equal(after, before, '旧版必须一个字都没变')
     const newFile = fs.readFileSync(path.join(s.personas, r.newVersion + '.md'), 'utf8')
-    assert.match(newFile, /待改写：把自嘲改成偶尔/)
+    assert.equal(newFile, before, '新建版本只复制正文，不混入维护指令')
+    const history = JSON.parse(fs.readFileSync(path.join(s.personas, '.history', r.newVersion + '.jsonl'), 'utf8').trim())
+    assert.equal(history.change, '把自嘲改成偶尔')
+    assert.equal(history.from, r.from)
     assert.match(newFile, /自称本鱼/, '新版本要先继承当前内容')
     assert.equal(s.logged.length, 1, '改人设要留痕（流水账）')
     assert.equal(s.logged[0].kind, 'persona')
@@ -114,15 +117,21 @@ test('revise：老人设（没日期）会自动升级成版本化，老文件�
   } finally { s.restore() }
 })
 
-test('write：写完整正文，并自动追加版本记录', async () => {
-  const s = setup()
+for (const changelog of [true, false]) test('write：原样保存正文，维护记录独立保存；日志开关=' + changelog, async () => {
+  const s = setup({ cfg: { changelog } })
   try {
     const r1 = await s.tools.persona_revise.execute({ change: 'x' })
     const r2 = await s.tools.persona_write.execute({ version: r1.newVersion, content: '# 新人设\n\n不叫本鱼了。\n' })
     assert.equal(r2.ok, true)
     const text = fs.readFileSync(path.join(s.personas, r1.newVersion + '.md'), 'utf8')
-    assert.match(text, /不叫本鱼了/)
-    assert.match(text, /## 版本记录/, '要留一行改动说明')
+    assert.equal(text, '# 新人设\n\n不叫本鱼了。\n')
+    assert.equal(r2.chars, text.length)
+    const history = path.join(s.personas, '.history', r1.newVersion + '.jsonl')
+    if (changelog) {
+      const records = fs.readFileSync(history, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      assert.deepEqual(records.map(row => row.action), ['revise', 'write'])
+      assert.equal(records[1].chars, text.length)
+    } else assert.equal(fs.existsSync(history), false)
   } finally { s.restore() }
 })
 

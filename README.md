@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.1.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.2.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -88,7 +88,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | 记忆与自我记录 | `long-memory`、`self-view`、`self-continuity` | 长期记忆、带来源的共同经历、账号共用自我、受控表达学习与流水账 |
 | 群与空间 | `group-welcome`、`qzone` | 入群欢迎、QQ 空间日记及发布记录 |
 
-主动接话、合批和静默时段由内核与配置协同处理。内置「蓝色大肥鱼」示例人设和 [人设模板](examples/personas/_模板.md)，可在控制台管理；更换人设及旧会话生效问题见 [使用说明书](docs/使用说明书.md) 和 [维护与交接](docs/维护与交接.md)。
+主动接话、合批和静默时段由内核与配置协同处理。内置「蓝色大肥鱼」示例人设和 [人设模板](examples/personas/_模板.md)，可在控制台管理；创作与核心减负见[人设编写](docs/人设编写.md)，更换人设及旧会话生效问题见 [使用说明书](docs/使用说明书.md) 和 [维护与交接](docs/维护与交接.md)。
 
 B 站视频可同时读取画面与可用字幕；字幕开关、Cookie 获取方法和状态诊断见 [侧车字幕说明](sidecar/README.md#b-站字幕配置与排查)。当前没有语音识别回退，视频中烧录的文字也不等于可下载的字幕轨。
 
@@ -123,7 +123,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **2.0.1**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.0.2**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

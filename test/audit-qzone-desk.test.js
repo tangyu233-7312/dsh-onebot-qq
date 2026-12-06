@@ -72,10 +72,10 @@ test('素材装配：只取当天，前一天的不进素材', () => {
   assert.doesNotMatch(r.text, /昨天的话/)
 })
 
-test('当日回顾：它读了全天的素材，然后写一条', async () => {
+test('当日回顾：读取素材与配置额度，提醒公开边界，然后写一条', async () => {
   const dataDir = tmpDir('qzone-run')
   seedDay(dataDir)
-  const env = await bootKernel({ dataDir, config: qzoneCfg() })
+  const env = await bootKernel({ dataDir, config: qzoneCfg({ dailyLimit: 3 }) })
   const calls = []
   env.kernel.onebot.sendQzoneMsg = async (p) => { calls.push(p); return { ok: true } }
   const tool = (n) => env.ctx._registeredTools.get(`mcp__qq__${n}`)
@@ -94,6 +94,8 @@ test('当日回顾：它读了全天的素材，然后写一条', async () => {
     assert.match(promptText, /今天龙放出来了/)
     assert.match(promptText, /今天上班了|明天上班了/)
     assert.match(promptText, /skip_qzone/, '要告诉它不写也是一条路')
+    assert.match(promptText, /今天已写 0 条，上限 3 条/)
+    assert.match(promptText, /可能对外可见/)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].content, '今天龙放出来了，大家都挺高兴。')
 

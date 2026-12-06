@@ -13,7 +13,7 @@
  *   另存新版本 → 改指针 → 路径变了 → 一定重新注入。
  *
  * 工具面：
- *   persona_revise(change)          → 开一个新版本文件（当前版 + 顶部改动说明）
+ *   persona_revise(change)          → 复制当前正文为新版本，维护说明单独留档
  *   persona_write(version, content) → 把完整正文写进那一版
  *   persona_switch(name)            → 切生效版本（留空 = 最新）
  *   persona_history()               → 版本历史
@@ -119,7 +119,7 @@ export default {
     changelog: {
       type: 'bool', default: true, group: '人设版本',
       label: '每版写一行改动说明',
-      hint: '在正文末尾追加「## 版本记录」小节，写明哪天改的 —— 半年后翻一眼就知道每一版怎么来的。',
+      hint: '改动记录单独写进 personas/.history/<版本>.jsonl，不追加到机器人会读取的人设正文。',
     },
     maxChars: {
       type: 'int', default: 20000, min: 1000, max: 200000, step: 1000, group: '人设版本',
@@ -131,10 +131,9 @@ export default {
     promptFull: {
       type: 'bool', default: false, group: '人设版本',
       label: '人设全文常驻系统提示词',
-      hint: '开：把当前生效的整篇人设写进系统提示词 —— 每轮都带上，最稳，但每轮多约 2500 token（走缓存也贵）。\n'
-        + '关（默认）：系统提示词里只放一小段人格骨架（自称 / 语尾 / 句末不挂句号 / 禁忌），'
-        + '全文由它自己按需调 read_persona 来读 —— 省 token，但依赖它愿意读。\n'
-        + '改完**重启 DSH** 才生效（系统提示词是会话建立时定的）；已有会话不会重新读。',
+      hint: '开：将当前人设正文写入系统模板，输入用量随正文长度、缓存与上下文变化。\n'
+        + '关（默认）：系统模板保留通用骨架；启用统一自我时每轮另读当前角色核心，完整细节用 read_persona 按需读。\n'
+        + '改模式后重启 DSH，并核验实际 preset；旧会话全文重读受宿主缓存影响，不保证下一句生效。',
     },
     promptFullMaxBytes: {
       type: 'int', default: 12000, min: 1000, max: 40000, step: 1000, group: '人设版本',
@@ -183,6 +182,13 @@ export default {
       throw new Error('内核没暴露 switchPersona（版本太老），请用控制台「人设」页切换')
     }
 
+    const recordChange = (version, entry) => {
+      if (cfg().changelog === false) return
+      const dir = path.join(personaDir(), '.history')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.appendFileSync(path.join(dir, version + '.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8')
+    }
+
     // ── 工具 ①：开一个新版本 ────────────────────────────────
     bot.registerTool('persona_revise', {
       description: '给自己的人设开一版新的（**永远另存，不覆盖旧版**）。把想要的改动写成 change。'
@@ -212,8 +218,8 @@ export default {
         const name = nextVersionName(personaDir(), parsed.role, stampOf())
         const file = path.join(personaDir(), name + '.md')
         if (fs.existsSync(file)) return { ok: false, reason: '目标文件已存在（并发？）：' + name }
-        const header = '<!-- 待改写：' + change + '（基于 ' + cur + ' 生成于 ' + new Date().toISOString() + '） -->\n'
-        fs.writeFileSync(file, header + text0, 'utf8')
+        fs.writeFileSync(file, text0, 'utf8')
+        recordChange(name, { action: 'revise', from: cur, change })
         if (bot.selfLog && bot.selfLog.append) {
           bot.selfLog.append({ kind: 'persona', what: '给自己开了一版新人设 ' + name, why: change.slice(0, 100), where: turn && turn.isGroup ? '群' : '私聊', chatKey: turn?.chatKey || '' })
         }
@@ -226,7 +232,7 @@ export default {
           nowActive: cur,
           upgraded,
           note: upgraded ? '原来的人设没有日期版本号，已按规则把它升级成「' + name + '」（老文件没动）。' : '',
-          next: '新版本文件已建好（当前版 + 顶部一条改动说明）。下一步 persona_write 写完整正文，再 persona_switch 生效。',
+          next: '已复制当前正文为新版本；维护记录独立保存，不写进人设。下一步 persona_write 只写角色正文，再 persona_switch 生效。',
         }
       },
     })
@@ -249,13 +255,10 @@ export default {
         const max = Math.max(1000, Number(cfg().maxChars) || 20000)
         if (content.length > max) return { ok: false, reason: '正文太长（' + content.length + ' > ' + max + '）' }
         if (!content.trim()) return { ok: false, reason: '正文不能为空' }
-        let out = content
-        if (cfg().changelog !== false && !/##\s*版本记录/.test(out)) {
-          out += '\n\n---\n\n## 版本记录\n\n- ' + stampOf() + ' ' + version + '：由它自己改\n'
-        }
-        fs.writeFileSync(file, out, 'utf8')
-        bot.log.info('[人设版本] 写入 ' + version + '（' + out.length + ' 字）')
-        return { ok: true, version: version, chars: out.length, next: '正文写好了，调 persona_switch 让它生效' }
+        fs.writeFileSync(file, content, 'utf8')
+        recordChange(version, { action: 'write', chars: content.length })
+        bot.log.info('[人设版本] 写入 ' + version + '（' + content.length + ' 字）')
+        return { ok: true, version: version, chars: content.length, next: '正文写好了，调 persona_switch 让它生效' }
       },
     })
 
@@ -323,7 +326,7 @@ export default {
     // 这里用「当前生效人设」解析，拿到的一定是正在用的那份。
     bot.registerTool('read_persona', {
       description: '读你自己**当前生效**的人设全文（默认读主文件 .md；也可以读固定句池 / 唤醒词）。'
-        + '不用每轮都读 —— 换话题的头一句、被夸/被凶/被叫外号之后、或觉得自己刚才回得太敷衍时读一次就够了。'
+        + '不用每轮或每换话题都读；涉及核心没写的外貌、相处细则，或察觉偏离设定、需要确认细节时再读。'
         + '只会读到正在用的那一套人设（不会读到别的角色，也没有路径参数）。',
       parameters: {
         which: { type: 'string', description: 'md（默认，人设正文）/ lines（固定句池）/ wake（唤醒词）' },
@@ -331,7 +334,7 @@ export default {
       async execute(args) {
         const a = args || {}
         const turn = bot.currentTurn ? bot.currentTurn() : null
-        // 同会话读一次就够：第二轮起直接告诉它「这轮已经读过了」，省 token
+        // 本轮重复调用直接复用已读内容；跨轮需要时仍可重读。
         if (turn && turn.personaReadAt) {
           return { ok: true, alreadyRead: true, note: '这一轮已经读过人设了，直接用就行，别重复读' }
         }
