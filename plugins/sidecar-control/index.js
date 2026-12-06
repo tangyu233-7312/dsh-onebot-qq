@@ -91,6 +91,7 @@ export default {
 
     let lastTry = 0
     let timer = null
+    let bootTimer = null
     let lastErr = ''   // 最近一次拉起失败的原始原因（回传给按钮，别只说「失败」）
 
     /**
@@ -332,7 +333,8 @@ export default {
     if (cfg().autoStart === true) {
       // 启动时自检一次（异步，别挡内核装配）
       if (urlOf()) {
-        setTimeout(() => { ensureUp().catch(() => {}) }, 3000).unref?.()
+        bootTimer = setTimeout(() => { ensureUp().catch(() => {}) }, 3000)
+        bootTimer.unref?.()
       }
       // 每 5 分钟复查：挂了就重启
       timer = setInterval(() => { ensureUp().catch(() => {}) }, RECHECK_MS)
@@ -440,6 +442,8 @@ export default {
     }
 
     // ── 卸载：只清定时器，不杀侧车（它可能正被别的进程用着） ──
-    bot.onClose?.({ close() { if (timer) clearInterval(timer) } })
+    const dispose = () => { if (timer) clearInterval(timer); if (bootTimer) clearTimeout(bootTimer) }
+    if (typeof bot.onDispose === 'function') bot.onDispose(dispose)
+    else bot.onClose?.({ close: dispose })
   },
 }

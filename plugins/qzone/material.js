@@ -149,7 +149,13 @@ function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays) {
       rows.get(String(ev.id)).forgottenAt = Number(ev.at) || 1
     } else if (ev.op === 'restore' && rows.has(String(ev.id))) {
       rows.get(String(ev.id)).forgottenAt = 0
-    } else if (ev.op === 'recall' && rows.has(String(ev.id))) {
+    } else if (ev.op === 'purge') {
+      rows.delete(String(ev.id))
+    } else if (ev.op === 'edit' && rows.has(String(ev.id))) {
+      const r = rows.get(String(ev.id))
+      if (ev.changes && typeof ev.changes === 'object' && !Array.isArray(ev.changes)) Object.assign(r, ev.changes)
+      for (const key of Array.isArray(ev.unset) ? ev.unset : []) delete r[String(key)]
+    } else if ((ev.op === 'recall' || ev.op === 'reinforce') && rows.has(String(ev.id))) {
       const r = rows.get(String(ev.id))
       r.lastRecalledAt = Math.max(Number(r.lastRecalledAt) || 0, Number(ev.at) || 0)
     }
@@ -158,7 +164,7 @@ function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays) {
   const span = Math.max(1, Number(maxAgeDays) || 1) * 24 * 3600 * 1000
   const since = Date.now() - span
   const fresh = [...rows.values()]
-    .filter((r) => !Number(r.forgottenAt) && String(r.text || '').trim())
+    .filter((r) => r.scope === scope && !Number(r.forgottenAt) && String(r.text || '').trim())
     .filter((r) => Math.max(Number(r.createdAt) || 0, Number(r.lastRecalledAt) || 0) >= since)
     .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
   if (!fresh.length) return { text: '', skipped: '这几天群里没有值得记的事', ageDays: 0, count: 0 }
@@ -219,7 +225,7 @@ export function buildDailyMaterial({
       ? ((span > 1 ? mmdd(first) + ' ' : '') + hhmm(first) + '–' + (span > 1 ? mmdd(last) + ' ' : '') + hhmm(last))
       : '-'
     const head = '## ' + kind + num + '（' + (span > 1 ? '最近 ' + span + ' 天 ' : '今天 ') + c.total + ' 条，' + timeSpan + '）'
-    const mem = memoryExcerpt(String(memoryFile || ''), c.chatKey, memoryChars, Math.max(1, Math.round((memMaxAge || span) / (24 * 3600 * 1000))))
+    const mem = memoryExcerpt(String(memoryFile || ''), c.chatKey, memoryChars, Math.max(1, memMaxAge || span))
     const body = [head]
     if (mem.text) body.push('', '**这个群最近的记忆**（共 ' + mem.count + ' 条）', mem.text)
     else if (mem.skipped) body.push('', '（' + mem.skipped + '）')

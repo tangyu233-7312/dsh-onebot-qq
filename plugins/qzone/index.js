@@ -273,6 +273,13 @@ export default {
     }
 
     const today = () => dayOf(readState(dataDir), localDateOf(Date.now()))
+    // 额度属于同一个 QQ 账号；跨会话同时发布也必须串行检查和记账。失败不阻塞后续请求。
+    let postTail = Promise.resolve()
+    const serialPost = (handler) => (args) => {
+      const run = postTail.then(() => handler(args))
+      postTail = run.catch(() => {})
+      return run
+    }
 
     /** 配图校验：必须存在；只读引用，不改图库（表情包库里的图也能发） */
     const checkImage = (p) => {
@@ -309,7 +316,7 @@ export default {
           oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
         },
       },
-      async execute(args = {}) {
+      execute: serialPost(async (args = {}) => {
         if (cfg().enabled === false) return { ok: false, reason: '空间日记未启用' }
         if (cfg().deskDryRun === true) {
           return { ok: false, reason: '现在是演练模式（控制台「空间日记」里关掉它才能真的发出去）' }
@@ -328,7 +335,8 @@ export default {
 
         const rawImg = args.images
         const list = Array.isArray(rawImg) ? rawImg : (rawImg ? [rawImg] : [])
-        const maxImg = Math.max(0, Number(cfg().maxImages) || 1)
+        const configuredImages = Number(cfg().maxImages)
+        const maxImg = Number.isFinite(configuredImages) ? Math.max(0, Math.floor(configuredImages)) : 1
         if (maxImg === 0 && list.length) return { ok: false, reason: '配置里关掉了配图（最多配图数 = 0）' }
         const paths = []
         for (const p of list.slice(0, maxImg)) {
@@ -374,7 +382,7 @@ export default {
           next: '发出去了。现在用你自己的话跟对方说一句 —— 你刚才在空间里写了什么、为什么写，'
             + '像聊天那样说，别复述正文、别说"已发布"。',
         }
-      },
+      }),
     })
 
     // ── 工具 ②：今天不写（绝不发任何东西）──────────────────────

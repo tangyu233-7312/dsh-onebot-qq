@@ -541,7 +541,7 @@ export class OneBotAdapter {
    * 表现就是机器人说"收不到 url"。（2026-11-18 踩过）
    *
    * @param {string} fileId 协议端给的 file_id
-   * @param {{ groupId?: number|string|null, userId?: number|string|null }} ctx 私聊传 userId，群聊传 groupId
+   * @param {{ groupId?: number|string|null, userId?: number|string|null, fileHash?: string }} ctx 私聊传 userId，群聊传 groupId；有 fileHash 时保留私聊回源凭据
    * @returns {Promise<string|null>} http 直链；拿不到返回 null（调用方自行降级，不抛）
    */
   async getFileUrl(fileId, ctx = {}) {
@@ -549,13 +549,15 @@ export class OneBotAdapter {
     if (!id) return null
     const gid = ctx.groupId != null && Number(ctx.groupId) > 0 ? Number(ctx.groupId) : null
     const uid = ctx.userId != null && Number(ctx.userId) > 0 ? Number(ctx.userId) : null
+    const fileHash = String(ctx.fileHash ?? '').trim()
+    const privateParams = { ...(uid ? { user_id: uid } : {}), file_id: id, ...(fileHash ? { file_hash: fileHash } : {}) }
     // 群文件优先走群接口；私聊走私聊接口。两个都试一遍：协议端对"这是群文件还是好友文件"的归类
     // 不一定和我们的 chatKey 一致（比如群临时会话），试错成本只有一次 HTTP。
     const tries = []
     if (gid) tries.push(['get_group_file_url', { group_id: gid, file_id: id }])
-    if (uid) tries.push(['get_private_file_url', { user_id: uid, file_id: id }])
+    if (uid) tries.push(['get_private_file_url', privateParams])
     if (!gid && !uid) {
-      tries.push(['get_private_file_url', { file_id: id }])
+      tries.push(['get_private_file_url', privateParams])
       tries.push(['get_group_file_url', { file_id: id }])
     }
     for (const [action, params] of tries) {

@@ -23,7 +23,7 @@ test('控制台 HTTP：回环、本机网卡和额外 Host 可用；陌生 Host 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => server.close(resolve)))
   const locals = Object.values(os.networkInterfaces()).flat().filter(x => x?.family === 'IPv4').map(x => x.address)
-  for (const name of ['localhost', '127.0.0.1', ...new Set(locals), 'console.example.invalid', 'unknown.example.invalid']) {
+  for (const name of ['localhost', '127.0.0.1', '[::1]:3080', ...new Set(locals), 'console.example.invalid', 'unknown.example.invalid', '[2001:db8::dead]:3080']) {
     const response = await new Promise((resolve, reject) => {
       const request = http.request({ hostname: '127.0.0.1', port: server.address().port,
         path: '/qq-console/unknown', method: 'POST', headers: { host: name }, agent: false }, res => {
@@ -34,7 +34,7 @@ test('控制台 HTTP：回环、本机网卡和额外 Host 可用；陌生 Host 
       request.on('error', reject)
       request.end('{}')
     })
-    assert.equal(response.status, name.startsWith('unknown.') ? 403 : 200, name)
+    assert.equal(response.status, name.startsWith('unknown.') || name.includes('2001:db8::dead') ? 403 : 200, name)
     if (response.status === 200) assert.equal(JSON.parse(response.body).result.value.ok, false, '未知端点干净返回业务错误')
     else assert.ok(logs.some(message => message.includes('拒绝 Host=' + name)), '拒绝请求应留下可诊断的日志')
   }

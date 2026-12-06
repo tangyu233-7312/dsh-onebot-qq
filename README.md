@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.3.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.4.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -60,7 +60,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | **图片缓存 / 设备时间** | 群与私聊图片保存到独立磁盘目录，按每日计划清理；设备时间工具默认开启 | 可写数据目录；设备系统时钟，不需联网校时 |
 | **链接媒体搬运** | `link-parser.enabled` 默认关闭 | 同一套解析侧车，将下载的媒体发送到 QQ |
 | **侧车自动启动** | `sidecar-control.autoStart` 默认关闭 | 配好侧车目录后，可用控制台或主人命令 `/sidecar start` 手动启动，也可开启自动拉起 |
-| **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过模型**的直达命令（群聊默认须在同一条消息 @，可附图/引用图做图生图） |
+| **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过聊天模型**的直达命令（群聊默认须在同一条消息 @，可附图/引用图做图生图） |
 | **长期记忆 / 语气守卫** | 按各自开关和作用域工作；长期记忆默认只记私聊 | 各自的模型接口配置；接口调用可能产生费用 |
 | **统一自我 / 相处回顾** | 人格核心每轮自动读取；可分别关闭回顾、表达、情绪与主动判断 | 在当前人设维护短核心；后台有全账号每日预算，见[统一自我与聊天](docs/统一自我与聊天.md) |
 | **联网搜索** | 联网工具行随 preset 启用；能否真的搜到取决于 profile 里的搜索插件 | 引擎 API key（可选，有免 key 引擎），见[联网与搜索](docs/联网与搜索.md) |
@@ -100,7 +100,7 @@ B 站视频可同时读取画面与可用字幕；字幕开关、Cookie 获取�
 |---|---|---|
 | `kernel/`、`admin/`、`platform/`、`plugins/` | DSH 插件内核、控制台与子插件 | 随插件包发布，在 DSH 进程内运行 |
 | `docs/`、`examples/` | 通用文档、配置与人设示例 | 随插件包发布 |
-| `sidecar/` | 视频下载、抽帧和解析 HTTP 服务 | **随插件包发布**（`npm pack` 含 `sidecar/`，装完在 `node_modules/dsh-onebot-qq/sidecar`）。它是独立进程，要在控制台把「侧车目录」指过去（或复制到数据目录）才会被拉起；另需本机有 ffmpeg/ffprobe、按需装 yt-dlp。见 [侧车说明](sidecar/README.md) |
+| `sidecar/` | 视频下载、抽帧和解析 HTTP 服务 | **随插件包发布**（`npm pack` 含 `sidecar/`，装完在 `node_modules/dsh-onebot-qq/sidecar`）。它是独立进程，先复制到实例数据目录或专用部署目录，再把控制台「侧车目录」指向运行副本；不要从 Git 工作区运行，以免配置和 Cookie 写入仓库。另需本机有 ffmpeg/ffprobe、按需装 yt-dlp。见 [侧车说明](sidecar/README.md) |
 | `tools/singing-pack/` | RVC 推理/安装脚本、Dv5 试用模型 | Git 中提供，Dv5 权重/索引用 Git LFS；当前 npm 包不含，环境、其他模型和曲库自备 |
 | PC 算力网关 / Worker | 接收语音和唱歌任务的计算服务 | 外部程序，仓库只提供插件侧接入 |
 
@@ -123,7 +123,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **2.0.3**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.0.4**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

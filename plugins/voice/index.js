@@ -141,18 +141,29 @@ function proxyArg(cfg) {
 
 /**
  * 取入站文件的字节。逻辑照抄 file-transfer 的 fetchFileBytes（那套已被真机验证）：
- *   · url 是本地缓存路径 → 直接读；· url 是 http → 下载；· 只有 fileId → 回 NapCat 溯源。
+ *   · url 是本地缓存路径 → 直接读；· url 是 http → 下载；· 直链缺失/过期 → 通过 OneBot 回源。
  */
-async function fetchRemote(bot, f, timeoutMs = 180_000) {
+async function fetchRemote(bot, f, ctx = {}, timeoutMs = 180_000) {
   const src = String(f?.url || f?.path || '')
-  if (src && fs.existsSync(src)) return fs.readFileSync(src)
+  if (src && fs.existsSync(src) && fs.statSync(src).isFile()) return fs.readFileSync(src)
+  let directError
   if (/^https?:\/\//.test(src)) {
-    const res = await fetch(src, { signal: AbortSignal.timeout(timeoutMs) })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return Buffer.from(await res.arrayBuffer())
+    try {
+      const res = await fetch(src, { signal: AbortSignal.timeout(timeoutMs) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return Buffer.from(await res.arrayBuffer())
+    } catch (e) { directError = e }
   }
-  if (f?.fileId && typeof bot.napcat?.getFile === 'function') {
-    const info = await bot.napcat.getFile(f.fileId)
+  if (f?.fileId && typeof bot.onebot?.getFileUrl === 'function') {
+    const url = await bot.onebot.getFileUrl(f.fileId, { ...ctx, fileHash: f?.fileHash || '' })
+    if (url) {
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+      if (!res.ok) throw new Error(`溯源直链 HTTP ${res.status}`)
+      return Buffer.from(await res.arrayBuffer())
+    }
+  }
+  if (f?.fileId && typeof bot.onebot?.getFile === 'function') {
+    const info = await bot.onebot.getFile(f.fileId)
     const local = info?.file
     if (local && fs.existsSync(local) && fs.statSync(local).isFile()) return fs.readFileSync(local)
     if (info?.url && /^https?:\/\//.test(info.url)) {
@@ -161,6 +172,7 @@ async function fetchRemote(bot, f, timeoutMs = 180_000) {
       return Buffer.from(await res.arrayBuffer())
     }
   }
+  if (directError) throw new Error(`原文件直链下载失败，且未取得新的可下载地址：${directError.message}`)
   throw new Error(src ? `无法识别的文件地址: ${src.slice(0, 60)}` : '文件段没有可取的地址')
 }
 
@@ -1010,7 +1022,11 @@ export default {
           continue
         }
         try {
-          const buf = await fetchRemote(bot, f)
+          const buf = await fetchRemote(bot, f, { groupId: ev.groupId ?? null, userId: ev.sender?.qq ?? null })
+          if (buf.length > maxBytes) {
+            log.warn(`[曲库] 跳过 ${name}：实际大小超过 ${Math.round(maxBytes / 1048576)}MB`)
+            continue
+          }
           await fsp.mkdir(songsDir, { recursive: true })
           // 文件名消毒：去掉路径分隔符和控制字符，防穿越
           const safe = path.basename(name).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 120) || 'audio.mp3'

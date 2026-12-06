@@ -16,6 +16,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { isInsidePath } from '../../platform/paths.js'
 import { cqImage } from '../../platform/cq-file.js'
 
@@ -44,7 +45,7 @@ function destName(name) {
   const base = path.basename(String(name || '').replace(/\\/g, '/')) || 'file'
   const safe = base.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 120) || 'file'
   const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) // yyyymmddhhmmss
-  return `${ts}-${safe}`
+  return `${ts}-${randomUUID().slice(0, 8)}-${safe}`
 }
 
 /**
@@ -62,10 +63,13 @@ function destName(name) {
 async function fetchFileBytes(bot, f, ctx = {}) {
   const src = String(f?.url || f?.path || '')
   if (src && fs.existsSync(src) && fs.statSync(src).isFile()) return fs.readFileSync(src)
+  let directError
   if (/^https?:\/\//.test(src)) {
-    const res = await fetch(src, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return Buffer.from(await res.arrayBuffer())
+    try {
+      const res = await fetch(src, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return Buffer.from(await res.arrayBuffer())
+    } catch (e) { directError = e }
   }
   // ① 容器部署的关键一步：拿 file_id 换 http 直链（宿主机能下，协议端自己回源）
   if (f?.fileId && typeof bot.onebot?.getFileUrl === 'function') {
@@ -87,6 +91,7 @@ async function fetchFileBytes(bot, f, ctx = {}) {
       return Buffer.from(await res.arrayBuffer())
     }
   }
+  if (directError) throw new Error(`原文件直链下载失败，且未取得新的可下载地址：${directError.message}`)
   if (src) throw new Error(`文件不在这台机器上: ${src.slice(0, 80)}`)
   throw new Error(f?.fileId ? `协议端没给可下载地址（file_id 有，直链取不到）` : '文件段没有可取的地址（缺 url 且缺 file_id）')
 }
@@ -220,6 +225,7 @@ export default {
       try { pruneOldUploads() } catch (e) { log.warn(`定时清理入站文件失败: ${e.message}`) }
     }, 24 * 3600 * 1000)
     if (typeof pruneTimer.unref === 'function') pruneTimer.unref()
+    bot.onDispose?.(() => clearInterval(pruneTimer))
 
     // ── 入站：文件段落盘 ───────────────────────────────────────
     // 默认「被叫才下」：挂在 before-turn（wake 之后、prompt 之前）—— 没叫它的群聊文件不落盘；
@@ -260,6 +266,7 @@ export default {
             groupId: ev.groupId ?? null,
             // 私聊时发送者就是文件所有者；群聊也带上（会话类型判断错时还有一次机会）
             userId: ev.sender?.qq ?? null,
+            fileHash: f?.fileHash || '',
           })
           if (limitBytes && buf.length > limitBytes) {
             ev.hint.push(bot.prompt('file.tooBigActual', { name: label, max: maxMB }))

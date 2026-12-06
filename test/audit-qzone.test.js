@@ -80,6 +80,20 @@ test('post_qzone 正常内容会发出去，且带内容与字数', async () => 
   }
 })
 
+test('maxImages=0 时配图请求拒绝，不能回落成默认一张', async () => {
+  const h = await boot()
+  try {
+    const p = h.kernel.plugins.find(p => p.id === 'qzone')
+    p.cfg.maxImages = 0
+    const image = path.join(h.dataDir, 'example.png')
+    fs.writeFileSync(image, 'image')
+    const r = await h.tool('post_qzone').execute({ content: '正文', images: [image] })
+    assert.equal(r.ok, false)
+    assert.match(r.reason, /配图数 = 0/)
+    assert.equal(h.calls.length, 0)
+  } finally { h.dispose() }
+})
+
 test('配额：同一会话当天第二条被拒', async () => {
   const { tool, calls, dispose } = await boot()
   try {
@@ -92,6 +106,37 @@ test('配额：同一会话当天第二条被拒', async () => {
   } finally {
     dispose()
   }
+})
+
+test('跨会话并发发布也共享每日额度，失败后可重试', async () => {
+  const h = await boot()
+  try {
+    let calls = 0
+    h.kernel.onebot.sendQzoneMsg = async () => {
+      calls += 1
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return { ok: true }
+    }
+    const results = await Promise.all([
+      h.tool('post_qzone').execute({ target: GROUP_KEY, content: '同时从群里发' }),
+      h.tool('post_qzone').execute({ target: PRIVATE_KEY, content: '同时从私聊发' }),
+    ])
+    assert.equal(calls, 1)
+    assert.equal(results.filter(r => r.posted).length, 1)
+    assert.equal(results.filter(r => !r.ok).length, 1)
+  } finally { h.dispose() }
+  const retry = await boot()
+  try {
+    let calls = 0
+    retry.kernel.onebot.sendQzoneMsg = async () => {
+      if (++calls === 1) throw new Error('临时发布失败')
+      return { ok: true }
+    }
+    const tool = retry.tool('post_qzone')
+    await assert.rejects(tool.execute({ content: '会失败的' }), /临时发布失败/)
+    assert.equal((await tool.execute({ content: '重试的' })).ok, true)
+    assert.equal(calls, 2)
+  } finally { retry.dispose() }
 })
 
 test('配额是全账号的：一个群写过，私聊也发不出（空间只有一个）', async () => {

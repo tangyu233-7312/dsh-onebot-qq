@@ -389,6 +389,28 @@ test('集成：工具 remember 只写本作用域，recall_memory 不跨作用�
   assert.equal(lm.store.get(rows[0].id).lastReinforcedAt, 0, '仅有模型的检索词不能代替用户重提')
 })
 
+test('集成：memory_status 只统计当前会话，无当前轮或范围外不泄露全局统计', async t => {
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const scope = `private:${ADMIN_QQ}`
+  lm.store.add({ scope, text: '私聊的事', createdAt: Date.now() })
+  lm.store.add({ scope: `group:${GROUP_ID}`, text: '群里的第一件事', createdAt: Date.now() - 10 * DAY })
+  lm.store.add({ scope: `group:${GROUP_ID}`, text: '群里的第二件事', createdAt: Date.now() - 9 * DAY })
+  const tool = h.kernel.toolDefs.get('memory_status')
+  assert.equal((await tool.execute()).ok, false)
+  const status = await turnStore.run({ chatKey: scope }, () => tool.execute())
+  assert.equal(status.ok, true)
+  assert.equal(status.total, 1)
+  assert.equal(status.here, 1)
+  assert.equal(status.oldest, '今天')
+  const group = await turnStore.run({ chatKey: `group:${GROUP_ID}` }, () => tool.execute())
+  assert.equal(group.total, 2)
+  const cfg = h.kernel.plugins.find(p => p.id === 'long-memory').cfg
+  cfg.privateAll = false
+  const denied = await turnStore.run({ chatKey: scope }, () => tool.execute())
+  assert.equal(denied.ok, false)
+  assert.equal(denied.total, 0)
+})
+
 test('集成：机器人追问不续期，用户重提只强化直接命中的记忆一次', async (t) => {
   const { h, lm } = await boot(t)
   const scope = `private:${ADMIN_QQ}`

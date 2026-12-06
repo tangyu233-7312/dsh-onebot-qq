@@ -65,7 +65,7 @@ export function createEvent(init) {
     mentionedSelf: !!init.mentionedSelf,
     replyToId: init.replyToId ?? null,  // 被引用消息 id
     images: init.images ?? [],          // [{ url, isSticker, summary, emojiId, subType }]
-    files: init.files ?? [],            // [{ name, url, size }]
+    files: init.files ?? [],            // [{ name, url, path, size, fileId, fileHash }]；hash 用于私聊回源
     cards: init.cards ?? [],            // 卡片里挖出的真链接 ['https://...']
 
     // ── 管线可变字段（各阶段往里写） ───────────────────────────

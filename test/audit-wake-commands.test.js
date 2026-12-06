@@ -312,6 +312,11 @@ test('CMD-1 /help：任意人可用，从命令表动态生成，零 token', asy
   await waitFor(() => h.sent.length === 1, { label: '/help 回复' })
   const text = h.sent[0].wire
   for (const cmd of ['/status', '/reset', '/cancel', '/history']) assert.ok(text.includes(cmd), `应列出 ${cmd}`)
+  for (const cmd of ['quota', 'history', 'tone']) {
+    const line = text.split('\n').find(s => s.startsWith('/' + cmd + ' - '))
+    assert.ok(line, `应列出 ${cmd}`)
+    assert.equal((line.match(/仅主人/g) || []).length, 1, `${cmd} 权限只标一次`)
+  }
   assert.equal(h.ctx._prompts.length, 0, '/help 不进模型')
 })
 

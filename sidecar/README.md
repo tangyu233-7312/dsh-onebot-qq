@@ -29,13 +29,14 @@
 
 ## 启动
 
-在仓库目录中手动运行：
+先将包内 `sidecar/` 复制到实例数据目录或专用部署目录，在该**运行副本**内手动运行：
 
 ~~~sh
-node sidecar/server.mjs
+cd /path/to/instance/sidecar
+node server.mjs
 ~~~
 
-Windows 也可使用 sidecar/start.bat。登录自启脚本为 sidecar/install-autostart.ps1；Linux 可由自己的服务管理器托管。
+Windows 也可双击运行副本内的 `start.bat`。登录自启脚本为同目录 `install-autostart.ps1`；Linux 可由自己的服务管理器托管。
 
 建议首次将包内侧车复制到实例数据目录中的 sidecar，或部署到专用目录并在控制台设置 sidecarDir。不要直接从 Git 工作区运行：控制台会向运行目录写配置和 Cookie。升级时先备份，只更新代码并保留实例的 sidecar.config.json、cookies*.txt 和本机启动配置。之后通过「侧车运维」相关按钮或主人命令 `/sidecar start` 启动。`autoStart` 默认关闭，开启后由插件检查并尝试拉起；已经交给外部服务管理器时不必重复启用。
 
@@ -47,7 +48,9 @@ Windows 也可使用 sidecar/start.bat。登录自启脚本为 sidecar/install-a
 curl http://127.0.0.1:3972/health
 ~~~
 
-关注 `ok`、`ffmpeg`、`ffprobe`、`ytdlp` 等字段。HTTP 可达不代表下载、模型看图等完整功能都已验证。健康检查会探测工具可用性，不调用聊天模型或发 QQ 消息。配置 token 后，自检也要带对应的 x-token 请求头。
+关注 `ok`、`ffmpeg`、`ffprobe`、`ytdlp` 等字段。HTTP 可达不代表下载、模型看图等完整功能都已验证。健康检查会探测工具可用性，不调用聊天模型或发 QQ 消息。
+
+侧车服务支持 token 与 `x-token` 请求头，但当前机器人调用侧车的插件尚未统一透传该头；直接启用 token 会使相关业务请求返回 401。现阶段不要将“侧车支持鉴权”等同“机器人已兼容”，沿用回环绑定及现有网络隔离；若要启用，先补调用方支持并做健康、抽帧、解析、配置同步的完整回归。
 
 ## HTTP 接口
 

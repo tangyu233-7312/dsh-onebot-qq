@@ -66,6 +66,15 @@ test('browse_groups：给摘要（条数/人/最近几句），不给整段原�
   } finally { s.restore() }
 })
 
+test('browse_groups：maxLines=0 只返回统计，不暴露聊天片段', async () => {
+  const s = setup({ cfg: { maxLines: 0 } })
+  try {
+    const r = await s.tools.browse_groups.execute({})
+    assert.equal(r.groups[0].messages, 4)
+    assert.deepEqual(r.groups[0].tail, [])
+  } finally { s.restore() }
+})
+
 test('browse_groups：超出时间窗口的老群不列', async () => {
   const s = setup()
   try {

@@ -509,19 +509,35 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   async function sidecarState() {
     const now = Date.now()
     if (now - sidecarCache.at < 15000) return sidecarCache.val
-    const fn = kernel?.shared?.sidecarStatus
-    if (typeof fn !== 'function') return null
+    const sharedProbe = kernel?.shared?.sidecarStatus
+    const controller = kernel?.state?.sidecar
+    const probes = [
+      typeof sharedProbe === 'function' ? () => sharedProbe() : null,
+      typeof controller?.status === 'function' ? () => controller.status() : null,
+    ].filter(Boolean)
+    if (!probes.length) return { up: false, why: '侧车状态探针未就绪' }
     let timer = null
     try {
       // 探测本身有 2.5s 超时；这里再压到 1.2s，避免拖慢整个控制台刷新
+      const run = async () => {
+        for (const probe of probes) {
+          try {
+            const result = await probe()
+            if (result && typeof result === 'object' && (typeof result.up === 'boolean' || typeof result.online === 'boolean')) {
+              return { ...result, up: result.up ?? result.online }
+            }
+          } catch { /* 共享槽异常时复用控制器的只读状态探针 */ }
+        }
+        return { up: false, why: '侧车状态探针未返回有效结果' }
+      }
       const v = await Promise.race([
-        fn(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1200) }),
+        run(),
+        new Promise((resolve) => { timer = setTimeout(() => resolve({ up: false, why: '侧车状态探测超时' }), 1200) }),
       ])
       sidecarCache = { at: now, val: v }
       return v
     } catch {
-      return null
+      return { up: false, why: '侧车状态探测失败' }
     } finally {
       if (timer) clearTimeout(timer)
     }
@@ -534,15 +550,16 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
    */
   function featuresOf(raw, sc, extra = {}) {
     const on = (b) => b === true
-    const pcfg = (id) => pluginCfg(raw, id)
+    const pcfg = (id) => ({ ...pluginCfgRuntime(id), ...pluginCfg(raw, id) })
+    const enabled = (id, config) => raw?.plugins?.[id] !== false && config.enabled !== false
     const items = []
     const push = (id, label, state, hint, where) => items.push({ id, label, state, hint, where })
 
     // ── 视频三路 ──
     const sidecarUp = sc?.up === true
-    const sidecarWhy = sc && !sc.up ? (sc.why || '连不上') : ''
+    const sidecarWhy = sc?.why || '侧车状态未知'
     const videoRead = pcfg('video-read')
-    const vrOn = videoRead.enabled !== false
+    const vrOn = enabled('video-read', videoRead)
     push('videoRead', '群里的视频·抽帧',
       !vrOn ? 'off' : (sidecarUp ? 'on' : 'unavailable'),
       !vrOn ? '这个插件被关掉了'
@@ -551,7 +568,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       '文件与图片 → 群里的视频；侧车在 侧车运维')
 
     const videoLink = pcfg('video-link-read')
-    const vlOn = videoLink.enabled !== false
+    const vlOn = enabled('video-link-read', videoLink)
     push('videoLink', 'B站链接 / BV 号',
       !vlOn ? 'off' : (sidecarUp ? 'on' : 'unavailable'),
       !vlOn ? '这个插件被关掉了'
@@ -560,7 +577,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       '文件与图片 → B站链接；字幕与 Cookie 见 链接解析')
 
     const wander = pcfg('video-wander')
-    const wanderOn = wander.enabled !== false
+    const wanderOn = enabled('video-wander', wander)
     push('videoWander', '自己找视频看',
       !wanderOn ? 'off' : (wander.autoEnabled !== true ? 'off' : (sidecarUp ? 'on' : 'unavailable')),
       !wanderOn ? '这个插件被关掉了'
@@ -571,22 +588,25 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
     // ── 链接媒体搬运（默认关）──
     const lp = pcfg('link-parser')
+    const lpOn = raw?.plugins?.['link-parser'] !== false && on(lp.enabled)
     push('linkParser', '链接媒体搬运',
-      on(lp.enabled) ? (sidecarUp ? 'on' : 'unavailable') : 'off',
-      on(lp.enabled)
+      lpOn ? (sidecarUp ? 'on' : 'unavailable') : 'off',
+      lpOn
         ? (sidecarUp ? '会把链接里的媒体下载后发到群里' : `侧车不可达：${sidecarWhy}`)
         : '默认关：它会把下载的媒体发到 QQ，不需要就别开',
       '链接解析')
 
     // ── 语音 / 唱歌 ──
     const voice = pcfg('voice')
+    const ttsOn = enabled('voice', voice) && on(voice.ttsEnabled)
+    const singOn = enabled('voice', voice) && on(voice.singEnabled)
     push('tts', '语音说话',
-      on(voice.ttsEnabled) ? 'on' : 'off',
-      on(voice.ttsEnabled) ? '已开启；后端不可用时插件会尝试本机回落' : '默认关。要发语音消息才开；本机没 TTS 环境就接 PC 算力网关',
+      ttsOn ? 'on' : 'off',
+      ttsOn ? '已开启；后端不可用时插件会尝试本机回落' : '默认关。要发语音消息才开；本机没 TTS 环境就接 PC 算力网关',
       '语音与唱歌')
     push('sing', '唱歌（RVC）',
-      on(voice.singEnabled) ? 'on' : 'off',
-      on(voice.singEnabled)
+      singOn ? 'on' : 'off',
+      singOn
         ? '已开启；需要能跑 RVC 的 Python 环境或 PC 网关'
         : '默认关。要走本机需先跑仓库 tools/singing-pack 的安装脚本（约 6~10 GB），或接 PC 算力网关',
       '语音与唱歌')
@@ -594,25 +614,29 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     // ── 长期记忆 ──
     const lm = pcfg('long-memory')
     const lmMode = toStr(lm.groupsMode) || 'none'
-    const lmHasLlm = Boolean(toStr(lm.llmApiKey) || toStr(lm.llmBaseUrl))
-    if (lm.enabled === false) {
+    const lmHasLlm = lm.useSessionModel !== false || Boolean(toStr(lm.llmBaseUrl) && toStr(lm.llmModel))
+    const lmHasPrivate = toStrList(lm.privateInclude).length > 0 || lm.privateAll !== false
+    const lmHasGroups = lmMode === 'all' || (lmMode === 'list' && toStrList(lm.groupsInclude).length > 0)
+    const lmScope = [lmHasPrivate ? '私聊' : '', lmHasGroups ? (lmMode === 'all' ? '所有群聊' : '指定群聊') : ''].filter(Boolean).join('、')
+    if (!enabled('long-memory', lm)) {
       push('longMemory', '长期记忆', 'off', '插件被关掉了', '记忆')
-    } else if (lmMode === 'none') {
+    } else if (!lmHasPrivate && !lmHasGroups) {
       push('longMemory', '长期记忆', 'off',
-        '当前只记私聊；要记群聊，把「群聊记忆范围」改成 list 或 all',
+        '未选择任何私聊或群聊；已有记忆保留，选择范围后恢复记忆功能',
         '记忆')
     } else if (!lmHasLlm) {
       push('longMemory', '长期记忆', 'unavailable',
-        `范围已开（${lmMode}），但没填整理接口 → 不会自动整理，只存不提炼`,
+        `范围：${lmScope}；会话模型已关闭且独立整理接口地址/模型未配齐，可检索已有记忆，自动整理暂不可用`,
         '记忆 → 整理接口')
     } else {
-      push('longMemory', '长期记忆', 'on', `范围 ${lmMode}，整理接口已填`, '记忆')
+      push('longMemory', '长期记忆', 'on',
+        `范围：${lmScope}；${lm.useSessionModel !== false ? '优先使用会话模型' : '使用独立整理接口'}${lm.autoOrganize === false ? '；自动整理已关闭，可手动整理' : ''}`, '记忆')
     }
 
     // ── 表情包 ──
     const stickers = pcfg('stickers')
     const stats = extra.stickerStats
-    if (stickers.enabled === false) {
+    if (!enabled('stickers', stickers)) {
       push('stickers', '表情包', 'off', '插件被关掉了', '表情包')
     } else if (on(stickers.collect)) {
       push('stickers', '表情包', 'on',
@@ -625,8 +649,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
 
     // ── 空间日记 ──
-    const qzone = pluginCfg(raw, 'qzone')
-    if (qzone.enabled === false) {
+    const qzone = pcfg('qzone')
+    if (!enabled('qzone', qzone)) {
       push('qzone', '空间日记', 'off', '插件被关掉了', '空间日记')
     } else if (!toStr(qzone.nudgeTo)) {
       push('qzone', '空间日记', 'unavailable',
@@ -1710,7 +1734,21 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   }
 
   // ── 分发 ───────────────────────────────────────────────────
-  const HANDLERS = { schema, status, set, module, group, memory, mem, persona, action }
+  // 端点在 store.save 之前就会读配置并构造快照；必须把这段读取也放进同一条写队列。
+  // 只串行会修改配置的操作，状态探测和耗时的媒体/模型动作不占用保存队列。
+  let mutationTail = Promise.resolve()
+  const configMutation = fn => payload => {
+    const task = mutationTail.then(() => fn(payload))
+    mutationTail = task.catch(() => {})
+    return task
+  }
+  const queuedAction = configMutation(action)
+  const HANDLERS = {
+    schema, status, memory, mem,
+    set: configMutation(set), module: configMutation(module), group: configMutation(group),
+    persona: configMutation(persona),
+    action: payload => toStr(payload?.id) === 'reply-preset' ? queuedAction(payload) : action(payload),
+  }
 
   /**
    * 分发一个端点调用。**永不 throw**：业务失败 = `{ok:false,error}`（host 把它塞进 value 信封）。
@@ -1739,13 +1777,13 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     endpoints: ENDPOINTS,
     schema,
     status,
-    set,
-    module,
-    group,
+    set: HANDLERS.set,
+    module: HANDLERS.module,
+    group: HANDLERS.group,
     memory,
     mem,
-    persona,
-    action,
+    persona: HANDLERS.persona,
+    action: HANDLERS.action,
     // 给测试/调试用的纯函数
     helpers: { parseGroupMap, parseKeywordMap, listWelcomeImages, SECRET_MASK },
   }

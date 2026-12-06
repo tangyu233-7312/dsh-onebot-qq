@@ -541,6 +541,13 @@ async function handleRead(body) {
       }
     }
 
+    // QQ 直链和元信息缺失的平台也必须按真实文件时长检查，不能只相信下载前的元信息。
+    const actualDuration = await probeDuration(source)
+    if (actualDuration > LIM.seconds) {
+      return { ok: false, code: 'too_long', error: `视频 ${Math.round(actualDuration)} 秒，超过上限 ${LIM.seconds} 秒` }
+    }
+    meta.durationSec = actualDuration || meta.durationSec
+
     // ② 抽帧
     await fsp.mkdir(jobDir, { recursive: true })
     const ext = await extractFrames(source, {
@@ -790,7 +797,7 @@ const server = http.createServer(async (req, res) => {
         writeConfig(next)
         Object.assign(CFG, next)
         log('/config 已更新: ' + allowed.filter((k) => body && k in body).join(','))
-        return json(res, 200, { ok: true, saved: allowed.filter((k) => body && k in body), restartNeeded: true })
+        return json(res, 200, { ok: true, saved: allowed.filter((k) => body && k in body), restartNeeded: false })
       } catch (e) {
         return json(res, 200, { ok: false, code: 'write_failed', error: String(e?.message || e) })
       }

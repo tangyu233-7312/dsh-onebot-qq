@@ -23,6 +23,19 @@ test('HTTP /read 根据实际时长选帧数，遵守阈值和硬上限', async 
   assert.equal(rejected.code, 'too_long')
 })
 
+test('HTTP /read 对 QQ 直链下载和复用同样执行真实时长上限，热配置无需重启', async t => {
+  const s = await startSidecar(t)
+  const saved = await s.request('/config', { subtitle: false })
+  assert.equal(saved.restartNeeded, false)
+  const body = { url: 'https://multimedia.nt.qq.com.cn/fixture.mp4', platform: 'qq', frames: 2, maxSeconds: 30 }
+  const tooLong = await s.request('/read', body)
+  assert.equal(tooLong.code, 'too_long', 'fixture 真实时长 60 秒，应在抽帧前拒绝')
+  const allowed = await s.request('/read', { ...body, maxSeconds: 60 })
+  assert.equal(allowed.ok, true)
+  const cached = await s.request('/read', body)
+  assert.equal(cached.code, 'too_long', '复用缓存不能绕过本次请求的时长限制')
+})
+
 test('两个视频插件把配置传至侧车，秒/旧毫秒超时均能用于真实请求', async t => {
   for (const [id, defaultTimeout] of [['video-read', 180000], ['video-link-read', 240000]]) {
     const plugin = (await import('../plugins/' + id + '/index.js')).default

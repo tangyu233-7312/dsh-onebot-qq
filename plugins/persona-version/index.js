@@ -23,6 +23,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { isInsidePath } from '../../platform/paths.js'
 
 /** 本地日期 YYYYMMDD */
 const stampOf = (ms = Date.now()) => {
@@ -32,6 +33,7 @@ const stampOf = (ms = Date.now()) => {
 
 /** 从版本名里拆出 { role, date, seq }；不是版本名就返回 null */
 export function parseVersionName(name) {
+  if (/[\\/\x00-\x1f]/.test(String(name || ''))) return null
   const m = /^(.*?)(\d{8})(?:[-_](\d+))?$/.exec(String(name || ''))
   if (!m) return null
   return { role: m[1], date: m[2], seq: Number(m[3] || 1) }
@@ -248,10 +250,18 @@ export default {
         const a = args || {}
         if (!on()) return { ok: false, reason: '人设版本功能没开启' }
         const version = String(a.version || '').trim()
+        const turn = bot.currentTurn ? bot.currentTurn() : null
+        if (turn?.isGroup && cfg().allowInGroup !== true) {
+          return { ok: false, reason: '群里不允许改人设（想改就私聊说）' }
+        }
         const content = String(a.content || '')
         if (!parseVersionName(version)) return { ok: false, reason: '版本名必须是 <角色><YYYYMMDD>[-N] 格式' }
         const file = path.join(personaDir(), version + '.md')
         if (!fs.existsSync(file)) return { ok: false, reason: '没有这一版，先用 persona_revise 开新版本：' + version }
+        const real = fs.realpathSync(file)
+        if (!isInsidePath(fs.realpathSync(personaDir()), real) || !fs.statSync(real).isFile()) {
+          return { ok: false, reason: '版本文件不在人设库内或不是普通文件' }
+        }
         const max = Math.max(1000, Number(cfg().maxChars) || 20000)
         if (content.length > max) return { ok: false, reason: '正文太长（' + content.length + ' > ' + max + '）' }
         if (!content.trim()) return { ok: false, reason: '正文不能为空' }
@@ -335,18 +345,22 @@ export default {
         const a = args || {}
         const turn = bot.currentTurn ? bot.currentTurn() : null
         // 本轮重复调用直接复用已读内容；跨轮需要时仍可重读。
-        if (turn && turn.personaReadAt) {
+        const which = ['lines', 'wake'].includes(String(a.which)) ? String(a.which) : 'md'
+        if (turn?.personaReadKinds?.has(which)) {
           return { ok: true, alreadyRead: true, note: '这一轮已经读过人设了，直接用就行，别重复读' }
         }
         const r = readPersonaFile({
           personaDir: personaDir(),
           workspaceDir: workspaceDirNow(),
           activeName: currentName(),
-          which: String(a.which || 'md'),
+          which,
           maxBytes: Math.max(2000, Number(cfg().maxReadBytes) || 24000),
         })
         if (!r.ok) return { ok: false, reason: r.reason || '读不到人设' }
-        if (turn) turn.personaReadAt = Date.now()
+        if (turn) {
+          turn.personaReadAt = Date.now()
+          ;(turn.personaReadKinds ||= new Set()).add(which)
+        }
         const label = r.which === 'lines' ? '固定句池' : r.which === 'wake' ? '唤醒词' : '人设正文'
         return {
           ok: true,

@@ -278,7 +278,7 @@ export default {
     // ── /quota（主人）：零 token，由可选配额能力渲染人话 ──────────
     define('quota', {
       permission: 'master',
-      description: '查模型线路额度（5小时/每周/每月；仅主人）',
+      description: '查模型线路额度（5小时/每周/每月）',
       async run(ev) {
         if (await denyUnlessMaster(ev, 'quota')) return
         await reply(ev, await quotaReport(), 'quota')
@@ -288,7 +288,7 @@ export default {
     // ── /history（主人）：**不是纯回复** —— 群历史进 ev.historyBlock，放行给模型 ──
     define('history', {
       permission: 'master',
-      description: '拉本群最近 N 条记录进模型回答（仅主人；默认 50，上限 500）',
+      description: '拉本群最近 N 条记录进模型回答（默认 50，上限 500）',
       async run(ev, args) {
         if (await denyUnlessMaster(ev, 'history')) return
         if (!ev.isGroup) {
@@ -339,7 +339,7 @@ export default {
     // 在别处注册的命令不会出现在 /help 里（纪律见文件头第 2 条）。
     define('tone', {
       permission: 'master',
-      description: '语气守卫：/tone status 看谁被记账；/tone test <一句话> 试判；/tone clear [QQ|all] 清记录（仅主人）',
+      description: '语气守卫：/tone status 看谁被记账；/tone test <一句话> 试判；/tone clear [QQ|all] 清记录',
       async run(ev, args) {
         if (await denyUnlessMaster(ev, 'tone')) return
         const guard = bot.shared && bot.shared.toneGuard

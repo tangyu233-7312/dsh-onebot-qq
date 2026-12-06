@@ -211,6 +211,27 @@ test('素材装配：onlyChatKey 只取一个群（/空间 群聊 用）', () =>
   assert.match(r.text, /只看 group:573100001/)
 })
 
+test('素材装配：群记忆按天取窗，编辑与硬删立即生效，强化可更新新近程度', () => {
+  const dataDir = tmpDir('qzone-memory-events')
+  seedDay(dataDir)
+  const memDir = path.join(dataDir, 'long-memory')
+  fs.mkdirSync(memDir, { recursive: true })
+  const memoryFile = path.join(memDir, 'memories.jsonl')
+  const ago = Date.now() - 36 * 3600000
+  const add = (id, text, createdAt = ago) => ({ op: 'add', memory: { id, scope: 'group:573100001', text, createdAt } })
+  const events = [add('edit', '旧正文'), { op: 'edit', id: 'edit', changes: { text: '已修正的正文' } },
+    add('gone', '已硬删的内容'), { op: 'purge', id: 'gone' },
+    add('keep', '窗口内三十六小时前的事'), add('old', '很早但刚被强化的事', ago - 20 * 86400000),
+    { op: 'reinforce', id: 'old', at: Date.now() }]
+  fs.writeFileSync(memoryFile, events.map(e => JSON.stringify(e)).join('\n') + '\n')
+  const result = buildDailyMaterial({ archiveDir: path.join(dataDir, 'logs', 'qq_chat'), memoryFile,
+    workspaceDir: path.join(dataDir, 'workspace'), date: DAY, memoryMaxAgeDays: 2 })
+  assert.match(result.text, /已修正的正文/)
+  assert.doesNotMatch(result.text, /旧正文|已硬删的内容/)
+  assert.match(result.text, /窗口内三十六小时前的事/)
+  assert.match(result.text, /很早但刚被强化的事/)
+})
+
 test('命令：/空间 群聊 只按本群的事回顾', async () => {
   const dataDir = tmpDir('qzone-cmd')
   seedDay(dataDir)

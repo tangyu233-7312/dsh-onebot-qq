@@ -95,7 +95,7 @@ export default {
         if (nm) who.set(nm, (who.get(nm) || 0) + 1)
       }
       const top = [...who.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map((e) => e[0])
-      const tail = rows.slice(-Math.max(0, maxLines)).map((r) => {
+      const tail = (maxLines > 0 ? rows.slice(-maxLines) : []).map((r) => {
         const s = r && r.sender ? r.sender : {}
         return {
           at: hhmm(r.ts),
@@ -150,7 +150,9 @@ export default {
           if (!masterHome && `group:${g.id}` !== turn?.chatKey) continue
           if (seen.has(g.id)) continue
           seen.add(g.id)
-          const s = summarizeChat('group:' + g.id, since, Number(cfg().maxLines) || 3)
+          const configuredLines = Number(cfg().maxLines)
+          const maxLines = Number.isFinite(configuredLines) ? Math.max(0, Math.min(6, Math.floor(configuredLines))) : 3
+          const s = summarizeChat('group:' + g.id, since, maxLines)
           if (!s) continue
           out.push({ group: g.id, name: g.name, ...s })
         }

@@ -33,6 +33,14 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
 
   const fileOf = () => String(configPath || kernel?.configPath || '')
   const fallbackLoad = () => loadConfig({ dataDir: dataDir || kernel?.dataDir || '', configPath: fileOf(), createIfMissing: false })
+  // 一次写配置包含读/改、落盘、异步热重载与可能的回滚。并发面板请求必须把整段串行化，
+  // 否则两个 update 会读取同一旧快照，后写覆盖前写；失败事务还可能回滚掉已成功的另一份设置。
+  let writeTail = Promise.resolve()
+  const enqueueWrite = fn => {
+    const task = writeTail.then(fn)
+    writeTail = task.catch(() => {}) // 一次失败不能卡住后续保存
+    return task
+  }
 
   /** 读**磁盘上的原样配置**（v2 raw）；文件还没建时退回 kernel.raw / loadConfig 的默认结构。 */
   function read() {
@@ -66,7 +74,7 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
    * @param {{what?:string, allowPending?:boolean}} [opts]
    * @returns {Promise<{ok:true, configPath:string, backup:string, what:string, pending?:boolean}>}
    */
-  async function save(nextRaw, { what = '', allowPending = false } = {}) {
+  async function saveNow(nextRaw, { what = '', allowPending = false } = {}) {
     const file = fileOf()
     if (!file) throw new Error('没有配置文件路径：控制台无法落盘（bundle 未配置 dataDir/configPath）')
     if (!isPlainObject(nextRaw)) throw new Error('要写入的配置不是 JSON 对象')
@@ -134,6 +142,12 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
     return { ok: true, configPath: path.resolve(file), backup: saved.backup || '', what, pending: false, configReady: true }
   }
 
+  function save(nextRaw, opts = {}) {
+    // 在入队时固定调用方提交的快照，避免排队期间被调用方原地改写。
+    const next = clone(nextRaw)
+    return enqueueWrite(() => saveNow(next, opts))
+  }
+
   /**
    * 读 → 深拷贝 → mutate(副本) → save。mutate 抛错则什么都不写。
    * @param {(raw:object)=>(unknown|Promise<unknown>)} mutate
@@ -141,15 +155,16 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
    */
   async function update(mutate, { what = '', allowPending = false } = {}) {
     if (typeof mutate !== 'function') throw new Error('update(mutate) 需要函数')
-    const base = read()
-    const next = clone(base)
-    const extra = await mutate(next)
-    const saved = await save(next, { what, allowPending })
-    return {
-      ...saved,
-      ...(isPlainObject(extra) ? extra : {}),
-      raw: next,
-    }
+    return enqueueWrite(async () => {
+      const next = clone(read())
+      const extra = await mutate(next)
+      const saved = await saveNow(next, { what, allowPending })
+      return {
+        ...saved,
+        ...(isPlainObject(extra) ? extra : {}),
+        raw: next,
+      }
+    })
   }
 
   return { read, save, update, get configPath() { return fileOf() } }

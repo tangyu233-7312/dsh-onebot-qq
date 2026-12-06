@@ -4,28 +4,28 @@
 > 全程只用 Windows 自带工具 + PowerShell；不需要 WSL、不需要 bash、不需要管理员权限（安装 Node 时除外）。
 > 每一步都有「怎么确认成功」，卡住时看 [排错](排错.md) 的 Windows 部分。
 > 本文是 Windows 专用全流程；通用安装 / 升级 / 卸载 / 回滚见 [安装与卸载](安装与卸载.md)。
-> §三 给的是**任意 OneBot v11 协议端**的通用步骤；本机线上在用的是 **SnowLuma**（有 Windows x64 发行包），专属接法见 §三末「用 SnowLuma（可选，本机在用）」。
+> §三 给出兼容 OneBot v11 协议端的通用步骤；SnowLuma 的 Windows 接法见该节末「用 SnowLuma（可选）」。基础聊天兼容不等于文件、群历史、空间等扩展均已兼容。
 
 ## 零、版本与前置
 
 | 组件 | 要求 | 确认命令 |
 |---|---|---|
 | Windows | 10 / 11 x64 | `winver` |
-| Node.js | **>= 22 LTS** | `node --version` → `v22.x` |
+| Node.js | **>= 22**；CI 基线为 22 | `node --version` |
 | DSH | **>= 0.2.1-rc.2 < 0.3.0** | `dsh --version` |
 | OneBot v11 协议端 | 任意近期版本（如 SnowLuma 等实现） | 协议端 WebUI 能打开、QQ 已登录、WS `3001` / HTTP `3000` 可访问 |
-| SnowLuma（可选，本机在用） | v2.2.0，OneBot v11 实现；发行包分「完整版（内置 Node 24）」与「lite（需 Node 24.22.1+）」 | 见 §三末「用 SnowLuma（可选，本机在用）」 |
+| SnowLuma（可选） | OneBot v11 实现；完整版与 lite 的运行时要求以所选发行包说明为准 | 见 §三末「用 SnowLuma（可选）」 |
 | QQ 账号 | 建议小号 | — |
 
-> 术语：**DSH** 是跑机器人的宿主（`dsh web` 起 Web 服务）；**协议端** 是连 QQ 的 OneBot v11 实现（SnowLuma、OneBot 等，任选其一）；
+> 术语：**DSH** 是跑机器人的宿主（`dsh web` 起 Web 服务）；**协议端** 是连 QQ 的 OneBot v11 实现（如 SnowLuma、NapCat，按所需能力选择）；
 > **本插件** 是装在 DSH profile 里的 `dsh-onebot-qq`。
 
-## 一、安装 Node.js 22
+## 一、安装 Node.js
 
-1. 打开 <https://nodejs.org/> 下载 **LTS（22.x）** 的 Windows Installer（`.msi`，x64），一路下一步。
+1. 打开 <https://nodejs.org/>，选择与 DSH 及协议端兼容的受支持 LTS，下载 Windows Installer（`.msi`，x64）。本插件要求 Node >=22，当前 CI 用 22；官网的 LTS 按钮不固定指向 22。不要为照本文而升级已稳定运行的生产环境。
 2. **重开一个 PowerShell**（让 PATH 生效），确认：
    ```powershell
-   node --version    # v22.x.x
+   node --version    # >=22，记录实际版本
    npm --version     # 10.x+
    ```
 3. 如果提示 `node 不是内部或外部命令`：重开终端；还不行就检查安装时是否勾选了 "Add to PATH"。
@@ -44,11 +44,11 @@ dsh web          # 首次启动会初始化 web profile（%USERPROFILE%\.dsh\pro
 
 ## 三、安装并配置 OneBot 协议端
 
-> 下面给的是**通用步骤**：任选一个 OneBot v11 实现（SnowLuma、OneBot 等）都能照做。
-> 想用 **SnowLuma**（本机在用的实现）就跳到本节最后的「用 SnowLuma（可选，本机在用）」，接完回来继续 §四。
+> 下面给出**基础连接通用步骤**，具体界面和扩展 API 以协议端官方文档为准。
+> 想用 **SnowLuma** 就跳到本节最后的「用 SnowLuma（可选）」，接完回来继续 §四。
 
 1. 按协议端自己的文档安装并启动它（多数实现会自带/拉起 QQ 客户端），按它自己的界面登录 QQ。
-2. 打开协议端**自身的 WebUI**（本机在用的 SnowLuma 默认 <http://127.0.0.1:5099>，其它实现见其文档），用手机 QQ **扫码登录**小号。
+2. 打开协议端的配置界面（SnowLuma WebUI 默认 <http://127.0.0.1:5099>，其它实现见其文档），按 QQ 客户端或协议端实际提供的方式登录小号。SnowLuma 的 QQ 登录在原生 QQ 窗口完成。
 3. 在它的 **OneBot v11** 配置里开启两个服务（都在 `127.0.0.1`，不要暴露公网）：
    - **WebSocket 服务（正向）**：常见默认端口 `3001`
    - **HTTP 服务 / HTTP API**：常见默认端口 `3000`
@@ -58,14 +58,14 @@ dsh web          # 首次启动会初始化 web profile（%USERPROFILE%\.dsh\pro
 > OneBot 配置的存放位置与界面各实现不同（多数在协议端自己的配置目录里），以该实现的官方文档为准。
 > **验证**：PowerShell 里执行 `curl.exe http://127.0.0.1:3000` 应能连上（返回 JSON/404 都算 TCP 通；强制鉴权的实现返回 401 也算 TCP 通）。
 
-### 用 SnowLuma（可选，本机在用）
+### 用 SnowLuma（可选）
 
-SnowLuma v2.2.0 也是 OneBot v11 实现，有 Windows x64 发行包。接法和上面的通用步骤基本一样，差别就三点：**它不启动 QQ**、**token 是强制的**、**登录只有扫码**。
+SnowLuma 是 OneBot v11 实现，有 Windows x64 发行包。按所选版本说明安装；需先启动 QQ，使用原生 QQ 登录窗口，并为 OneBot 网络填写 token。
 
 1. 装发行包，启动 `launcher.bat`；打开 WebUI <http://127.0.0.1:5099>（初始账号 `admin`，密码在**全新数据目录的首启日志里打印一次**；也可用环境变量 `SNOWLUMA_WEBUI_BOOTSTRAP_PASSWORD` 预置）。
-2. **先自己开 QQ 用手机扫码登录**，再让 SnowLuma 注入（它**不启动 QQ**，靠 native addon `ptrace` 注入已在运行的 QQ 进程；**没有 CLI、没有二维码 API**，只能对着 QQ 登录窗口扫）。
+2. **先自己开 QQ 并登录**，再让 SnowLuma 按 Windows 发行包说明注入已运行的 QQ 进程。扫码、账号密码、自动登录或二次验证取决于 QQ 原生窗口及账号状态；本插件不提供 QQ 登录，也不要把 Linux 的 `ptrace` 步骤套到 Windows。
 3. WebUI 里配 OneBot：开正向 WS `3001`、HTTP `3000`（`messageFormat: array`）。**3000/3001 强制带 `accessToken`**（每个网络自动生成 32 字节 base64url，可在 WebUI 或 `config/onebot.json` 改）→ 两个 token 都抄下来。
-4. 控制台 →「OneBot 连接」页照旧填地址 / token（**任意 OneBot v11 协议端都填这里**；配置键是 `onebot.*`），然后「运维 → 测试 OneBot 连接」。
+4. 控制台 →「运维 → OneBot 连接」小节照旧填地址 / token（**任意 OneBot v11 协议端都填这里**；配置键是 `onebot.*`），然后「运维 → 测试 OneBot 连接」。
 5. 建议关掉它自带的 `#sl` 状态指令（`statusCommand.enabled=false`）：默认开时群里发 `#sl` 框架会回一句，`swallow:false` 时还会把消息继续下发给机器人（机器人与框架各回一句）。
 
 > 排错补充：掉线看 `get_status` 的 `good`（`good=false` = 发得出、收不进）；`message_id` 是**非零有符号 int32，负值合法**，引用/撤回用返回的真实 id；`get_file` 只覆盖图片/语音缓存（群文件/视频溯源可能降级）。另建议冻结 QQ 静默热更新（`qqpatch.gtimg.cn` 指到 `0.0.0.0`），否则 hook 可能与 QQ 版本错位。
@@ -73,14 +73,14 @@ SnowLuma v2.2.0 也是 OneBot v11 实现，有 Windows x64 发行包。接法和
 ## 四、安装本插件
 
 Windows 常用写法是命令行装本地目录；GitHub / tgz / 插件管理器等其它装法见
-[安装与卸载 §三](安装与卸载.md#三安装本插件三选一)。
+[安装与卸载 §三](安装与卸载.md#三装插件)。
 
 ```powershell
-# 本地目录（link: 方式，改代码立即生效）
+# 本地目录（link: 省去复制；修改运行代码后须 HMR 或重启并核验）
 dsh plugin --profile web add link:C:\path\to\dsh-onebot-qq
 ```
 
-> 路径含空格时用引号：`dsh plugin --profile web add "C:\my bots\dsh-onebot-qq"`。
+> 路径含空格时用引号：`dsh plugin --profile web add "link:C:\my bots\dsh-onebot-qq"`。
 > 📁 命令里的相对路径（`node bin\dsh-onebot-qq.mjs`、`examples\`、`npm test`）以**包目录**为基准：
 > 源码仓库跑 = 仓库根（如 `C:\src\dsh-onebot-qq`）；tgz 装进 profile = `%USERPROFILE%\.dsh\profiles\web\node_modules\dsh-onebot-qq`。
 > （tgz 的 `files` 不含 `test/`，所以**离线测试只能在源码仓库根跑**。）
@@ -88,8 +88,10 @@ dsh plugin --profile web add link:C:\path\to\dsh-onebot-qq
 **重启 dsh-web**（Ctrl+C 后重新 `dsh web`），日志出现 `dsh-onebot-qq` 输出即挂载成功；还没填 QQ 号会进入「待配置模式」，按 §六 填即可：
 
 ```
-[onebot-qq:kernel] 内核就绪（契约 v1，插件 13/13，工具 10，命令 7）
+[onebot-qq:kernel] 内核就绪（契约 v1，插件 N/N，工具 N，命令 N）
 ```
+
+以上 `N` 为示意；插件、工具和命令按实际发现结果计数，不能用旧固定数量判断加载成功。
 
 ## 五、创建数据目录（含默认人设）
 
@@ -105,7 +107,7 @@ powershell -ExecutionPolicy Bypass -File .\examples\windows\setup.ps1 -DataDir '
 
 > ⚠️ 脚本只复制文件、**不激活人设**；要 init 的完整效果（自动投递默认人设）用跨平台 CLI
 > `node bin\dsh-onebot-qq.mjs init [--data-dir ...]`，与全手动建目录的做法一并见
-> [安装与卸载 §四](安装与卸载.md#四首次配置推荐控制台新手向导)
+> [安装与卸载 §四](安装与卸载.md#四首次配置)
 > （不跑也行：插件首次启动会自动投递内置默认人设「蓝色大肥鱼」）。
 
 ### 自定义数据目录要同时告诉插件
@@ -119,7 +121,7 @@ dsh web
 ```
 
 > 另一种做法是改 profile patch（`%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml` 里给 `dsh-onebot-qq`
-> 行加 `config.dataDir`，整块替换、字段写全），见 [安装与卸载 §四](安装与卸载.md#四首次配置推荐控制台新手向导)。
+> 行加 `config.dataDir`，整块替换、字段写全），见 [安装与卸载 §四](安装与卸载.md#四首次配置)。
 
 ## 六、首次启动与新手向导（推荐）
 
@@ -133,18 +135,18 @@ dsh web
    日志会看到（此时**没有**「OneBot WS 已连接」是预期）：
    ```
    [onebot-qq:kernel] 实例配置未完成（缺 adminQq）…控制台可继续配置
-   [onebot-qq:kernel] 内核就绪（契约 v1，插件 13/13，工具 10，命令 7）
+   [onebot-qq:kernel] 内核就绪（契约 v1，插件 N/N，工具 N，命令 N）
    ```
 2. **打开控制台填写**：浏览器打开 <http://127.0.0.1:3080> → **设置 → QQ 控制台**：
    - **总览 → 新手向导**：逐项 ✅/❌（配置文件 / 主人 QQ / OneBot 连接 / 人设 / 生图），每项一句「怎么做」；
-   - **OneBot 连接**页：`wsUrl` / `httpUrl` / token（**任意 OneBot v11 协议端都填这里**；**「测试 OneBot 连接」/「重新连接」按钮在「运维」页**，先保存再测）；
+   - **运维 → OneBot 连接**小节：`wsUrl` / `httpUrl` / token（**任意 OneBot v11 协议端都填这里**；**「测试 OneBot 连接」/「重新连接」按钮在「运维」页**，先保存再测）；
    - **生图**页：协议 / API 地址 / 模型 / API Key（可选，不配不影响聊天）；人设已自动投递，换人设见 [使用说明书 §6](使用说明书.md#6-人设怎么写)。
 3. **填写顺序**：主人 QQ → 协议端地址/token（离开输入框即保存）→ 到「运维」点「测试 OneBot 连接」→ 插件自动连接，向导里协议端项变 ✅ 就能发消息。
 
 ### 手动填写配置（备选）
 
 用记事本/VS Code 打开 `%USERPROFILE%\.dsh\dsh-onebot-qq\config.json`（或你的 `--data-dir` 下），字段说明见
-[安装与卸载 §四](安装与卸载.md#四首次配置推荐控制台新手向导)。**Windows 路径写法**（JSON 里 `\` 是转义符）：
+[安装与卸载 §四](安装与卸载.md#四首次配置)。**Windows 路径写法**（JSON 里 `\` 是转义符）：
 
 - 用**正斜杠**（`"C:/dsh-data/qq-bot"`）或双反斜杠（`"C:\\dsh-data\\qq-bot"`），避免转义错误；
 - 相对路径（如 `"workspace"`）相对**数据目录**解析，跨机器迁移最省事；
@@ -160,7 +162,7 @@ dsh web
 3. `/status`（仅主人）→ 有回执；发一张本地图（`a.png` 放进 `<dataDir>\workspace\` 后说「发一下 a.png」）→ QQ 收到图；
 4. 重启 `dsh web` 后再发一条 → 仍是同一个 DSH 会话；异常走控制台「运维 → 🩺 一键诊断」，报告在 `<dataDir>\reports\`。
 
-> 验收四步的完整口径（服务/连接证据/真实请求/能力抽检）见 [安装与卸载 §五](安装与卸载.md#五启动与验收)。
+> 验收四步的完整口径（服务/连接证据/真实请求/能力抽检）见 [安装与卸载 §五](安装与卸载.md#五验收)。
 
 ## 八、人设切换（copy 降级）
 
@@ -171,7 +173,7 @@ node bin\dsh-onebot-qq.mjs persona list
 node bin\dsh-onebot-qq.mjs persona use 蓝色大肥鱼
 ```
 
-- `init` 已自动投递过「蓝色大肥鱼」；想换成自带模板或自己的：`persona use 蓝色大肥鱼` / `persona use <你的名字>`；
+- `init` 已自动投递「蓝色大肥鱼」；切换用 `persona use <名字>`。写自己的人设时先复制模板、换名并填完正文/句池/唤醒词，再启用；不要直接启用未填写的 `_模板`；
 - 结果里 `mode` 会是 `copy`；`workspace\` 下会出现 `AGENTS.local.md` / `lines.txt` / `wake.txt` 等**真实文件**；
 - 之后换人设 = 再跑一次 `persona use <名字>`（覆盖复制）；
 - 想用软链：Windows 设置 → 隐私和安全性 → 开发者选项 → 打开「开发者模式」；
@@ -191,7 +193,7 @@ node bin\dsh-onebot-qq.mjs persona use 蓝色大肥鱼
    dsh web
    ```
    协议怎么选、冷却与失败不重试等规则见 [使用说明书 §5.4](使用说明书.md#54-生图--图生图)。
-3. **表情包**：群里发过的表情自动入库（`<dataDir>\qq-stickers`）；用法与开关见 [使用说明书 §5.6](使用说明书.md#56-表情包)。
+3. **表情包**：默认只读现有库；开启「收表情（会写索引）」后才会把符合规则的新表情入库（`<dataDir>\qq-stickers`）；用法与开关见 [使用说明书 §5.6](使用说明书.md#56-表情包)。
 4. **入群欢迎**：图片放 `<dataDir>\qq-welcome-images`；群开关与欢迎语见 [使用说明书 §5.7](使用说明书.md#57-入群欢迎)。
 
 ### CQ 文件引用真机验证清单（重要）
@@ -231,7 +233,7 @@ node --test test\e2e.test.js   # 只跑假协议端（fake OneBot）端到端（
 
 - `npm test` 会通过显式测试入口跑全部 `*.test.js`，包括：装配、出站脱敏、五阶段、配置迁移、CLI、假协议端（fake OneBot）的
   入站→模型(mock)→工具→出站 全链路；
-- 也可以把 `config.json` 的 bundle 配置 `autoConnect: false`，只验证「配置能加载、工具能注册」；
+- 也可在 profile 的 `cordis.patch.yml` 插件引导配置中设 `autoConnect: false`，只验证「配置能加载、工具能注册」；它不是实例 `config.json` 的业务键；
 - `node bin\dsh-onebot-qq.mjs doctor --no-net` 检查环境与配置。
 
 ## 十点五、两条需真机验证的事项
@@ -248,11 +250,11 @@ node --test test\e2e.test.js   # 只跑假协议端（fake OneBot）端到端（
 | 限制 | 影响 | 处理 |
 |---|---|---|
 | 普通用户无 symlink 权限 | 人设投递走 copy 模式 | 功能正常；想用软链开「开发者模式」 |
-| `chmod 600` 基本无效 | 配置权限靠 ACL | 用 `icacls` 收紧（见 [安装与卸载 §九](安装与卸载.md#九权限与凭据)） |
+| `chmod 600` 基本无效 | 配置权限靠 ACL | 用 `icacls` 收紧（见 [安装与卸载 §七](安装与卸载.md#七权限与凭据)） |
 | 长路径 >260 字符 | 可能 `ENAMETOOLONG` | 数据目录放短路径（`C:\dsh-data\qq-bot`） |
 | 杀毒/索引器占用文件 | 原子写 rename 偶发失败 | 内核自动重试 3 次；仍失败看日志 |
 | 协议端文件引用形式不统一（各实现不同） | 发图可能失败 | 按上面 7 组清单实测，切 `DSH_QQ_MEDIA_REF` |
-| 没有 systemd/cron | 自检/定时任务不可用 | 用 Windows 任务计划程序；或挂 ops provider（[运维接口](运维接口.md)） |
+| 没有 systemd/cron | Linux 站点脚本不能原样用 | 包内跨平台定时器仍正常；站点自检/清理由 Windows 任务计划程序或 ops provider 接入（[运维接口](运维接口.md)） |
 | DSH 重启 = 机器人重启 | 进程内形态的固有特性 | 会话映射可恢复；重启前确认没有进行中的回合 |
 
 ## 十二、Windows 专属排查
@@ -261,7 +263,7 @@ node --test test\e2e.test.js   # 只跑假协议端（fake OneBot）端到端（
 
 | 现象 | 处理 |
 |---|---|
-| `dsh : 无法将“dsh”项识别为...` | `npm install -g` 的 bin 目录不在 PATH；重开终端或 `npm bin -g` 找到路径加 PATH |
+| `dsh : 无法将“dsh”项识别为...` | `npm install -g` 的 bin 目录不在 PATH；重开终端或 `npm prefix -g`（Windows 全局命令通常就在该目录） 找到路径加 PATH |
 | `dsh web` 打不开 3080 | 端口冲突/防火墙；`dsh web --port 3090` |
 | PowerShell 执行脚本被拦 | `-ExecutionPolicy Bypass`（见 setup.ps1 用法）；或改用 `node bin\dsh-onebot-qq.mjs init` |
 | 配置里反斜杠报 JSON 错误 | 用正斜杠 `C:/...` 或双反斜杠 `C:\\...` |

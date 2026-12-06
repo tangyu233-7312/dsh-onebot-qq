@@ -370,14 +370,16 @@ function checkImagegen(kernel) {
   )
 }
 
-function checkLinkParser(kernel) {
+async function checkLinkParser(kernel, raw = {}) {
   const plugin = Array.isArray(kernel?.plugins)
     ? kernel.plugins.find((p) => String(p?.id || p?.plugin?.id || '') === 'link-parser')
     : null
   const cfg = isPlainObject(plugin?.cfg) ? plugin.cfg : null
   const rtCfg = isPlainObject(kernel?.runtime?.pluginConfig?.['link-parser']) ? kernel.runtime.pluginConfig['link-parser'] : null
-  const merged = { ...(rtCfg || {}), ...(cfg || {}) }
-  const enabled = merged.enabled !== false
+  const rawCfg = isPlainObject(raw?.pluginConfig?.['link-parser']) ? raw.pluginConfig['link-parser'] : null
+  const merged = { ...(rtCfg || {}), ...(cfg || {}), ...(rawCfg || {}) }
+  // link-parser 默认关闭；顶层插件总开关也必须计入，不能把未加载的可选插件诊断成缺依赖。
+  const enabled = raw?.plugins?.['link-parser'] !== false && merged.enabled === true
   const parserUrl = toStr(merged.parserUrl)
   if (!enabled) {
     return makeCheck('linkParser', '链接解析（可选）', false, true, '未启用（可选能力）', '')
@@ -389,11 +391,26 @@ function checkLinkParser(kernel) {
       '在控制台「链接解析」页填侧车地址；不需要就在「子插件」页停用 link-parser',
     )
   }
-  return makeCheck(
-    'linkParser', '链接解析（可选）', false, false,
-    `已启用，依赖外部解析侧车（地址 ${sanitizeUrl(parserUrl)}）；侧车不在本插件包内`,
-    '确认本机解析侧车在运行并监听该地址；不需要可在「子插件」页停用 link-parser',
-  )
+  // 探测实际解析地址，避免侧车控制器和 link-parser 指向不同服务时误报在线。
+  // 只访问健康端点，不触发解析、下载或消息发送；超时与失败均保留为可选警告。
+  let why = ''
+  try {
+    const res = await fetch(`${parserUrl.replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(2500) })
+    if (!res.ok) why = `HTTP ${res.status}`
+    else {
+      const body = await res.json()
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        return makeCheck('linkParser', '链接解析（可选）', false, true,
+          `已启用，解析侧车健康端点在线（地址 ${sanitizeUrl(parserUrl)}）；未执行真实链接解析`, '')
+      }
+      why = '健康端点未返回有效 JSON 对象'
+    }
+  } catch (e) {
+    why = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? '健康探测超时（2500ms）' : '健康探测失败'
+  }
+  return makeCheck('linkParser', '链接解析（可选）', false, false,
+    `已启用，解析侧车不可用：${why}（地址 ${sanitizeUrl(parserUrl)}）；源码随包提供，运行需单独启动`,
+    '在控制台「侧车运维」确认目录与地址后启动侧车；自定义服务需提供 /health；不需要可停用链接解析')
 }
 
 function checkRuntime(kernel, runtime) {
@@ -506,7 +523,7 @@ export async function runDiagnostics({ kernel = {}, store = null, log = console,
     checks.push(checkDirs(kernel))
     // ④ 可选能力 + 运行信息
     checks.push(checkImagegen(kernel))
-    checks.push(checkLinkParser(kernel))
+    checks.push(await checkLinkParser(kernel, raw))
     checks.push(checkRuntime(kernel, runtime))
   } catch (e) {
     // 任何单项意外都不影响整体诊断：兜底成一条 ❌

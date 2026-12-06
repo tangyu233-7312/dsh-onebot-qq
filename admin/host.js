@@ -102,7 +102,9 @@ function webServerHandler(api, log) {
   const allowed = allowedConsoleHosts()
   return async (req, res) => {
     const raw = String(req.headers?.host || '')
-    const host = raw.split(':')[0]
+    // IPv6 Host 形如 [::1]:3080，不能按第一个冒号切成「[」。
+    const ipv6 = /^\[([^\]]+)\](?::\d+)?$/.exec(raw)
+    const host = ipv6 ? ipv6[1] : raw.split(':')[0]
     if (!allowed.has(host)) {
       // 打一行日志：不然"为什么 403"只能靠猜（这行以前没有，排错花了很久）
       info(log, `拒绝 Host=${raw}：不在允许名单（回环 / 本机网卡 / QQ_CONSOLE_ALLOWED_HOSTS）`)

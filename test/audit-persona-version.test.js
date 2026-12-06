@@ -146,6 +146,43 @@ test('write：不存在的版本拒绝写；超长拒绝', async () => {
   } finally { s.restore() }
 })
 
+test('write：群内禁写与路径边界同样适用于完整正文入口', async t => {
+  for (const turn of [{ isGroup: true }, { isGroup: false }]) {
+    const s = setup({ turn })
+    try {
+      const existing = path.join(s.personas, '蓝色大肥鱼20261030.md')
+      const before = fs.readFileSync(existing, 'utf8')
+      if (turn.isGroup) {
+        const denied = await s.tools.persona_write.execute({ version: '蓝色大肥鱼20261030', content: '不能落盘' })
+        assert.equal(denied.ok, false)
+        assert.match(denied.reason, /群里不允许/)
+        assert.equal(fs.readFileSync(existing, 'utf8'), before)
+      }
+      const outside = path.join(s.dir, 'outside20261030.md')
+      fs.writeFileSync(outside, '外部原文')
+      const escaped = await s.tools.persona_write.execute({ version: '../outside20261030', content: '不能落盘' })
+      assert.equal(escaped.ok, false)
+      assert.equal(fs.readFileSync(outside, 'utf8'), '外部原文')
+    } finally { s.restore() }
+  }
+})
+
+test('read_persona：同轮正文、句池和唤醒词各可读一次，仅同类重复去重', async () => {
+  const s = setup({ turn: { isGroup: false } })
+  try {
+    fs.writeFileSync(path.join(s.personas, '蓝色大肥鱼20261030.wake.txt'), '鱼鱼')
+    fs.writeFileSync(path.join(s.personas, '蓝色大肥鱼20261030.lines.txt'), '在')
+    for (const which of ['wake', 'md', 'lines']) {
+      const r = await s.tools.read_persona.execute({ which })
+      assert.equal(r.ok, true)
+      assert.equal(r.which, which)
+      assert.ok(r.text)
+      const duplicate = await s.tools.read_persona.execute({ which })
+      assert.equal(duplicate.alreadyRead, true)
+    }
+  } finally { s.restore() }
+})
+
 test('switch：默认切最新版，并回报「现在生效的是哪一版」', async () => {
   const s = setup({ twoVersions: true })
   try {

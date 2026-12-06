@@ -191,7 +191,7 @@ test('功能自检：状态三态正确，每项都给「去哪配」', async (t
   assert.equal(st.features.find((f) => f.id === 'linkParser').state, 'off', '链接搬运默认关')
   assert.equal(st.features.find((f) => f.id === 'tts').state, 'off', '语音默认关')
   assert.equal(st.features.find((f) => f.id === 'sing').state, 'off', '唱歌默认关')
-  assert.equal(st.features.find((f) => f.id === 'longMemory').state, 'off', '记忆默认只记私聊')
+  assert.equal(st.features.find((f) => f.id === 'longMemory').state, 'on', '默认私聊记忆与会话模型可用，不能标为关闭')
   sidecarUp = true
   const onlineEndpoints = createAdminEndpoints({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet(), ops: null })
   const available = await onlineEndpoints.handle('status', {})
@@ -202,7 +202,7 @@ test('功能自检：状态三态正确，每项都给「去哪配」', async (t
 
 test('功能自检：开了开关但依赖没配 → unavailable，并指出缺什么', async (t) => {
   const h = await boot(t, { config: { pluginConfig: {
-    'long-memory': { groupsMode: 'all', llmApiKey: '' },
+    'long-memory': { groupsMode: 'all', useSessionModel: false, llmApiKey: '' },
     qzone: { enabled: true, nudgeTo: '' },
     voice: { ttsEnabled: true, singEnabled: false },
   } } })

@@ -53,10 +53,11 @@ function videoSegOfCqString(str) {
     if (kind === 'file' && !/\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)$/i.test(name)) continue
     const file = name
     const fileId = String(kv.file_id || kv.fid || '')
+    const fileHash = String(kv.file_hash || kv.fileHash || '')
     const url = String(kv.url || kv.file_url || '')
     const local = String(kv.path || kv.file_path || '')
     const keys = Object.entries({ file, fileId, url, local }).filter(([, v]) => v).map(([k]) => k)
-    if (keys.length) return { file, fileId, url, local, keys }
+    if (keys.length) return { file, fileId, fileHash, url, local, keys }
   }
   return null
 }
@@ -97,11 +98,12 @@ function videoSegOf(ev) {
     }
     const file = pick('file', 'filename')
     const fileId = pick('file_id', 'fileId', 'fid')
+    const fileHash = pick('file_hash', 'fileHash')
     const url = pick('url', 'file_url')
     const local = pick('path', 'file_path', 'local_path')
     const keys = Object.entries({ file, fileId, url, local }).filter(([, v]) => v).map(([k]) => k)
     if (!keys.length) continue
-    return { file, fileId, url, local, keys }
+    return { file, fileId, fileHash, url, local, keys }
   }
   return null
 }
@@ -485,6 +487,7 @@ export default {
           const link = await bot.onebot.getFileUrl(seg.fileId, {
             groupId: ev.isGroup ? ev.groupId : null,
             userId: ev.sender?.qq ?? null,
+            fileHash: seg.fileHash || '',
           })
           if (/^https?:\/\//.test(String(link || ''))) {
             bot.log.debug(`[看视频] getFileUrl → 直链 ${String(link).slice(0, 60)}`)

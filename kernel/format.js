@@ -409,6 +409,8 @@ export function extractText(message, selfId) {
           path: String(d.path ?? d.file_path ?? ''),
           size: Number(d.file_size ?? d.size ?? 0) || 0,
           fileId,
+          // SnowLuma 私聊文件回源除 file_id 外还需要 file_hash；直链过期时仍能重新取链。
+          fileHash: pickId(d.file_hash, d.fileHash),
         })
       }
       parts.push('')
@@ -462,7 +464,11 @@ export function normalizeEvent(rawEvent, selfId, adminQq = null) {
   if (uid != null && selfId != null && String(uid) === String(selfId)) return null // 自己发的
   const isGroup = isNotice ? rawEvent.group_id != null : rawEvent.message_type === 'group'
   const x = isNotice
-    ? { text: '', mentioned: false, files: [], quotes: [], images: [], cards: [], forwards: [], rawSegments: [] }
+    ? (rawEvent.notice_type === 'group_upload' && rawEvent.file && typeof rawEvent.file === 'object'
+        // 标准 OneBot 群上传是 notice.file，协议端不保证再补一条 file 消息。保留附件，
+        // 仍走 notice 门禁，不为了接收文件主动唤醒模型。
+        ? extractText([{ type: 'file', data: { ...rawEvent.file, file_id: rawEvent.file.id ?? rawEvent.file.file_id } }], selfId)
+        : { text: '', mentioned: false, files: [], quotes: [], images: [], cards: [], forwards: [], rawSegments: [] })
     : extractText(rawEvent.message ?? rawEvent.raw_message ?? '', selfId)
   const ev = createEvent({
     chatKey: isGroup ? `group:${rawEvent.group_id}` : `private:${uid}`,

@@ -77,7 +77,8 @@ export async function readOwnFeed({ onebot, days = 30, count = 40, log = null, t
     const gtk = gtkOf(map.p_skey || map.skey || '')
     const url = FEED_URL + '?uin=' + uin + '&ftype=0&sort=0&pos=0&num=' + Math.max(1, Math.min(60, Number(count) || 40))
       + '&replynum=0&g_tk=' + gtk
-    const resp = await fetch(url, { headers: { Cookie: cookies, Referer: 'https://user.qzone.qq.com/' } })
+    const resp = await fetch(url, { headers: { Cookie: cookies, Referer: 'https://user.qzone.qq.com/' },
+      signal: AbortSignal.timeout(Math.max(1, Number(timeoutMs) || 15000)) })
     if (!resp.ok) return fail('说说接口 HTTP ' + resp.status)
     const parsed = parseJsonp(await resp.text())
     if (Number(parsed?.code) !== 0) return fail('说说接口 code=' + String(parsed?.code))

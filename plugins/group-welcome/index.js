@@ -18,7 +18,7 @@
  *   · 占位符白名单替换：{name} {qq} {group}；未知占位符原样保留（AstrBot 版一遇未知变量整条模板报废）。
  *   · 跨轮状态一律放 ChatState._scratch（冷却 / 上次句 / 模型模式间隔 / 待兜底记录），不另开全局状态 Map。
  *   · 配置每次现读 bot.cfg（控制台热改立即生效）。单位口径 = 控制台的"人话单位"：
- *     delayMs / cooldownMs / modelFallbackMs / modelMinGapMs 存**秒**，imageChance 存**百分数**（0-100）。
+ *     delayMs / modelFallbackMs / modelMinGapMs 存**秒**，cooldownMs 存**分钟**，imageChance 存**百分数**（0-100）。
  *     旧配置的 ms / 分数由 config-store 的 import-legacy 迁移层换算成同一口径。
  *
  * 平台边界：图片池目录相对 dataDir（内核解析成绝对路径）；附图走 `platform/cq-file.js` 的 `cqImage()`。
@@ -110,6 +110,10 @@ export default {
     const msOfSec = (v, d) => {
       const n = Number(v)
       return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) : d
+    }
+    const msOfMin = (v, d) => {
+      const n = Number(v)
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 60000) : d
     }
 
     // ── 跨轮状态：ChatState._scratch（按 chatKey 天然隔离） ───────────────
@@ -315,7 +319,7 @@ export default {
 
       const scratch = scratchOf(ev.chatKey)
       // 冷却：同群同人；先占位，固定模式发送失败会清掉（别让失败也吃冷却）
-      if (inCooldown(scratch, qq, msOfSec(cfg.cooldownMs, 600000))) {
+      if (inCooldown(scratch, qq, msOfMin(cfg.cooldownMs, 600000))) {
         log.debug(`[入群欢迎] 冷却中，跳过 ${ev.chatKey} ← ${qq}`)
         return
       }

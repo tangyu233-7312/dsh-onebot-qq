@@ -6,10 +6,8 @@
  *   · 加一个子插件开关 = 只改插件自己的 configSchema —— 这里、控制台 UI 都不用动；
  *   · 控制台只能改**白名单里的键**：`readValue/writeValue` 按 key 找到注册项，找不到就抛错。
  *
- * 控制台页面归属规则（2026-10-20 起）：
- *   · 目标：**一个子插件 = 一个页面**（生图凭据也归 imagegen，虽然仍存 `credentials.gptImage.*`）；
- *   · `OTHER_GROUPS`：权限/门禁/文件/发图/头像 五组统一并到「其他」页（低频配置集中放）；
- *   · `PERSONA_GROUPS`：跟随「人设」显示在「总览」页的分组（当前为空：句池/唤醒 已各自成页）。
+ * 控制台按功能归页：一个页面可汇总多个子插件；sidecar-control 独立为「侧车运维」。
+ * 具体归属以本文件的分组映射与 client.js 导航为准，不能由插件数量推算页面数量。
  *
  * 键与配置路径的映射（v2 配置结构见 kernel/config-store.js）：
  *   · 核心项：`key` 就是 raw 配置里的点路径（`pacing.reply.hourlyMax`、`onebot.wsUrl`…）；

@@ -106,12 +106,12 @@ export default {
     privateAll: {
       type: 'bool', default: true, group: '记忆', section: '存储范围',
       label: '记所有私聊',
-      hint: '开：谁私聊它都记（记忆按 QQ 分开存，互相看不到）。关：只记下面「只记这些 QQ」里列出的人。',
+      hint: '下面「只记这些 QQ」非空时始终只记名单内的人；名单为空时，开：记所有私聊，关：不记私聊。记忆按 QQ 分开存，互相看不到。',
     },
     privateInclude: {
       type: 'group', default: [], group: '记忆', section: '存储范围',
       label: '只记这些 QQ',
-      hint: '「记所有私聊」关掉后生效。一行一个 QQ 号；留空 = 一条私聊都不记。',
+      hint: '一行一个 QQ 号。非空名单始终优先，只记名单内私聊；留空时由「记所有私聊」开关决定。',
     },
     groupsMode: {
       type: 'enum', default: 'none', group: '记忆', section: '存储范围',
@@ -506,16 +506,18 @@ export default {
       })
     }
     bot.registerTool('memory_status', {
-      description: '看一眼自己的长期记忆概况（记了多少条、最早最晚是什么时候）。不需要参数。',
+      description: '看当前会话的长期记忆概况（记了多少条、最早最晚是什么时候）。不跨群或私聊查询。不需要参数。',
       parameters: {},
       async execute() {
-        const all = store.all().filter((m) => Number(m.forgottenAt) === 0)
-        const scoped = all.filter((m) => scopeAllowed(m.scope))
+        const scope = String(bot.currentTurn?.()?.chatKey || '')
+        if (!scope) return { ok: false, reason: '拿不到当前会话（请重试一次）' }
+        if (!scopeAllowed(scope)) return { ok: false, total: 0, here: 0, reason: '这个会话不在「存储范围」里' }
+        const scoped = store.all().filter((m) => Number(m.forgottenAt) === 0 && m.scope === scope)
         const times = scoped.map((m) => Number(m.createdAt) || 0).filter(Boolean)
         const st = store.statsOrganize()
         return {
           ok: true,
-          total: all.length,
+          total: scoped.length,
           here: scoped.length,
           oldest: times.length ? agoText(Math.min(...times)) : '',
           newest: times.length ? agoText(Math.max(...times)) : '',
