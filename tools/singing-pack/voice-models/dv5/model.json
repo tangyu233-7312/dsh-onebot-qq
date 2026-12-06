@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "dv5",
+  "default": true,
+  "name": "Dv5",
+  "version": "1",
+  "model": "Dv5.pth",
+  "index": "Dv5.index",
+  "sha256": {
+    "model": "792d0387c8418cf131bbb03b61dbf33289400d9f849ff90cab54a6db5658f5fe",
+    "index": "6b2cd713f7be34bd8e1bcce1c1156b82e2d002773a332fb0e33a6e2b83cd010e"
+  },
+  "inference": {
+    "f0_method": "rmvpe",
+    "rms_mix_rate": 0.25,
+    "index_rate": 0.75,
+    "version": "v2",
+    "protect": 0.33
+  },
+  "defaults": {
+    "singPitch": 4,
+    "ttsPitch": 2
+  }
+}

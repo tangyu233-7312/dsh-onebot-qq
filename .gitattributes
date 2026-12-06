@@ -10,3 +10,7 @@
 *.tgz binary
 *.tar.gz binary
 *.zip binary
+
+# 仅 Dv5 试用模型通过 Git LFS 提供
+tools/singing-pack/voice-models/dv5/Dv5.pth filter=lfs diff=lfs merge=lfs -text
+tools/singing-pack/voice-models/dv5/Dv5.index filter=lfs diff=lfs merge=lfs -text

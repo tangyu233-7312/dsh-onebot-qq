@@ -10,6 +10,8 @@ Thumbs.db
 config.json
 data/
 coverage/
+__pycache__/
+*.py[cod]
 .idea/
 .vscode/
 test/fixtures/local-*.json
@@ -17,10 +19,12 @@ test/fixtures/local-*.json
 *.before-*
 ops.local.mjs
 
-# ── 定制功能的本地资产（绝不入库）──────────────────────────────
-# 训练出来的 RVC 音色：几十~几百 MB，而且音色等于某个人的声音，不该随仓库分发
+# ── 定制功能的本地资产与模型例外───────────────────────────────
+# RVC 音色默认不入库；仅保留明确公开的 Dv5（由 Git LFS 管理）
 *.pth
 *.index
+!tools/singing-pack/voice-models/dv5/Dv5.pth
+!tools/singing-pack/voice-models/dv5/Dv5.index
 # 曲库与转换产物
 music_mp3/
 tools/singing-pack/songs/

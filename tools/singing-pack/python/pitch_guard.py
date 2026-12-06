@@ -10,7 +10,6 @@ import time
 from zipfile import BadZipFile
 
 import numpy as np
-from scipy import signal
 
 VERSION = "1"
 SR = 16000
