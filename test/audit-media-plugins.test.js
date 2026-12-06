@@ -10,7 +10,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { extractUrls, stripUrls, extractCardUrl } from '../plugins/link-parser/index.js'
+import { extractUrls, stripUrls } from '../plugins/link-parser/index.js'
+import { extractText } from '../kernel/format.js'
 import { bootKernel, emitRaw, waitFor, ADMIN_QQ, GROUP_ID, groupAtEvent } from './helpers.mjs'
 
 // 1x1 PNG（最小合法图片字节）
@@ -89,12 +90,24 @@ test('link-parser stripUrls：剥链接后剩正文（判断"在跟我说话"用
   assert.ok(stripUrls('https://b23.tv/abc').trim() === '', '纯链接剥完为空')
 })
 
-test('link-parser extractCardUrl：detail_1.qqdocurl / miniapp / news 挖真链；图片字段跳过', () => {
-  const segData = (json) => ({ data: JSON.stringify(json) }) // OneBot json 段的 seg.data 形态
-  assert.equal(extractCardUrl(segData({ meta: { detail_1: { qqdocurl: 'https://b23.tv/abc' } } })), 'https://b23.tv/abc')
-  assert.equal(extractCardUrl(segData({ meta: { miniapp: { jumpUrl: 'https://example.invalid/mini' } } })), 'https://example.invalid/mini')
-  assert.equal(extractCardUrl(segData({ meta: { news: { jumpUrl: 'https://example.invalid/news' } } })), 'https://example.invalid/news')
-  assert.equal(extractCardUrl(segData({ meta: { detail_1: { icon: 'https://example.invalid/icon.png' } } })), null)
+test('JSON 卡片经实际入站路径生成 cards：常见结构、嵌套、兜底、图片和坏 JSON', () => {
+  const cases = [
+    [{ meta: { detail_1: { qqdocurl: 'https://b23.tv/abc' } } }, ['https://b23.tv/abc']],
+    [{ meta: { miniapp: { jumpUrl: 'https://example.invalid/mini' } } }, ['https://example.invalid/mini']],
+    [{ meta: { news: { jumpUrl: 'https://example.invalid/news' } } }, ['https://example.invalid/news']],
+    [{ data: { url: 'https://example.invalid/nested' } }, ['https://example.invalid/nested'], true],
+    [JSON.stringify({ url: 'https://example.invalid/string' }), ['https://example.invalid/string'], true],
+    [{ meta: { unknown: { link: 'https://example.invalid/fallback' } } }, ['https://example.invalid/fallback']],
+    [{ meta: { detail_1: { icon: 'https://example.invalid/icon.png' } } }, []],
+    [{ meta: { unknown: { link: 'https://example.invalid/cover.png' } } }, []],
+    ['{invalid', []],
+  ]
+  for (const [card, expected, raw] of cases) {
+    const data = raw ? card : { data: typeof card === 'string' ? card : JSON.stringify(card) }
+    const parsed = extractText([{ type: 'json', data }], 10001)
+    assert.deepEqual(parsed.cards, expected)
+    assert.equal(parsed.text, '', '卡片链接不冒充正文')
+  }
 })
 
 test('link-parser 默认关闭：带链接的消息不抢答，照常交给模型', async (t) => {

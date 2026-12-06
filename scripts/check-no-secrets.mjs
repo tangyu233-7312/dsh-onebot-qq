@@ -4,7 +4,7 @@
  *
  * 扫描范围 = `package.json` 的 `files` 白名单展开（运行文件 + docs + README + examples + locale…）
  *            + test/（--with-tests）；--tracked 检查所有 Git 已跟踪文件的工作区内容。
- * 新文件须先暂存；本脚本不扫描历史提交，推送前还要审查整个待推送区间。
+ * --range A..B 扫描待推送区间每个提交的完整树和提交说明；新文件须先暂存。
  * 规则：
  *   1. 私有绝对路径：`/opt/…`、`/root/…`、`/var/log/…`、`C:\Users\<真名>`；
  *   2. QQ 号：QQ 字段上下文里的 5–12 位数字 + 裸 10/11 位号码；占位值放过。
@@ -23,6 +23,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const WITH_TESTS = process.argv.includes('--with-tests')
 // 发布到 Git 时还要覆盖 scripts/、sidecar/、Python 与非标准扩展名的文件。
 const TRACKED = process.argv.includes('--tracked')
+const rangeAt = process.argv.indexOf('--range')
+const RANGE = rangeAt < 0 ? null : process.argv[rangeAt + 1]
+if (rangeAt >= 0 && (!RANGE || RANGE.startsWith('-') || RANGE.includes('...')
+  || !/^[^\s]+\.\.[^\s]+$/.test(RANGE) || TRACKED || WITH_TESTS)) {
+  console.error('[check-secrets] --range 需要 A..B，且不能与其他扫描模式合用')
+  process.exit(1)
+}
 const TEXT_EXTS = new Set([
   '.js', '.mjs', '.cjs', '.json', '.md', '.yml', '.yaml', '.txt', '.svg',
   '.ps1', '.sh', '.py', '.example', '.html', '.css',
@@ -116,6 +123,47 @@ function collectFiles() {
   return [...out].sort()
 }
 
+/** 批量读 Git blob，不检出历史、不执行历史代码；同一对象只扫描一次。 */
+function collectHistory(range) {
+  const git = (args, options = {}) => execFileSync('git', args, {
+    cwd: ROOT, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], ...options,
+  })
+  const commits = git(['rev-list', '--reverse', '--end-of-options', range], { encoding: 'utf8' }).trim().split('\n').filter(Boolean)
+  const blobs = new Map()
+  const sources = []
+  for (const commit of commits) {
+    sources.push({ rel: commit.slice(0, 12) + ':提交说明', buf: git(['show', '-s', '--format=%B', commit]) })
+    const tree = git(['ls-tree', '-rz', '--full-tree', '-r', commit], { encoding: 'utf8' })
+    for (const row of tree.split('\0').filter(Boolean)) {
+      const tab = row.indexOf('\t')
+      const [, type, oid] = row.slice(0, tab).split(' ')
+      const name = row.slice(tab + 1)
+      const rel = commit.slice(0, 12) + ':' + name
+      // 路径禁令不随内容去重，空 Cookie 文件也必须报错。
+      if (type === 'blob' && /^sidecar\/cookies[^/]*\.txt$/i.test(name)) sources.push({ rel, buf: Buffer.alloc(0) })
+      else if (type === 'blob' && !blobs.has(oid)) blobs.set(oid, rel)
+    }
+  }
+  const ids = [...blobs.keys()]
+  if (ids.length) {
+    const batch = git(['cat-file', '--batch'], { input: ids.join('\n') + '\n' })
+    let offset = 0
+    for (const oid of ids) {
+      const end = batch.indexOf(10, offset)
+      const header = batch.subarray(offset, end).toString('ascii').split(' ')
+      const size = Number(header[2])
+      if (header[0] !== oid || header[1] !== 'blob' || !Number.isSafeInteger(size) || size < 0
+        || end < offset || end + size + 1 >= batch.length || batch[end + size + 1] !== 10) {
+        throw new Error('Git blob 批量读取不完整')
+      }
+      sources.push({ rel: blobs.get(oid), buf: batch.subarray(end + 1, end + 1 + size) })
+      offset = end + size + 2
+    }
+    if (offset !== batch.length) throw new Error('Git blob 批量读取长度异常')
+  }
+  return { sources, commits: commits.length }
+}
+
 function* iterLines(text) {
   let start = 0
   let lineNo = 1
@@ -183,7 +231,20 @@ function addHit(file, lineNo, rule, message) {
   hits.push({ file, lineNo, rule, message })
 }
 
-const files = collectFiles()
+let files
+try {
+  if (RANGE) {
+    const history = collectHistory(RANGE)
+    files = history.sources
+    console.error(`[check-secrets] 历史范围 ${history.commits} 个提交，${files.length} 个去重对象/说明`)
+    if (!history.commits) process.exit(0)
+  } else {
+    files = collectFiles().map(abs => ({ rel: path.relative(ROOT, abs).split(path.sep).join('/'), buf: fs.readFileSync(abs) }))
+  }
+} catch {
+  console.error('[check-secrets] 无法读取扫描范围，请检查 Git 引用、文件权限和对象完整性')
+  process.exit(1)
+}
 if (files.length === 0) {
   console.error('[check-secrets] 没找到可扫描文件（检查 package.json files）')
   process.exit(1)
@@ -194,13 +255,11 @@ const privateNames = String(process.env.QQ_BOT_PRIVATE_NAMES || '')
   .map((s) => s.trim())
   .filter(Boolean)
 
-for (const abs of files) {
-  const rel = path.relative(ROOT, abs).split(path.sep).join('/')
-  if (/^sidecar\/cookies[^/]*\.txt$/i.test(rel)) {
+for (const { rel, buf } of files) {
+  if (/^(?:[0-9a-f]{12}:)?sidecar\/cookies[^/]*\.txt$/i.test(rel)) {
     addHit(rel, 1, 'credential:cookie-file', '侧车 Cookie 文件属于实例数据，不应位于发布源码中')
     continue
   }
-  const buf = fs.readFileSync(abs)
   if (buf.includes(0)) continue // 二进制（图标等）跳过
   const text = buf.toString('utf8')
 

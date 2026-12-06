@@ -2,14 +2,13 @@
  * link-parser — 链接解析子插件（id: link-parser，order: 70）
  *
  * 干什么：群里/私聊出现受支持的分享链接（B 站）时，插件**自己**调一个**外部解析侧车**
- * （默认 `http://127.0.0.1:3972/parse`，用户自备；本包不附带）把视频/图集直接发出去，
+ * （默认 `http://127.0.0.1:3972/parse`，源码随包提供、运行需另启动）把视频/图集直接发出去，
  * 不占模型一步、不烧 token。**默认关闭**：没起侧车时开了只会白等超时后降级。
  *
  * 下面这些纯函数是反复调 bug 才对的，**不要重新发明**：
  *   · `URL_RE` / `extractUrls` / `stripUrls`：中文/全角符号不进链接（否则「看 https://b23.tv/x，真的」
  *     会把「，真的」吃进链接），链接尾部半角标点要削掉。
- *   · `CARD_PATHS` / `firstUrl` / `extractCardUrl`：QQ 的分享卡片是一条 `json` 段、正文一个字没有，
- *     真链接藏在 `meta.detail_1.qqdocurl` 之类字段里（不挖卡片就只能看到"[卡片]"）。
+ *   · 分享卡片由内核统一解析为 `ev.cards`；这里直接消费，不重复挖 JSON。
  *
  * 三条铁律：
  *   ① **失败一律降级放行**：侧车没起 / 没匹配 / 超时 / 超 maxBytes → 只记日志，消息照旧交给模型。
@@ -49,64 +48,6 @@ export function extractUrls(text, max = 2) {
 /** 去掉链接后剩下的正文（用来判断"这条是不是还在跟本机器人说话"） */
 export function stripUrls(text) {
   return String(text || '').replace(URL_RE, ' ').replace(/\s+/g, ' ').trim()
-}
-
-/**
- * QQ 卡片取链的优先级路径，对齐 astrbot_plugin_parser 的 `extract_json_url()`（core/utils.py:231）。
- */
-export const CARD_PATHS = [
-  ['miniapp', 'legacyUrl'], ['miniapp', 'pcJumpUrl'], ['miniapp', 'jumpUrl'], ['miniapp', 'sourceUrl'], ['miniapp', 'url'],
-  ['detail_1', 'qqdocurl'], ['detail_1', 'jumpUrl'], ['detail_1', 'url'], ['detail_1', 'sourceUrl'], ['detail_1', 'shareUrl'], ['detail_1', 'targetUrl'],
-  ['news', 'jumpUrl'], ['news', 'url'], ['news', 'sourceUrl'], ['news', 'shareUrl'],
-  ['music', 'musicUrl'], ['music', 'jumpUrl'], ['music', 'url'],
-]
-/** 这几个字段是图（图标/预览图），不是"分享的内容"，兜底扫描时要跳过 */
-const CARD_SKIP_KEYS = /^(icon|preview|image|imageUrl|cover|coverUrl|thumb|thumbnail|avatar|poster)$/i
-const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)(\?|#|$)/i
-
-/** 从任意字符串里抠第一个 http(s) 链接（卡片 JSON 里的 `/` 是转义过的 `\/`） */
-function firstUrl(value) {
-  const s = String(value || '').replace(/\\\//g, '/')
-  const m = s.match(/https?:\/\/[^\s"'<>\\\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/)
-  return m ? m[0].replace(URL_TAIL_RE, '') : null
-}
-
-/**
- * 从一条 json 段里挖出可解析的链接。
- * @param {object|string} card OneBot 的 seg.data（`{data:"<JSON串>"}`）或内层 JSON 串/对象
- * @returns {string|null}
- */
-export function extractCardUrl(card) {
-  let obj = card
-  if (typeof obj === 'string') {
-    try { obj = JSON.parse(obj) } catch { return null }
-  }
-  if (!obj || typeof obj !== 'object') return null
-  if (obj.data && typeof obj.data === 'object') obj = obj.data
-  else if (typeof obj.data === 'string') {
-    try { obj = JSON.parse(obj.data) } catch { /* 不是 JSON 就按原对象继续找 */ }
-  }
-
-  const meta = obj.meta && typeof obj.meta === 'object' ? obj.meta : null
-  if (meta) {
-    for (const [k1, k2] of CARD_PATHS) {
-      const node = meta[k1]
-      if (node && typeof node === 'object') {
-        const url = firstUrl(node[k2])
-        if (url) return url
-      }
-    }
-    // 兜底：扫所有子字段，跳过图标/预览图
-    for (const node of Object.values(meta)) {
-      if (!node || typeof node !== 'object') continue
-      for (const [k, v] of Object.entries(node)) {
-        if (typeof v !== 'string' || CARD_SKIP_KEYS.test(k)) continue
-        const url = firstUrl(v)
-        if (url && !IMG_EXT_RE.test(url)) return url
-      }
-    }
-  }
-  return firstUrl(obj.url) // 少数卡片把链接放在顶层
 }
 
 /** 秒 → "5:19"（**向下取整**：319.9 秒显示 5:19，跟平台自己显示的一致） */
