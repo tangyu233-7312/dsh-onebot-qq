@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.4.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.5.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -53,7 +53,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 | 能力 | 默认或启用条件 | 需要准备什么 |
 |---|---|---|
-| **语音 / 唱歌** | `ttsEnabled`、`singEnabled` 分别默认关闭；语音插件本身正常加载 | 可接外部 PC 算力网关，或在机器人所在机器准备 TTS、RVC、音色和转码环境 |
+| **语音 / 唱歌** | `ttsEnabled`、`singEnabled` 分别默认关闭；语音插件本身正常加载 | NAS 部署使用外部 PC 算力网关；通用 PC 机器人也可在同机准备 TTS、RVC、音色和转码环境 |
 | **曲库收集** | `autoLibrary` 默认开启，与语音、唱歌开关独立 | 可写的曲库目录；不需要自动收音频时关闭此项 |
 | **看视频 / B 站链接与 BV 号** | 视频理解功能默认开启；定时自己找视频看默认关闭 | 解析侧车、ffmpeg/ffprobe、按需安装 yt-dlp，以及能处理图片的模型；当前链接平台以 B 站为主，抖音支持已下线 |
 | **GIF 与群历史看图** | GIF识别、普通群聊及主动接话历史附图默认开启，均可调整 | 支持图片的聊天模型；GIF抽帧复用视频侧车，普通静图不抽帧；见[用法](docs/使用说明书.md#513-gif与历史图片) |
@@ -65,9 +65,9 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | **统一自我 / 相处回顾** | 人格核心每轮自动读取；可分别关闭回顾、表达、情绪与主动判断 | 在当前人设维护短核心；后台有全账号每日预算，见[统一自我与聊天](docs/统一自我与聊天.md) |
 | **联网搜索** | 联网工具行随 preset 启用；能否真的搜到取决于 profile 里的搜索插件 | 引擎 API key（可选，有免 key 引擎），见[联网与搜索](docs/联网与搜索.md) |
 
-**NAS 可以只运行机器人，把语音、唱歌和 silk 转码交给 PC。** 网关、Worker、音色模型和相关 Python 依赖放在计算端；PC QQ 机器人无需启动。配置远端后，合成/翻唱失败会明确返回失败，不在 NAS 重跑或替换音色；silk 转码有独立的本机回退。网关程序不包含在本仓库中。
+**NAS 部署只通过 HTTP 请求 PC，TTS、RVC、音高处理和 Silk 转码全部在 PC 执行。** 网关、Worker、音色模型及音频计算依赖只放计算端，不在 NAS 放音色模型或安装 TTS/RVC 环境；PC QQ 机器人无需启动。配置远端后，合成、翻唱或转码失败均明确返回失败，不在 NAS 回落计算或替换音色。未配远端的本机计算仅保留给通用 PC 同机部署。网关程序不包含在本仓库中。
 
-当前本机语音链路使用 MiMo TTS 后接 RVC，不能把“脚本支持 edge-tts”理解为“只装 edge-tts 就能运行当前语音功能”。详细依赖与接口见 [语音唱歌与解析侧车](docs/定制-语音唱歌与侧车.md)。
+通用 PC 本机语音链路使用 MiMo TTS 后接 RVC，不能把“脚本支持 edge-tts”理解为“只装 edge-tts 就能运行当前语音功能”。详细依赖与接口见 [语音唱歌与解析侧车](docs/定制-语音唱歌与侧车.md)。
 
 控制台可分别选择说话/唱歌模型，翻唱默认自动音高防错并保留原始模式。Git 仓库通过 Git LFS 提供 Dv5：**由维护者独立训练，仅供试用，效果不佳**；不满意可自行训练或更换更好的兼容 RVC 模型。运行环境、其他模型和曲库需用户自行配置，获取方式见[模型说明](tools/singing-pack/voice-models/README.md)。
 
@@ -123,7 +123,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **2.0.4**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.0.5**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

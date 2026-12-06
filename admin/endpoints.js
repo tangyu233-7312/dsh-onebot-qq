@@ -602,7 +602,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const singOn = enabled('voice', voice) && on(voice.singEnabled)
     push('tts', '语音说话',
       ttsOn ? 'on' : 'off',
-      ttsOn ? '已开启；后端不可用时插件会尝试本机回落' : '默认关。要发语音消息才开；本机没 TTS 环境就接 PC 算力网关',
+      ttsOn ? '已开启；配置 PC 网关后仅在 PC 计算，后端不可用会明确报错' : '默认关。要发语音消息才开；本机没 TTS 环境就接 PC 算力网关',
       '语音与唱歌')
     push('sing', '唱歌（RVC）',
       singOn ? 'on' : 'off',
