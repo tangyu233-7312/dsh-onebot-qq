@@ -518,7 +518,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     if (!probes.length) return { up: false, why: '侧车状态探针未就绪' }
     let timer = null
     try {
-      // 探测本身有 2.5s 超时；这里再压到 1.2s，避免拖慢整个控制台刷新
+      // health 自身最多 2.5s；外层留 0.5s 调度/JSON 余量，不能抢先把在线侧车误报离线。
+      // 只在共享探针无效/抛错时回退控制器，合法的在线或离线结果都不重复探测。
       const run = async () => {
         for (const probe of probes) {
           try {
@@ -532,7 +533,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       }
       const v = await Promise.race([
         run(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve({ up: false, why: '侧车状态探测超时' }), 1200) }),
+        new Promise((resolve) => { timer = setTimeout(() => resolve({ up: false, why: '侧车状态探测超时' }), 3000) }),
       ])
       sidecarCache = { at: now, val: v }
       return v
@@ -574,7 +575,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       !vlOn ? '这个插件被关掉了'
         : (sidecarUp ? (videoLink.subtitle === false ? '侧车在线；字幕开关是关的，只读画面' : '侧车在线，画面与可用字幕都能读')
           : `侧车不可达：${sidecarWhy}`),
-      '文件与图片 → B站链接；字幕与 Cookie 见 链接解析')
+      '文件与图片 → B站链接；字幕与 Cookie 见 侧车运维')
 
     const wander = pcfg('video-wander')
     const wanderOn = enabled('video-wander', wander)

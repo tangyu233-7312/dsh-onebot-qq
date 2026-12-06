@@ -10,6 +10,7 @@ import { OneBotAdapter } from '../kernel/onebot-adapter.js'
 import { createConfigStore } from '../admin/store.js'
 import { createAdminEndpoints } from '../admin/endpoints.js'
 import { runDiagnostics } from '../admin/diagnostics.js'
+import sidecarControl from '../plugins/sidecar-control/index.js'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 
@@ -117,6 +118,71 @@ test('功能自检：共享侧车槽不可用时用控制器状态，探针缺�
   }
   const unknown = await createAdminEndpoints({ configPath: store.configPath, log: quiet }).handle('status')
   assert.match(unknown.features.find(f => f.id === 'videoRead').hint, /探针未就绪/)
+})
+
+test('功能自检：真实侧车控制器1300ms健康响应仍在线，同轮只探测一次并复用缓存', async t => {
+  const store = configFixture(t)
+  fs.writeFileSync(store.configPath, JSON.stringify({ ...store.read(), pluginConfig: { 'link-parser': { enabled: true } } }))
+  let delayMs = 1300
+  let requests = 0
+  const server = http.createServer((_req, res) => {
+    requests += 1
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, ffmpeg: true, ffprobe: true, ytdlp: true, version: 'test' }))
+    }, delayMs)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const kernel = { shared: {}, state: {} }
+  sidecarControl.setup({
+    cfg: { sidecarUrl: 'http://127.0.0.1:' + server.address().port, sidecarDir: path.dirname(store.configPath), autoStart: false, prepareConfig: false },
+    core: { dataDir: path.dirname(store.configPath) }, shared: kernel.shared, state: kernel.state, log: quiet,
+    registerCommand() {}, onDispose(dispose) { t.after(dispose) },
+  })
+  const endpoints = createAdminEndpoints({ configPath: store.configPath, kernel, log: quiet })
+  const status = await endpoints.handle('status')
+  for (const id of ['videoRead', 'videoLink', 'linkParser']) {
+    assert.equal(status.features.find(f => f.id === id).state, 'on', id + ' 不应被比health更短的外层超时误报离线')
+  }
+  assert.match(status.features.find(f => f.id === 'videoLink').where, /Cookie 见 侧车运维/)
+  assert.equal(requests, 1, '合法共享探针结果不能重复调用同一控制器health')
+  const cached = await endpoints.handle('status')
+  assert.equal(cached.features.find(f => f.id === 'videoRead').state, 'on')
+  assert.equal(requests, 1, '15秒缓存内不重复HTTP探测')
+  delayMs = 0
+  const action = await endpoints.handle('action', { id: 'sidecar-status' })
+  assert.equal(action.ok, true)
+  assert.equal(action.detail.online, true, '公开动作仍走真实控制器')
+  assert.equal(requests, 2)
+})
+
+test('功能自检：共享探针明确离线时保留原原因，不重复请求同一health', async t => {
+  const store = configFixture(t)
+  let controllerCalls = 0
+  const endpoints = createAdminEndpoints({ configPath: store.configPath, log: quiet, kernel: {
+    shared: { sidecarStatus: async () => ({ up: false, why: 'HTTP 503' }) },
+    state: { sidecar: { status: async () => { controllerCalls += 1; return { online: true } } } },
+  } })
+  const status = await endpoints.handle('status')
+  const feature = status.features.find(f => f.id === 'videoRead')
+  assert.equal(feature.state, 'unavailable')
+  assert.match(feature.hint, /HTTP 503/)
+  assert.equal(controllerCalls, 0)
+})
+
+test('功能自检：挂起的自定义侧车探针仍有外层超时，不拖住整个status', async t => {
+  const store = configFixture(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const endpoints = createAdminEndpoints({ configPath: store.configPath, log: quiet, kernel: {
+    shared: { sidecarStatus: () => new Promise(() => {}) },
+  } })
+  const pending = endpoints.handle('status')
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(3000)
+  const status = await pending
+  assert.equal(status.ok, true)
+  assert.match(status.features.find(f => f.id === 'videoRead').hint, /侧车状态探测超时/)
 })
 
 test('功能自检：记忆按存储范围与模型路由显示，禁用插件不显示开启', async t => {
