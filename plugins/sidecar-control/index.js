@@ -42,7 +42,7 @@ export default {
       label: '自动拉起侧车',
       hint: '开：插件启动时 ping 一次侧车，连不上就自己把它拉起来（每 5 分钟复查，挂了自动重启）；'
         + '关（默认）：**插件不碰侧车** —— 不 ping、不定时检测、不自动重启，全部靠你自己'
-        + '（控制台「运维」页的按钮，或 QQ 里发 /sidecar start）。',
+        + '（控制台「侧车运维」页的按钮，或 QQ 里发 /sidecar start）。',
     },
     sidecarUrl: {
       type: 'str', default: 'http://127.0.0.1:3972', group: '侧车运维',
@@ -381,7 +381,7 @@ export default {
       },
     })
 
-    // ── 把控制器挂到共享 state 上：控制台「链接解析」页那几个按钮就是调它 ──
+    // ── 把控制器挂到共享 state 上：控制台「侧车运维」页的按钮调用它 ──
     // 为什么挂 state：`kernel.state` 是内核暴露给 admin 端点的同一个对象
     // （`index.js:390` 的 kernel 字面量里有 `state`），插件唯一能写、面板能读的干净交集。
     // 没有它，按钮就只能是"未安装侧车控制插件"。
@@ -433,7 +433,7 @@ export default {
             return { ok: r.ok, pid: r.pid ?? null, stopped: s.ok, why: r.why || lastErr || '' }
           }),
         }
-        logInfo('已把侧车控制器挂到 state.sidecar（控制台「链接解析」页按钮可用）')
+        logInfo('已把侧车控制器挂到 state.sidecar（控制台「侧车运维」页按钮可用）')
       }
     } catch (e) {
       logWarn(`挂控制器失败（按钮会显示未安装）: ${e.message}`)

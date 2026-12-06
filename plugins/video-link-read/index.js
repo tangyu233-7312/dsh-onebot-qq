@@ -163,7 +163,7 @@ export default {
       type: 'bool', default: true, group: '文件与图片', section: 'B站链接 · 读哪些内容',
       label: '连字幕一起读',
       hint: '开（推荐）：B 站视频有 UP 上传字幕或 AI 自动字幕时，把字幕也交给模型 —— 比只抽 8~11 帧准得多。'
-        + '字幕轨通常需要登录：Cookie 在「链接解析 → 看视频（侧车）」填写。无可用字幕时仍会读取画面。',
+        + '字幕轨通常需要登录：Cookie 在「侧车运维 → 视频登录与附加内容」填写。无可用字幕时仍会读取画面。',
     },
     subtitleMaxChars: {
       type: 'int', default: 6000, min: 500, max: 20000, step: 500, group: '文件与图片', section: 'B站链接 · 读哪些内容',

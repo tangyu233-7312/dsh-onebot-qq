@@ -164,21 +164,20 @@ export default {
     continueWhenAddressed: { type: 'bool', default: true, group: '链接解析', label: '同时在跟我说话时继续交给模型', hint: '开：正在跟它说话时，消息里带链接也照常交给模型回答；关：带链接就只解析、不接话。' },
     modelTextThreshold: { type: 'int', default: 4, group: '链接解析', label: '剥链接后正文多少字算在跟我说话', hint: '剥掉链接后正文超过这么多字，才算「在跟它说话」（否则只发链接、不接话）。' },
     platforms: { type: 'group', default: ['bilibili'], group: '链接解析', label: '只解析这些平台', hint: '只解析这些平台的链接（逗号分隔，现支持 bilibili；抖音 2026-11-10 下线）；留空 = 支持的全部。' },
-    // ── 看视频用的侧车设置（2026-11-10）──
-    // 放在这里是因为控制台只有「链接解析」页和侧车有关；实际生效的是 sidecar 进程。
+    // 侧车设置在「侧车运维」集中显示；保留本插件原存储键及同步职责。
     biliCookie: {
-      type: 'str', default: '', group: '链接解析', section: '看视频（侧车）', secret: true,
+      type: 'str', default: '', group: '侧车运维', section: '视频登录与附加内容', secret: true,
       label: 'B 站 cookie（可选，用于读字幕）',
       hint: '不填也能用：画面抽帧、简介、评论都不需要登录。填了才解锁 B 站字幕（字幕轨只对登录用户开放）。\n'
         + '⚠️ 用自己账号的 cookie 有风控风险（机器人 7×24 跑），建议用小号；不填不影响任何现有功能。\n'
         + '格式：浏览器里复制的 `SESSDATA=xxx; bili_jct=yyy; buvid3=zzz` 一整串即可，保存后写进侧车的 cookies.console.txt，只回显占位符。',
     },
     extras: {
-      type: 'bool', default: true, group: '链接解析', section: '看视频（侧车）', label: '读简介和评论',
+      type: 'bool', default: true, group: '侧车运维', section: '视频登录与附加内容', label: '读简介和评论',
       hint: '开（默认）：B 站视频的简介、分P章节、热门评论会和抽帧一起交给模型。**不需要登录**，开源用户开箱可用。',
     },
     extrasDanmaku: {
-      type: 'bool', default: false, group: '链接解析', section: '看视频（侧车）', label: '再加上弹幕样本',
+      type: 'bool', default: false, group: '侧车运维', section: '视频登录与附加内容', label: '再加上弹幕样本',
       hint: '默认关。弹幕多是「哈哈哈」这类反应，对「讲了什么」帮助有限，还可能带偏。',
     },
   },

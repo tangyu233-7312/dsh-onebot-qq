@@ -444,26 +444,25 @@ const PROMPT_TEXT_CONTROLS = PROMPT_TEXT_DEFS.map((def) => ({
 /** @typedef {{id:string,group:string,label:string,hint?:string,confirm?:{title?:string,okLabel?:string},hidden?:boolean}} ActionDef */
 export const ACTIONS = [
   // ── 侧车（解析 / 看视频的外部服务，需要 sidecar-control 插件）──────
-  // 2026-10-30：放「链接解析」页底部，不放「运维」页 —— 用户找侧车就是在那一页找的，
-  // 放运维页会以为"按钮没了"（实测问了两遍）。onGroup:true = 长在配置页底部。
+  // 与服务配置、视频登录态统一放在「侧车运维」。onGroup:true = 长在配置页底部。
   // 按钮的实现在 admin/endpoints.js 的 action()，那边调 kernel.state.sidecar
   // （插件在 setup 里把自己的控制器挂上去）。插件没启用时点了会明确说"未安装"。
   {
-    id: 'sidecar-status', group: '链接解析', onGroup: true, label: '🩺 侧车状态',
+    id: 'sidecar-status', group: '侧车运维', onGroup: true, label: '🩺 侧车状态',
     hint: '解析侧车（默认 127.0.0.1:3972）在不在、ffmpeg / yt-dlp 能不能用。'
       + '「链接解析」和「看视频」都靠它，侧车不在时这两个功能会降级但聊天不受影响。',
   },
   {
-    id: 'sidecar-start', group: '链接解析', onGroup: true, label: '▶️ 启动侧车',
+    id: 'sidecar-start', group: '侧车运维', onGroup: true, label: '▶️ 启动侧车',
     hint: '把侧车拉起来（独立进程，关掉 DSH 不会带走它）。启动要 2-3 秒，之后点「侧车状态」确认。',
   },
   {
-    id: 'sidecar-stop', group: '链接解析', onGroup: true, label: '⏹ 停止侧车',
+    id: 'sidecar-stop', group: '侧车运维', onGroup: true, label: '⏹ 停止侧车',
     hint: '只停「由插件拉起来」的那个侧车。手动启动的（start.bat / 双击窗口）请自己关掉那个窗口。',
     confirm: { title: '⚠️ 确认停止侧车？', okLabel: '确认停止' },
   },
   {
-    id: 'sidecar-restart', group: '链接解析', onGroup: true, label: '↻ 重启侧车',
+    id: 'sidecar-restart', group: '侧车运维', onGroup: true, label: '↻ 重启侧车',
     hint: '停掉再拉起来。改过 sidecar.config.json（端口 / 上限 / 代理）之后用它生效。',
   },
 
@@ -925,7 +924,7 @@ const GROUP_ORDER = ['运维', '侧车运维', '群聊', '人设与语气', '提
 const SECTION_OF = {
   群聊: '群设置',
   入群欢迎: '入群欢迎',
-  侧车运维: '侧车运维（解析/看视频的外部服务）', // 侧车自己的控件组；它和 OneBot 连接各有一块，别同名
+  侧车运维: '服务与启动',
   'OneBot 连接': 'OneBot 连接',
   消息设置: '消息设置',
   唤醒: '唤醒',

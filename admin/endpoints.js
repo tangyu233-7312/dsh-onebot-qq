@@ -548,7 +548,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       !vrOn ? '这个插件被关掉了'
         : (sidecarUp ? `侧车在线（${sc?.url || '127.0.0.1:3972'}），受「叫它才看」限制`
           : `侧车不可达：${sidecarWhy}。装包自带 sidecar，但要在控制台把「侧车目录」指过去并启动`),
-      '文件与图片 → 群里的视频；侧车在 运维 → 侧车运维')
+      '文件与图片 → 群里的视频；侧车在 侧车运维')
 
     const videoLink = pcfg('video-link-read')
     const vlOn = videoLink.enabled !== false
@@ -1262,7 +1262,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     if (!id) throw new Error('action 需要 id')
     if (!ACTIONS.some((a) => a.id === id)) throw new Error(`未知动作：${id}`)
 
-    // ── 侧车运维（按钮在「运维」页）──────────────────────────
+    // ── 侧车运维（按钮在「侧车运维」页）──────────────────────
     // 控制器由 plugins/sidecar-control 在 setup 里挂到 bot.state（=== kernel.state）。
     // 插件没启用时 state.sidecar 是 undefined —— 明确告诉用户，别只说"失败"。
     if (id.startsWith('sidecar-')) {

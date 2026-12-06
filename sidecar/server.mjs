@@ -781,7 +781,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, out)
     }
     if (req.method === 'POST' && url.pathname === '/config') {
-      // 控制台「链接解析」页 → 侧车配置（只允许改这几项；cookie 落盘到 sidecar 目录，不进实例配置）
+      // 控制台「侧车运维」页 → 侧车配置（只允许改这几项；cookie 落盘到 sidecar 目录，不进实例配置）
       const body = await readBody(req)
       const allowed = ['biliCookies', 'subtitle', 'subtitleMaxChars', 'extras', 'extrasComments', 'extrasDanmaku']
       const next = { ...CFG }
