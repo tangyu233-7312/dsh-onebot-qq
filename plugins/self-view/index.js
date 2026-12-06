@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { visibleSelfRows } from '../../platform/self-visibility.js'
 
 /** 留档文件名：group_<群号>.jsonl[.N] / private_<QQ>.jsonl[.N] */
 const ARCHIVE_RE = /^(group|private)_(\d{4,12})\.jsonl(?:\.(\d+))?$/
@@ -123,6 +124,9 @@ export default {
       async execute(args) {
         const a = args || {}
         if (!on()) return { ok: false, reason: '「看自己」功能没开启' }
+        const turn = bot.currentTurn?.()
+        const masterHome = turn?.chatKey === `private:${Number(bot.core?.adminQq)}`
+        if (!masterHome && !String(turn?.chatKey || '').startsWith('group:')) return { ok: false, reason: '这里只能查看本群，跨群概览请回主人私聊' }
         const hours = Math.max(1, Math.min(72, Number(a.hours) || Number(cfg().lookbackHours) || 6))
         const since = Date.now() - hours * 3600 * 1000
         let groups = []
@@ -143,6 +147,7 @@ export default {
         const seen = new Set()
         const out = []
         for (const g of groups) {
+          if (!masterHome && `group:${g.id}` !== turn?.chatKey) continue
           if (seen.has(g.id)) continue
           seen.add(g.id)
           const s = summarizeChat('group:' + g.id, since, Number(cfg().maxLines) || 3)
@@ -173,10 +178,13 @@ export default {
         const log = bot.selfLog
         if (!log || typeof log.recent !== 'function') return { ok: false, reason: '内核没暴露流水账（版本太老）' }
         const lim = Math.max(1, Math.min(50, Number(a.limit) || 20))
+        const turn = bot.currentTurn?.()
+        if (!turn?.chatKey) return { ok: false, reason: '无法确认本轮会话' }
+        const visible = visibleSelfRows(log.recent(200), { chatKey: turn.chatKey, adminQq: bot.core?.adminQq })
         return {
           ok: true,
-          today: log.todayLine(),
-          rows: log.recent(lim),
+          today: log.todayLine({ rows: visible.filter(r => Date.now() - Number(r.ts) < 86400000) }),
+          rows: visible.slice(-lim),
         }
       },
     })

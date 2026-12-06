@@ -38,7 +38,8 @@ function setup(opts = {}) {
   const bot = {
     cfg,
     log: quiet,
-    core: { dataDir: dir, archive: { dir: 'logs/qq_chat' } },
+    core: { dataDir: dir, adminQq: 10001, archive: { dir: 'logs/qq_chat' } },
+    currentTurn: () => ({ chatKey: opts.chatKey || 'private:10001' }),
     onebot: { groupList: async () => (opts.noGroupList ? [] : [{ id: 573100001, name: '摸鱼群' }]) },
     selfLog,
     registerTool(name, def) { tools[name] = def },

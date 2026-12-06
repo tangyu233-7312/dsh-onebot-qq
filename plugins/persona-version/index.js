@@ -215,7 +215,7 @@ export default {
         const header = '<!-- 待改写：' + change + '（基于 ' + cur + ' 生成于 ' + new Date().toISOString() + '） -->\n'
         fs.writeFileSync(file, header + text0, 'utf8')
         if (bot.selfLog && bot.selfLog.append) {
-          bot.selfLog.append({ kind: 'persona', what: '给自己开了一版新人设 ' + name, why: change.slice(0, 100), where: turn && turn.isGroup ? '群' : '私聊' })
+          bot.selfLog.append({ kind: 'persona', what: '给自己开了一版新人设 ' + name, why: change.slice(0, 100), where: turn && turn.isGroup ? '群' : '私聊', chatKey: turn?.chatKey || '' })
         }
         bot.log.info('[人设版本] 新版本 ' + name + '（基于 ' + cur + '）：' + change.slice(0, 60))
         const upgraded = parseVersionName(cur) == null

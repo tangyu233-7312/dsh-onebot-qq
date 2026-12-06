@@ -169,8 +169,8 @@ export function createSelfLog({ dataDir, log = console, keepDays = 7, now = () =
    *       `看·无感想` = 当次没交感想，**只记了标题** —— 别拿它当真看过。
    */
   const INTERESTING = new Set(['watch', 'qzone', 'browse', 'persona'])
-  function todayLine({ max = 6 } = {}) {
-    const rows = readDay().filter((r) => INTERESTING.has(String(r.kind)))
+  function todayLine({ max = 6, rows: source = readDay() } = {}) {
+    const rows = source.filter((r) => INTERESTING.has(String(r.kind)))
     if (!rows.length) return ''
     const parts = rows.slice(-Math.max(1, Number(max) || 6)).map((r) => {
       const w = String(r.where || '')

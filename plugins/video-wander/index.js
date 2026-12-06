@@ -541,7 +541,10 @@ export default {
      * 内核没暴露 selfLog（老副本 / 单测）时静默降级，不影响看视频。
      */
     const logSelf = (entry) => {
-      try { bot.selfLog?.append?.({ kind: 'watch', ...entry }) } catch { /* 记账失败不许影响看视频 */ }
+      try {
+        const turn = bot.currentTurn?.()
+        bot.selfLog?.append?.({ kind: 'watch', ...entry, chatKey: turn?.chatKey || masterTarget() })
+      } catch { /* 记账失败不许影响看视频 */ }
     }
     /** 只有 pacing 主动轮占自主观看额度；被叫或无法识别来源时按 master 处理。 */
     const turnChannelOf = () => {

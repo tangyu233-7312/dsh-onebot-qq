@@ -69,6 +69,7 @@ async function resolveRoute(llm, preferred, env = process.env, ctx = llm?.ctx) {
       }
     } catch { /* 会话未加载或旧宿主没有此投影 → 回退到宿主默认路由 */ }
   }
+  if (preferred?.sessionOnly === true) return null
 
   const dm = serviceOf(ctx, 'agentDefaultModel')
   if (dm && typeof dm.currentSelection === 'function') {
@@ -125,7 +126,7 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
         return { ok: false, text: '', reason: '宿主没有提供 llm 服务（DSH 版本过低或 profile 未加载 dsh-llm）' }
       }
       const route = await resolveRoute(llm, {
-        provider: opts.provider, model: opts.model, sessionId: opts.sessionId,
+        provider: opts.provider, model: opts.model, sessionId: opts.sessionId, sessionOnly: opts.sessionOnly,
       }, env, ctx)
       if (!route) {
         return { ok: false, text: '', reason: '找不到可用的模型路由（宿主未配置默认模型）' }

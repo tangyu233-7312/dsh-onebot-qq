@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-1.1.0.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.0.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -62,6 +62,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | **侧车自动启动** | `sidecar-control.autoStart` 默认关闭 | 配好侧车目录后，可用控制台或主人命令 `/sidecar start` 手动启动，也可开启自动拉起 |
 | **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过模型**的直达命令（群聊默认须在同一条消息 @，可附图/引用图做图生图） |
 | **长期记忆 / 语气守卫** | 按各自开关和作用域工作；长期记忆默认只记私聊 | 各自的模型接口配置；接口调用可能产生费用 |
+| **统一自我 / 相处回顾** | 人格核心每轮自动读取；可分别关闭回顾、表达、情绪与主动判断 | 在当前人设维护短核心；后台有全账号每日预算，见[统一自我与聊天](docs/统一自我与聊天.md) |
 | **联网搜索** | 联网工具行随 preset 启用；能否真的搜到取决于 profile 里的搜索插件 | 引擎 API key（可选，有免 key 引擎），见[联网与搜索](docs/联网与搜索.md) |
 
 **NAS 可以只运行机器人，把语音、唱歌和 silk 转码交给 PC。** 网关、Worker、音色模型和相关 Python 依赖放在计算端；PC QQ 机器人无需启动。配置远端后，合成/翻唱失败会明确返回失败，不在 NAS 重跑或替换音色；silk 转码有独立的本机回退。网关程序不包含在本仓库中。
@@ -84,7 +85,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | 视频理解 | `video-read`、`video-link-read`、`video-wander` | 看视频附件、B 站链接/BV 号、按需或定时观看 |
 | 侧车与解析 | `sidecar-control`、`link-parser` | 侧车状态与启动管理、下载链接媒体 |
 | 语音与唱歌 | `voice` | 语音输出、曲库管理、RVC 翻唱、本机或 PC 网关计算 |
-| 记忆与自我记录 | `long-memory`、`self-view` | 长期记忆整理/衰减/召回、群摘要与跨会话流水账 |
+| 记忆与自我记录 | `long-memory`、`self-view`、`self-continuity` | 长期记忆、带来源的共同经历、账号共用自我、受控表达学习与流水账 |
 | 群与空间 | `group-welcome`、`qzone` | 入群欢迎、QQ 空间日记及发布记录 |
 
 主动接话、合批和静默时段由内核与配置协同处理。内置「蓝色大肥鱼」示例人设和 [人设模板](examples/personas/_模板.md)，可在控制台管理；更换人设及旧会话生效问题见 [使用说明书](docs/使用说明书.md) 和 [维护与交接](docs/维护与交接.md)。
@@ -122,7 +123,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **1.1.0**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.0.0**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

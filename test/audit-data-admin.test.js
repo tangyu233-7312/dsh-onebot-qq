@@ -892,7 +892,11 @@ test('表情提示不吃脚手架标签：上下文里的「[群聊上文]」不
   await waitFor(() => h.ctx._prompts[0], { label: '进模型' })
   const prompt = h.ctx._prompts[0].content.map((c) => c.text).join('\n')
   assert.ok(!prompt.includes('sticker:"群聊"'), '不能用元标签「群聊」点名（它就是"总发同一张"的根因）')
-  assert.ok(prompt.includes('[表情:'), '仍要有表情提示')
+  assert.ok(!prompt.includes('[表情:'), '无具体标签时不硬塞随机表情提示')
+  await emitRaw(h.kernel, groupAtEvent({ text: '这话好阴阳怪气', messageId: 4002 }))
+  await waitFor(() => h.ctx._prompts[1], { label: '相关语境进模型' })
+  assert.match(h.ctx._prompts[1].content.map(c => c.text).join(''), /阴阳怪气/)
+  assert.ok(h.ctx._prompts[1].content.map(c => c.text).join('').includes('[表情:'), '具体标签命中后才提醒')
 })
 
 test('表情挑图轮换：同一个词连发两次不重复（只读模式不写索引也能轮换）', async (t) => {

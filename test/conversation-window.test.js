@@ -248,7 +248,7 @@ test('连续插话保留单轮提醒额度，旧工具异步发图后仍受同�
     // ⚠️ boot() 是浅覆盖，这里必须把 merge/reply 的两个 false 一起写全，否则会退回默认（合批开、主动接话开）。
     pacing: { merge: { enabled: false }, reply: { enabled: false, style: { stickerProbability: 1 } } },
     pluginConfig: {
-      stickers: { offerPercent: 100, offerCooldownMs: 0 },
+      stickers: { offerPercent: 100, offerCooldownMs: 0, contextualOffers: false },
       'persona-voice': { splitReplyEnabled: false, quoteEnforce: false },
       'link-parser': { enabled: false },
     },

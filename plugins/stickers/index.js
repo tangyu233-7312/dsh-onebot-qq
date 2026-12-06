@@ -89,6 +89,8 @@ export default {
     collectGroupsOnly: { type: 'bool', default: true, group: '表情包', label: '只在群里收', hint: '开：只收群聊里的表情；关：私聊里的也收。' },
     offerPercent: { type: 'int', default: 80, min: 0, max: 100, step: 1, unit: '%', group: '表情包', label: '主动想起概率',
       hint: '每轮"提醒它可以发一张"的概率（0=关）；它仍可拒绝 → 实际发出率会低于这个数' },
+    contextualOffers: { type: 'bool', default: true, group: '表情包', label: '只在有语境标签时提醒',
+      hint: '开：聊天内容能匹配具体标签才提醒，不再随机硬塞或在工具回执里催发；模型仍可按需主动挑图。关：恢复旧概率提醒。' },
     offerCooldownMs: { type: 'int', default: 20, min: 0, max: 3600, step: 1, unit: '秒', scale: 1000, group: '表情包', label: '想起冷却',
       hint: '同一会话两次"提醒发表情"的最小间隔' },
     maxPerTurn: { type: 'int', default: 1, min: 1, max: 5, step: 1, group: '表情包', label: '每轮最多几张', hint: '一轮回话最多发几张表情（1 张最自然）。' },
@@ -362,6 +364,8 @@ export default {
       if (ev.wake.kind === 'welcome') return // 入群欢迎轮只发欢迎语，别塞"发表情包"提醒分心
       const pct = Number(cfg.offerPercent) || 0
       if (!(pct > 0) || !ev.isGroup) return // 私聊不主动提醒（想发时仍可自己调工具）
+      const tag = matchContextTag(ev)
+      if (cfg.contextualOffers !== false && !tag) return
       const now = Date.now()
       const cd = cooldownMs()
       if (cd > 0 && now - (offerAt.get(ev.chatKey) || 0) < cd) return
@@ -369,9 +373,8 @@ export default {
       if (!(pool > 0) || Math.random() * 100 >= pct) return // 挑得到才提示（免得模型白跑一趟）
       offerAt.set(ev.chatKey, now)
       // 结合语境：能从最近聊天里对上一个标签就点名，比"随便发一张"更容易被用上
-      const tag = matchContextTag(ev)
       // 记进本轮上下文：send_message 的返回里会再轻推一句（模型更容易顺手带上）
-      ev._scratch.turnExtras = { ...(ev._scratch.turnExtras || {}), stickerOffer: { tag: tag || '' } }
+      ev._scratch.turnExtras = { ...(ev._scratch.turnExtras || {}), stickerOffer: { tag: tag || '', remind: cfg.contextualOffers === false } }
       // 提示要"顺手"，但**不能写成唯一答案**：句式有多条、随机挑（模板一行一个句式，控制台「提示词 → 表情包」可改），
       // 否则模型会把同一句照抄 40 多次、每轮都发同一张（2026-10-26 实测）。
       const offer = tag
@@ -379,7 +382,7 @@ export default {
         : pickVariant(bot.prompt('stickers.offerAny'))
       if (offer) ev.hint.push(offer)
       log.info(`[表情包] 掷骰命中 (${ev.chatKey}, p=${pct}%, 可挑 ${pool} 张${tag ? `, 语境标签=${tag}` : ''}) → 本轮提示「可以发一张」`)
-    })
+    }, { order: 190 })
 
     // ── 入口 ③：工具 send_sticker（一轮最多 maxPerTurn 张；target 取当前 TurnContext，不信模型传） ──
     /**

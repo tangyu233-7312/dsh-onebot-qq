@@ -293,7 +293,7 @@ export function createOrganizer({
     if (cfg.useSessionModel !== false && llm && typeof llm.route === 'function') {
       try {
         const sessionId = String(sessionIdOf(scope) || '').trim()
-        if (sessionId) addRoute(await llm.route({ sessionId }), '会话模型')
+        if (sessionId) addRoute(await llm.route({ sessionId, sessionOnly: true }), '会话模型')
       } catch (e) {
         log(`[long-memory] 读取会话模型失败 ${scope}: ${String(e?.message || e).slice(0, 120)}`)
       }

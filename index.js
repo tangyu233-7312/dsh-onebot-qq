@@ -49,6 +49,7 @@ import { renderText, promptTextValue } from './kernel/prompt-texts.js'
 import { ensureDir, resolveTmpDir, normForCompare } from './platform/paths.js'
 import { DEFAULT_PERSONA_NAME, ensureDefaultPersona } from './platform/persona-seed.js'
 import { newestVersionOf } from './platform/persona-ref.js'
+import { visibleSelfRows } from './platform/self-visibility.js'
 
 const require = createRequire(import.meta.url)
 
@@ -557,6 +558,8 @@ export async function apply(ctx, bundleConfig = {}) {
       if (rec.turnCtx?.wakeKind === 'proactive') pacing.markProactiveSent(rec.target)
       conversation.noteReply(rec)
       archive(rec.target, { dir: 'out', ts: Date.now(), messageId: rec.messageId ?? null, text: rec.text, mode: rec.mode })
+      // 只把实际成功出站交给自我回顾；decorate 阶段还不能算共同经历。
+      kernel.shared.selfContinuity?.onDelivered?.(rec)
     },
   })
   kernel.deliver = deliver
@@ -739,7 +742,7 @@ export async function apply(ctx, bundleConfig = {}) {
           try { out.sticker = await sendSticker({ target: r.target, query: wantSticker, turnCtx }) }
           catch (e) { out.sticker = { ok: false, reason: e.message } }
         }
-      } else if (turnCtx?.stickerOffer && !(Number(turnCtx.stickersSent) > 0) && !(Number(turnCtx.stickerNudged) >= 2)) {
+      } else if (turnCtx?.stickerOffer && turnCtx.stickerOffer.remind !== false && !(Number(turnCtx.stickersSent) > 0) && !(Number(turnCtx.stickerNudged) >= 2)) {
         // 本轮掷骰命中过「可以发一张」但还没发 → 在工具返回里轻推一次（模型一定会读到工具结果）
         turnCtx.stickerNudged = (Number(turnCtx.stickerNudged) || 0) + 1
         const tag = String(turnCtx.stickerOffer.tag || '').trim()
@@ -973,7 +976,10 @@ export async function apply(ctx, bundleConfig = {}) {
     if (ev._scratch.selfLogInjected) return
     ev._scratch.selfLogInjected = true
     try {
-      const tl = kernel.selfLog?.todayLine?.() || ''
+      const all = kernel.selfLog?.readDay?.() || []
+      const visible = visibleSelfRows(all, { chatKey: ev.chatKey, adminQq: kernel.adminQq })
+      const tl = kernel.selfLog?.todayLine?.({ rows: visible })
+        || (all.length ? '今天有自己的活动，细节未向本会话公开' : '')
       const me0 = kernel.personaLabel?.() || ''
       // 文案在控制台「提示词 → 我自己的事」：人设标记 / 群里极简一句 / 私聊完整一行
       const who = me0 ? promptText('selfLog.personaTag', { persona: me0 }) + ' ' : ''
@@ -1344,7 +1350,11 @@ export async function apply(ctx, bundleConfig = {}) {
     let sessionId = ''
     try {
       sessionId = await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
-      const makePrompt = (sid) => (ev._scratch.batchEvents || [ev]).map((item, i) => buildPromptText(item, {
+      const makePrompt = (sid) => (ev._scratch.batchEvents || [ev]).map((item, i, batch) => buildPromptText({ ...item,
+        // 合批中的同一人格核心只放一次；各人的话题/引用材料仍保留。
+        hint: i < batch.length - 1 && item._scratch.continuityCore === batch[batch.length - 1]._scratch.continuityCore
+          ? item.hint.filter(hint => hint !== item._scratch.continuityCore) : item.hint,
+      }, {
         greeted: i > 0 || greetedSessions.has(sid),
         quoteText: item._scratch.quoteText || '',
         fileHint: item._scratch.fileHint || '',
@@ -1456,7 +1466,8 @@ export async function apply(ctx, bundleConfig = {}) {
         if (block) ev.historyBlock = block.replace(/^\n+/, '')
       } catch (e) { log.warn(`[主动接话] 拉取群上文失败: ${e.message}`) }
     }
-    if (groupChat) await appendHistory(ev)
+    await pipeline.prepare(ev)
+    if (ev.stopped) return
     ev.turnCtx = createTurnContext(ev)
     // 2026-10-30：给工具留一个"这一轮是谁起的"的标记。
     // watch_video 靠它区分「它自己起的念头（占额度）」和「主人叫的（不占额度）——
