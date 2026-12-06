@@ -30,6 +30,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cqMedia } from '../../platform/cq-file.js'
+import { createModelCatalog } from './models.js'
 
 const pexec = promisify(execFile)
 
@@ -304,10 +305,16 @@ export default {
         + '它只是「原料」，最终音色由 RVC 模型决定。',
     },
     ttsPitch: {
-      type: 'str', default: '2', group: '语音与唱歌',
+      type: 'str', default: '', group: '语音与唱歌',
       section: '语音输出',
       label: '说话变调（半音）',
-      hint: 'RVC 的 pitch。实测 +2 时 f0≈280Hz；每 +1 约 +6%。别超过 +4，会开始失真。',
+      hint: '留空使用所选模型的说话预设；填 0 表示不变调，正负数表示升降半音。',
+    },
+    ttsModelId: {
+      type: 'enum', default: '', group: '语音与唱歌', section: '语音输出', label: '说话 RVC 音色',
+      options: kernel => kernel?.shared?.voiceModels?.options?.() || [{ value: '', label: '沿用原有默认音色' }],
+      helper: kernel => kernel?.shared?.voiceModels?.defaultId?.() || '',
+      hint: '仅控制说话音色。权重、索引与推荐参数由模型清单绑定；离线保留已保存选择。',
     },
     ttsAtempo: {
       type: 'str', default: '1.1', group: '语音与唱歌',
@@ -337,11 +344,16 @@ export default {
       hint: '开：模型可以调 sing 工具点歌。独立开关，关掉不影响语音输出。',
     },
     singPitch: {
-      type: 'str', default: '4', group: '语音与唱歌',
+      type: 'str', default: '', group: '语音与唱歌',
       section: '唱歌',
       label: '唱歌变调（半音）',
-      hint: '实测：女声歌 +4 到顶（+6 的 f0 反而更低，说明超出模型能力）；'
-        + '男声歌 +8 到顶（+12 同样失效）。唱出来偏低就往上涨，但别超这两个数。',
+      hint: '留空使用所选模型的翻唱预设；填 0 表示不变调。适合的变调取决于原唱音域和目标模型。',
+    },
+    singModelId: {
+      type: 'enum', default: '', group: '语音与唱歌', section: '唱歌', label: '翻唱 RVC 音色',
+      options: kernel => kernel?.shared?.voiceModels?.options?.() || [{ value: '', label: '沿用原有默认音色' }],
+      helper: kernel => kernel?.shared?.voiceModels?.defaultId?.() || '',
+      hint: '与说话音色独立。切换只影响新任务，不复用其他音色的翻唱成品。',
     },
     singMaxSeconds: {
       type: 'int', default: 300, min: 30, max: 600, step: 10, group: '语音与唱歌',
@@ -406,7 +418,7 @@ export default {
       type: 'str', default: '', group: '语音与唱歌', section: 'PC 算力网关',
       label: 'PC 算力网关地址',
       hint: '例 http://<PC 的局域网 IP>:9000 。留空 = 只用本机进程（老行为）。\n'
-        + '填了之后：语音和唱歌优先走 PC 计算，**连不上就回落本机**。\n'
+        + '填了之后：语音和唱歌交给 PC；连不上或模型不可用时明确报错，不偷偷替换音色。\n'
         + '⚠️ NAS 没 GPU，本机没有 RVC 时留空等于唱歌不可用。\n'
         + '网关是独立程序，不在本仓库内（见 PC算力网关-20261112/README.md）。',
     },
@@ -474,11 +486,20 @@ export default {
         : path.join(os.homedir(), '.dsh', 'dsh-onebot-qq', 'singing-pack')
     }
     const tmp = () => path.join(os.tmpdir(), 'dsh-qq-voice')
+    const catalog = createModelCatalog({ cfg, dataDir: bot.core?.dataDir || '', rvcDir })
+    if (bot.shared) bot.shared.voiceModels = catalog
+    const selection = kind => catalog.selection(kind)
+    const pitchOf = kind => String(cfg()[kind === 'tts' ? 'ttsPitch' : 'singPitch'] ?? '').trim()
+    const modelRequest = kind => ({
+      modelId: selection(kind),
+      ...(selection(kind) ? {} : { model: String(cfg().singModel || '') }),
+      pitch: pitchOf(kind),
+    })
 
     // ── PC 算力网关（NAS 专用） ─────────────────────────────────────────────
     // NAS 没有 GPU，语音/唱歌的本机进程跑不动。这里给一条「发到 PC 算」的路：
     //   · remoteUrl 留空   → 完全不碰这段，行为与老版本一致；
-    //   · 填了但连不上     → 回落本机进程，并在结果里带上「PC 连不上」的原因；
+    //   · 填了但连不上     → 明确失败，避免在 NAS 上继续重试或换音色；
     //   · 填了且连得上     → 走 PC。
     const remoteCfg = () => String(cfg().remoteUrl || '').trim().replace(/\/+$/, '')
     const remoteTok = () => String(cfg().remoteToken || '').trim()
@@ -555,14 +576,19 @@ export default {
      * 音色模型文件名。**不要写死具体名字**（2026-10-30 改）：
      *   · 功能上：写死意味着换一个音色就得改代码；
      *   · 隐私上：把某人训练的具体模型名放进公开仓库不合适。
-     * 解析顺序：配置 singModel → 扫描 <rvcDir>/voice-models/*.pth 取第一个 → 空。
-     * 同名的 .index 存在就一起带上（提升相似度），没有也不影响。
+     * 新版按 ID 精确读取子目录清单；根目录扫描只为未迁移的旧配置保留。
      */
-    function modelOf() {
+    function modelOf(kind = 'tts') {
+      const selected = selection(kind) || catalog.defaultId()
+      if (selected) {
+        const m = catalog.local().find(m => m.id === selected)
+        if (!m) return { model: '', index: '', error: `所选音色不可用：${selected}` }
+        return { ...m, pitch: pitchOf(kind) || String(m.defaults[kind === 'tts' ? 'ttsPitch' : 'singPitch']) }
+      }
       const explicit = String(cfg().singModel || '').trim()
       if (explicit) {
         const base = explicit.replace(/\.pth$/i, '')
-        return { model: `voice-models/${base}.pth`, index: `voice-models/${base}.index` }
+        return { model: `voice-models/${base}.pth`, index: `voice-models/${base}.index`, pitch: pitchOf(kind) || (kind === 'tts' ? '2' : '4') }
       }
       try {
         const dir = path.join(rvcDir(), 'voice-models')
@@ -570,10 +596,17 @@ export default {
         if (pth) {
           const base = pth.replace(/\.pth$/i, '')
           const hasIndex = fs.readdirSync(dir).some((f) => f === base + '.index')
-          return { model: `voice-models/${pth}`, index: hasIndex ? `voice-models/${base}.index` : '' }
+          return { model: `voice-models/${pth}`, index: hasIndex ? `voice-models/${base}.index` : '', pitch: pitchOf(kind) || (kind === 'tts' ? '2' : '4') }
         }
       } catch { /* 目录不存在 → 没模型 */ }
       return { model: '', index: '' }
+    }
+
+    function modelArgs(m) {
+      const p = m.inference
+      return ['-m', m.model, ...(m.index ? ['--index', m.index] : []), '--pitch', m.pitch,
+        ...(p ? ['--version', p.version, '--f0-method', p.f0_method,
+          '--index-ratio', String(p.index_rate), '--rms-mix-rate', String(p.rms_mix_rate), '--protect', String(p.protect)] : [])]
     }
 
     const keyOf = () => String(cfg().apiKey || '').trim()
@@ -641,10 +674,11 @@ export default {
           text: tts, voice: String(cfg().ttsVoice || '冰糖'),
           instruct: String(cfg().ttsInstruct || DEFAULT_INSTRUCT),
           backend: 'mimo-builtin',
+          ...modelRequest('tts'),
         }, { timeoutMs: 20_000 })
         // /tts 是排队接口：先回 job id，要轮询到 done 才有 wav。
         // 之前直接把 job 响应当成 wav 判断，所以永远「没给出 wav」。
-        const rr = enq.ok && enq.job ? await remoteWait(enq.job, { timeoutMs: 90_000 }) : enq
+        const rr = enq.ok && enq.job ? await remoteWait(enq.job, { timeoutMs: 600_000 }) : enq
         if (rr.ok && (rr.wav || rr.mp3)) {
           // PC 全包：TTS 合成 + RVC 音色转换都在那边做完（模型也在那边）。
           // 这里只落盘，然后交给 sendAsVoice 转 silk 发出去。
@@ -652,9 +686,9 @@ export default {
           await fsp.writeFile(audioPath, Buffer.from(rr.mp3 || rr.wav, 'base64'))
           return { ok: true, audio: audioPath, via: 'pc' }
         }
-        log.warn?.(`[语音] PC 网关没给出音频：${rr.reason || '未知'}，回落本机`)
+        return { ok: false, reason: rr.result?.reason || rr.reason || 'PC 没给出音频' }
       } else if (remoteCfg()) {
-        log.warn('[语音] PC 算力网关连不上，回落本机 TTS')
+        return { ok: false, reason: 'PC 算力网关离线，未生成语音' }
       }
 
       const t = await runPy(pyTts(), [SCRIPT_TTS, '--json', JSON.stringify({
@@ -672,13 +706,13 @@ export default {
       // tts_say.py 同时会给一份 silk（我们用不上，只要 wav），也删掉
       if (t.silk) fsp.unlink(t.silk).catch(() => {})
       const mp3Out = path.join(dir, `${tag}_rvc.mp3`)
-      const mdl = modelOf()
-      if (!mdl.model) return { ok: false, reason: '没配音色模型：把 <你的音色>.pth（同名 .index 可选）放进 ' + path.join(rvcDir(), 'voice-models') + '，或在控制台「语音与唱歌 → 运维」填「音色模型文件名」' }
+      const mdl = modelOf('tts')
+      if (!mdl.model) return { ok: false, reason: mdl.error || '没有可用音色：请安装模型清单并选择说话音色' }
       const r = await runPy(pyRvc(), [
         'python/rvc-infer.py', 'infer',
-        ...(mdl.model ? ['-m', mdl.model, ...(mdl.index ? ['--index', mdl.index] : [])] : []),
+        ...modelArgs(mdl),
         '-i', wavIn, '-o', mp3Out,
-        '--pitch', String(cfg().ttsPitch || '2'), '--device', 'cuda:0',
+        '--device', 'cuda:0',
       ], { timeoutMs: 300_000 , cwd: rvcDir() })
       fsp.unlink(wavIn).catch(() => {})
       if (!r.ok) return { ok: false, reason: `RVC 失败：${r.error || r.reason}` }
@@ -709,14 +743,13 @@ export default {
       if (remoteCfg() && await remoteAlive()) {
         const rr = await remoteCall('/sing-by-name', {
           query: String(query || ''),
-          pitch: String(cfg().singPitch || 4),
-          model: String(cfg().singModel || ''),
+          ...modelRequest('sing'),
           proxy: (proxyArg(cfg()) || []).join(' '),
         }, { timeoutMs: 20_000 })
         if (rr.ok && rr.job) {
           // 超时给足单首歌的处理时间（下载+RVC 实测约 90 秒），但**必须有上限**——
-          // 不设上限会让群会话一直卡在「深度求索中」。超时后回落本机，不要悬着。
-          const done = await remoteWait(rr.job, { timeoutMs: 240_000 })
+          // 不设上限会让群会话一直卡在等待中；冷启动和 GPU 排队也计入等待时间。
+          const done = await remoteWait(rr.job, { timeoutMs: 900_000 })
           if (done.ok && done.mp3) {
             const dir2 = tmp()
             await fsp.mkdir(dir2, { recursive: true })
@@ -726,12 +759,11 @@ export default {
             return { ok: true, audio: outMp3, name: meta.title || String(query || ''),
                      via: 'pc', ms: meta.ms, fromBili: true }
           }
-          log.warn?.(`[曲库] PC 没唱出来：${(done.result && done.result.reason) || done.reason || '未知'}，回落本机`)
-          // 落到下面的本机逻辑（曲库/B站），不让会话悬着
+          return { ok: false, reason: done.result?.reason || done.reason || 'PC 没唱出来' }
         }
-        log.warn?.(`[曲库] PC 网关没接下这单：${rr.reason || '未知'}，回落本机`)
+        return { ok: false, reason: rr.reason || 'PC 网关没接下任务' }
       } else if (remoteCfg()) {
-        log.warn('[曲库] PC 算力网关连不上，回落本机搜索')
+        return { ok: false, reason: 'PC 算力网关离线，未开始翻唱' }
       }
 
       // ★ BV 号 / B站链接直接下，不走搜索。
@@ -802,39 +834,41 @@ export default {
       const dir = tmp()
       await fsp.mkdir(dir, { recursive: true })
       const out = path.join(dir, `sing-${Date.now()}.mp3`)
-      const mdl = modelOf()
+      const mdl = modelOf('sing')
 
       // 配了 PC 算力网关就先让 PC 算（NAS 上没有 RVC / 没有 GPU）
       if (remoteCfg() && await remoteAlive()) {
         try {
           const buf = await fsp.readFile(hit.file)
-          const fd = new FormData()
-          fd.append('file', new Blob([buf]), path.basename(hit.file))
-          fd.append('pitch', String(cfg().singPitch || '4'))
-          if (mdl.model) fd.append('model', path.basename(mdl.model))
+          const requestModel = modelRequest('sing')
           const resp = await fetch(remoteCfg() + '/sing', {
-            method: 'POST', body: fd, signal: AbortSignal.timeout(600_000),
-            headers: remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {},
+            method: 'POST', body: buf, signal: AbortSignal.timeout(20_000),
+            headers: {
+              'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(path.basename(hit.file)),
+              'X-Model-Id': requestModel.modelId, 'X-Model': requestModel.model || '', 'X-Pitch': requestModel.pitch,
+              ...(remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {}),
+            },
           })
-          const js = await resp.json()
-          if (js.ok && js.audio) {
-            await fsp.writeFile(out, Buffer.from(js.audio, 'base64'))
+          const enq = await resp.json()
+          const js = enq.ok && enq.job ? await remoteWait(enq.job, { timeoutMs: 600_000 }) : enq
+          if (js.ok && js.mp3) {
+            await fsp.writeFile(out, Buffer.from(js.mp3, 'base64'))
             return { ok: true, audio: out, name: path.parse(hit.name).name, via: 'pc', ms: js.ms, fromBili: !!hit.fromBili }
           }
-          log.warn?.(`[唱歌] PC 网关转换失败：${js.reason || js.error || '未知'}，回落本机`)
+          return { ok: false, reason: js.result?.reason || js.reason || js.error || 'PC 转换失败' }
         } catch (e) {
-          log.warn?.(`[唱歌] 连不上 PC 算力网关（${remoteCfg()}）：${e?.cause?.code || e.message}，回落本机`)
+          return { ok: false, reason: `PC 网关转换失败：${e.message}` }
         }
       } else if (remoteCfg()) {
-        log.warn('[唱歌] PC 算力网关连不上，回落本机 RVC')
+        return { ok: false, reason: 'PC 算力网关离线，未开始翻唱' }
       }
 
-      if (!mdl.model) return { ok: false, reason: '没配音色模型，且 PC 算力网关不可用：把 <你的音色>.pth 放进 ' + path.join(rvcDir(), 'voice-models') + '，或在控制台「语音与唱歌 → PC 算力网关」填好地址' }
+      if (!mdl.model) return { ok: false, reason: mdl.error || '没有可用音色：请安装模型清单并选择翻唱音色' }
       const r = await runPy(pyRvc(), [
         'python/rvc-infer.py', 'infer',
-        ...(mdl.model ? ['-m', mdl.model, ...(mdl.index ? ['--index', mdl.index] : [])] : []),
+        ...modelArgs(mdl),
         '-i', hit.file, '-o', out,
-        '--keep-bgm', '--pitch', String(cfg().singPitch || '4'), '--device', 'cuda:0',
+        '--keep-bgm', '--device', 'cuda:0',
       ], { timeoutMs: 600_000 , cwd: rvcDir() })
       if (!r.ok) return { ok: false, reason: `转换失败：${r.error || r.reason}` }
       return { ok: true, audio: out, name: path.parse(hit.name).name, ms: r.elapsedMs, fromBili: !!hit.fromBili }
@@ -1010,13 +1044,13 @@ export default {
         try { songs = fs.readdirSync(songsDir).filter(f => /\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f)).length } catch { /* */ }
         return [
           `语音输出：${ttsOn() ? '开' : '关'}｜唱歌：${singOn() ? '开' : '关'}`,
-          `说话：${c.ttsVoice || '冰糖'} + RVC(${modelOf().model || '未配模型'})，pitch +${c.ttsPitch || 2}，语速 ×${c.ttsAtempo || 1}`,
-          `唱歌：pitch +${c.singPitch || 4}，单首上限 ${c.singMaxSeconds || 300}s，曲库 ${songs} 首`,
+          `说话：${c.ttsVoice || '冰糖'} + RVC(${selection('tts') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('tts') || '模型预设'}，语速 ×${c.ttsAtempo || 1}`,
+          `唱歌：RVC(${selection('sing') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('sing') || '模型预设'}，单首上限 ${c.singMaxSeconds || 300}s，曲库 ${songs} 首`,
           `自动朗读：${c.autoSpeak ? '开' : '关'}`,
           `tts python：${pyTts()}`,
           `rvc python：${pyRvc()}`,
           `MiMo Key：${keyOf() ? '有' : '没有'}`,
-          `音色模型：${modelOf().model || '（没找到 .pth）'}`,
+          `音色：说话与翻唱分别选择，未指定时沿用默认模型`,
         ].join('\n')
       },
     })

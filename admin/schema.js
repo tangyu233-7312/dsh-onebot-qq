@@ -61,6 +61,7 @@ const round6 = (n) => Math.round(n * 1e6) / 1e6
  * 两边都给控件会互相覆盖，所以子插件侧只保留配置、不暴露控件。
  */
 const HIDDEN_PLUGIN_FIELDS = {
+  voice: new Set(['singModel']),
   'persona-voice': new Set(['splitReplyEnabled', 'splitReplyProbability', 'splitReplyMinLen', 'splitReplyDelayMs', 'splitReplyMaxParts']),
   stickers: new Set(['offerPercent']),
 }
@@ -727,7 +728,9 @@ function pluginEntries(kernel) {
         min: fdef.min,
         max: fdef.max,
         step: fdef.step,
-        options: Array.isArray(fdef.options) ? fdef.options : null,
+        options: typeof fdef.options === 'function'
+          ? safeHelper(fdef.options, kernel) || []
+          : (Array.isArray(fdef.options) ? fdef.options : null),
         // hint 可以是函数（与核心项同口径，见 resolveHint）：要提"当前值"的提示词必须现算
         hint: fdef.hint || '',
         text: fdef.text,

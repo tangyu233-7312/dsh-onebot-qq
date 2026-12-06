@@ -898,6 +898,9 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   async function set(payload = {}) {
     const key = toStr(payload.key)
     if (!key) throw new Error('set 需要 key')
+    if (key === 'voice.ttsModelId' || key === 'voice.singModelId') {
+      await safeAsync(() => kernel?.shared?.voiceModels?.refresh?.())
+    }
     const raw = store.read()
     const next = clone(raw)
     const written = writeValue(kernel, key, payload.value, next)
@@ -1719,6 +1722,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const fn = HANDLERS[name]
     if (!fn) return { ok: false, error: `未知控制台端点：${name || '(空)'}（可用：${ENDPOINTS.join(' / ')}）` }
     try {
+      if (name === 'schema') await safeAsync(() => kernel?.shared?.voiceModels?.refresh?.())
       return await fn(isPlainObject(payload) ? payload : {})
     } catch (e) {
       const message = String(e?.message || e)
