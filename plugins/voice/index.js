@@ -1069,22 +1069,33 @@ export default {
     bot.registerCommand?.('voice', {
       permission: 'master',
       description: '语音与唱歌状态自查',
-      async handler() {
+      async handler(ev) {
+        ev.stopped = true
+        ev.stopReason = 'voice:status'
+        if (ev.sender?.isMaster !== true) {
+          await bot.deliver(ev.chatKey, '🙅 这个命令只有主人能用', { noForward: true })
+          return
+        }
         const c = cfg()
+        const remote = Boolean(remoteCfg())
         const songsDir = musicDirOf(cfg(), bot.core)
         let songs = 0
         try { songs = fs.readdirSync(songsDir).filter(f => /\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f)).length } catch { /* */ }
-        return [
+        const lines = [
           `语音输出：${ttsOn() ? '开' : '关'}｜唱歌：${singOn() ? '开' : '关'}`,
+          remote ? '计算端：PC 网关（本机仅请求和投递，模型与音频计算均在 PC）' : '计算端：本机',
           `说话：${c.ttsVoice || '冰糖'} + RVC(${selection('tts') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('tts') || '模型预设'}，语速 ×${c.ttsAtempo || 1}`,
-          `唱歌：RVC(${selection('sing') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('sing') || '模型预设'}，单首上限 ${c.singMaxSeconds || 300}s，曲库 ${songs} 首`,
+          `唱歌：RVC(${selection('sing') || catalog.defaultId() || '原有默认'})，变调 ${pitchOf('sing') || '模型预设'}，单首上限 ${c.singMaxSeconds || 300}s，${remote ? 'PC 曲库未在此统计' : `本机曲库 ${songs} 首`}`,
           `音高检查：${pitchGuardMode() === 'auto' ? '自动防错' : '原始'}`,
           `自动朗读：${c.autoSpeak ? '开' : '关'}`,
-          `tts python：${pyTts()}`,
-          `rvc python：${pyRvc()}`,
-          `MiMo Key：${keyOf() ? '有' : '没有'}`,
+          ...(remote ? ['MiMo Key：由 PC 网关管理'] : [
+            `tts python：${pyTts()}`,
+            `rvc python：${pyRvc()}`,
+            `MiMo Key：${keyOf() ? '有' : '没有'}`,
+          ]),
           `音色：说话与翻唱分别选择，未指定时沿用默认模型`,
-        ].join('\n')
+        ]
+        await bot.deliver(ev.chatKey, lines.join('\n'), { noForward: true })
       },
     })
   },

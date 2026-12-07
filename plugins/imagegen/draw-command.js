@@ -160,7 +160,8 @@ export function registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, fail
       try {
         const r = await runGenerate(
           { prompt: finalPrompt, target: ev.chatKey, image: refs.length ? refs : undefined, size },
-          { fromCommand: true, masterBypass, skipOptimize: true },
+          { fromCommand: true, masterBypass, skipOptimize: true,
+            sourceTurn: { chatKey: ev.chatKey, isMaster: ev.sender?.isMaster === true, imagePaths: refs } },
         )
         if (r?.blocked) await bot.deliver(ev.chatKey, r.suggestedText || busyText)
       } catch (e) {

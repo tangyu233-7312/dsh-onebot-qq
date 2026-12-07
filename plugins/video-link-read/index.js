@@ -25,6 +25,7 @@
  *   ③ **不搬媒体**：只抽帧给模型看，不往群里发视频（那是 `link-parser` 的活，它开着就它干）。
  */
 import fs from 'node:fs'
+import { requestSidecar } from '../../platform/sidecar-client.js'
 
 const URL_RE = /https?:\/\/[^\s<>"'`，。；、！？（）【】《》「」]+/gi
 
@@ -317,7 +318,7 @@ export default {
       let data = null
       try {
         await bot.shared?.syncVideoSidecar?.(urlOf())
-        const res = await fetch(`${urlOf().replace(/\/+$/, '')}/read`, {
+        const res = await requestSidecar(bot, `${urlOf().replace(/\/+$/, '')}/read`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -394,7 +395,7 @@ export default {
       // 简介 / 章节 / 评论（2026-11-10）：公开信息，不需要登录；弹幕跟随控制台开关
       try {
         if (cfg().extras !== false) {
-          const exRes = await fetch(`${urlOf().replace(/\/+$/, '')}/extras`, {
+          const exRes = await requestSidecar(bot, `${urlOf().replace(/\/+$/, '')}/extras`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ url: hit.url }),

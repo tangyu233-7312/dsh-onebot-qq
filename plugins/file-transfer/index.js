@@ -19,6 +19,8 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isInsidePath } from '../../platform/paths.js'
 import { cqImage } from '../../platform/cq-file.js'
+import { createSourceAccess, isWithinRealDirectory } from './sources.js'
+import { hasQuotedFileRequest, fileReadIdentity } from './read-consent.js'
 
 /** target 只认这两种形态（sendImageTo 的校验口径） */
 const TARGET_RE = /^(group|private):(\d{1,12})$/
@@ -110,9 +112,9 @@ export default {
     },
     downloadPolicy: {
       type: 'enum', default: 'woken', group: '文件与图片', section: '收文件：何时下、多大、几个',
-      label: '什么时候下载入站文件',
-      options: [{ value: 'woken', label: '被叫到时才下（推荐）' }, { value: 'all', label: '过门禁的消息都下' }],
-      hint: '「被叫到时才下」= 只有真正会回复的消息才落盘（群里没叫它的文件不占磁盘）；「都下」= 任何通过门禁的消息都落盘（旧行为，更占磁盘）。',
+      label: '旧版下载策略（兼容）',
+      options: [{ value: 'woken', label: '引用并 @ 后下载（默认）' }, { value: 'all', label: '兼容旧 all（仍须引用并 @）' }],
+      hint: '兼容旧配置保留此项；两种值都必须满足：同条消息原生引用具体文件并原生 @ 机器人，且属于当前会话，才下载和授权本轮读取。群聊、私聊、主人均无豁免。直接发文件不会下载。',
     },
     maxFileMB: {
       type: 'int', default: 20, unit: 'MB', min: 0, max: 500, group: '文件与图片', section: '收文件：何时下、多大、几个',
@@ -128,7 +130,7 @@ export default {
     uploadDir: {
       type: 'str', default: 'qq_uploads', group: '文件与图片', section: '开关与收件目录',
       label: '入站文件目录（文件就存在这儿）',
-      hint: '收到的群文件 / 私聊文件会按「时间戳-原文件名」存进这个**独立目录**。'
+      hint: '原生引用并 @ 后接收的群文件 / 私聊文件会按「时间戳-随机码-原文件名」存进这个**独立目录**。'
         + '\n· 相对路径按数据目录解析，留空 = <数据目录>/qq_uploads；\n'
         + '· 提示里给模型的完整路径就是这里拼出来的，`read_file` 工具**只认这一个目录**；\n'
         + '· 它与配置 / 人设 / 记忆 / 聊天记录分开放，磁盘紧张可以整个换到大盘目录。',
@@ -150,6 +152,7 @@ export default {
 
   setup(bot) {
     const log = bot.log
+    const sources = createSourceAccess(bot.core?.dataDir)
     const cfgNow = () => bot.cfg || {}
     const enabledNow = () => cfgNow().enabled !== false
     const fallbackUploadDir = () => path.join(String(bot.core?.dataDir || '.'), 'qq_uploads')
@@ -176,6 +179,15 @@ export default {
       if (roots.length) return roots
       // 内核注入缺失时（单测/手工装配）的兜底：数据目录 + 临时根
       return [String(bot.core?.dataDir || '.'), String(bot.core?.tmp?.root || '')].filter(Boolean)
+    }
+    // 空间配图沿用这一份目录白名单；它仍须独立检查真实调用来源。
+    if (bot.shared) bot.shared.fileTransfer = { imageRoots: whitelist }
+    const sharedImage = file => {
+      const refs = bot.shared?.imagegen?.isSharedReference
+      const inRefs = typeof refs === 'function' ? refs(file) : isWithinRealDirectory(file, path.join(String(bot.core?.dataDir || '.'), 'qq-refs'))
+      let stickers = path.join(String(bot.core?.dataDir || '.'), 'qq-stickers')
+      try { stickers = bot.shared?.stickerStats?.()?.dir || stickers } catch { /* 库未就绪时仅认默认目录 */ }
+      return inRefs || isWithinRealDirectory(file, stickers)
     }
 
     /**
@@ -228,13 +240,9 @@ export default {
     bot.onDispose?.(() => clearInterval(pruneTimer))
 
     // ── 入站：文件段落盘 ───────────────────────────────────────
-    // 默认「被叫才下」：挂在 before-turn（wake 之后、prompt 之前）—— 没叫它的群聊文件不落盘；
-    // 想回到旧的"过门禁就下"，把「文件与图片 → 什么时候下载文件」调成「都下」（改挂 passive-tap）。
-    const downloadPolicy = () => String(cfgNow().downloadPolicy || 'woken')
-
-    async function handleFiles(ev) {
+    // 只处理内核已经验证同会话的引用附件。直接附件与旧 all 策略均不能绕过。
+    async function handleFiles(ev, files) {
       if (!enabledNow()) return
-      const files = Array.isArray(ev.files) ? ev.files : []
       if (!files.length) return
       const scratch = ev._scratch || (ev._scratch = Object.create(null))
       if (scratch.fileTransferDone) return // 两个阶段都挂着时防重复（热改策略的瞬间）
@@ -265,7 +273,7 @@ export default {
           const buf = await fetchFileBytes(bot, f, {
             groupId: ev.groupId ?? null,
             // 私聊时发送者就是文件所有者；群聊也带上（会话类型判断错时还有一次机会）
-            userId: ev.sender?.qq ?? null,
+            userId: ev._scratch?.replyFileSender ?? ev.sender?.qq ?? null,
             fileHash: f?.fileHash || '',
           })
           if (limitBytes && buf.length > limitBytes) {
@@ -275,6 +283,11 @@ export default {
           }
           const dest = path.join(dir, destName(label))
           fs.writeFileSync(dest, buf)
+          sources.remember(dest, ev.chatKey)
+          const extras = scratch.turnExtras || (scratch.turnExtras = {})
+          const grants = extras.fileReadGrants || (extras.fileReadGrants = [])
+          grants.push({ chatKey: ev.chatKey, messageId: ev.messageId, replyToId: ev.replyToId,
+            files: [fileReadIdentity(dest)] })
           // hint 会原样拼进 prompt：让模型知道"用户发了这个文件、在服务器哪儿"，**并且知道怎么读它**。
           // 没有后半句的后果（2026-11-18）：文件明明落盘了，模型只会说"本鱼没有打开文件的工具"。
           const isZip = /\.zip$/i.test(label)
@@ -292,23 +305,24 @@ export default {
       }
     }
 
-    // 策略 all：任何过门禁的消息都落盘（passive-tap 是 fire-and-forget，不阻塞聊天）
-    bot.on('passive-tap', async (ev) => {
-      if (downloadPolicy() !== 'all') return
-      await handleFiles(ev)
-    })
-
-    // 策略 woken（默认）：被叫到、真正要回复时才落盘（wake 已判定；before-turn 阶段一定会跑，所以这里自己看 wake）
+    // 内核 order:50 完成引用反查；下载及本轮授权必须同时具备原生引用和原生 @。
     bot.on('before-turn', async (ev) => {
-      if (!ev.wake) return // 没被叫醒 = 这条不进模型，文件不落盘
-      if (downloadPolicy() !== 'woken') return
-      await handleFiles(ev)
-    })
+      if (!ev.wake || !enabledNow()) return
+      if (!hasQuotedFileRequest(ev, bot.selfId ?? bot.onebot?.selfId)) {
+        if (ev.files?.length || ev._scratch?.replyFiles?.length) {
+          ev.hint.push('文件未读取：请原生引用具体文件消息，并在同一条消息原生 @ 机器人；群聊、私聊和主人均适用。不能按旧路径读取。')
+        }
+        return
+      }
+      const quoted = ev._scratch?.replyFiles
+      if (!Array.isArray(quoted) || !quoted.length) return
+      await handleFiles(ev, quoted)
+    }, { order: 55 })
 
     // ── 出站：发图工具（引擎会加工具前缀，名字沿用旧工具，人设/指令文件不用改） ──
     bot.registerTool('send_image', {
       description: '把服务器上的本地图片发到 QQ 会话（只能发图，不能发文件）。'
-        + '图片路径必须在白名单目录下；caption 里不要写服务器内部信息。',
+        + '图片路径必须在白名单目录下，且来自当前会话或明确共享的参考图/表情包库；caption 里不要写服务器内部信息。',
       parameters: {
         target: { type: 'string', required: true, description: '会话目标，形如 group:<群号> 或 private:<QQ号>' },
         file: { type: 'string', required: true, description: '服务器上的本地图片绝对路径（必须在白名单目录下）' },
@@ -320,7 +334,12 @@ export default {
         if (!TARGET_RE.test(target)) {
           throw new Error(`target 格式错误: "${target}"，应为 group:<群号> 或 private:<QQ号>`)
         }
+        const turn = bot.currentTurn?.()
+        if (!turn?.chatKey) throw new Error('拿不到可信当前会话，不能发送图片；请重试。')
+        const masterPrivate = turn.isMaster === true && turn.chatKey === `private:${bot.core?.adminQq}`
+        if (!masterPrivate && target !== turn.chatKey) throw new Error('图片只能发送到真实当前会话，不能通过 target 切换目标。')
         const real = resolveAllowedImage(String(args?.file || ''), whitelist())
+        if (!sharedImage(real) && !sources.allows(real, turn)) throw new Error('当前会话没有这张图片的来源权限；请先在本会话发图，或使用共享参考图。')
         const r = await bot.sendMedia(target, cqImage(real), String(args?.text ?? '').trim())
         const messageId = r && typeof r === 'object' ? (r.messageId ?? null) : (r ?? null)
         log.info(`发出图片 ${target} (${real}, id=${messageId ?? '?'})`)

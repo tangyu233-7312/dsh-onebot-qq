@@ -1,7 +1,7 @@
 /**
  * qzone — QQ 空间日记（order 62）
  *
- * 一句话：**一个机器人、一块空间、一天一条**；素材是「一整天所有会话的经历」，不是一个群的一小段。
+ * 一句话：**一个机器人、一块空间、一天一条**；素材可跨群，但不读取私聊原文。
  *
  * 为什么整个重写（2026-10-28）：旧实现把提醒挂在 `before-turn` 的 `ev.wake` 上，而且配额是
  * 「每个群一份」。实战里暴露三件事：
@@ -13,7 +13,7 @@
  * 现在的结构：
  *   · **状态全局**（`qzone-state.json` 的 `days['YYYY-MM-DD']`），一天一条，跨重启保留；
  *   · **定时兜底**：到点（默认 22:30）还没写，就在「空间工作区」会话里推一次当日回顾；
- *   · **素材跨群**：material.js 把当天所有留档 + 各群记忆摘要合成一篇 Markdown，落地可查；
+ *   · **素材跨群**：material.js 把群聊留档 + 各群记忆摘要合成一篇 Markdown，私聊不进入公开素材；
  *   · **一个常驻会话**「空间工作区」：只放行 post/skip/status 三个工具，看得见、聊得着、有历史；
  *   · **能看自己的空间**：feed.js 用机器人自己的 cookie 读最近 N 天说说，避免天天一个调子。
  *
@@ -27,9 +27,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { buildDailyMaterial, localDateOf } from './material.js'
 import { readOwnFeed } from './feed.js'
+import { createSourceAccess, isWithinRealDirectory } from '../file-transfer/sources.js'
 
 const STATE_FILE = 'qzone-state.json'
-const DESK_CHAT_KEY = 'desk:qzone'
+// 旧工作区可能已装入私聊原文；保留旧会话，今后公开回顾另用无旧隐私上下文的新线。
+const DESK_CHAT_KEY = 'desk:qzone-public-v2'
 const DESK_TITLE = '空间工作区'
 const FEED_TTL_MS = 6 * 3600 * 1000
 
@@ -140,7 +142,7 @@ export default {
         return consoleSummary() + '\n\n'
           + '最近几天（新→旧）\n' + recentLines(7) + '\n\n'
           + '给它一块自己的 QQ 空间当日记本：一天一条，写不写由它自己定。\n'
-          + '· 素材是**当天所有会话**的经历（含私聊），不是某一个群。\n'
+          + '· 素材可汇总多个群聊，**不会读取私聊原文**。\n'
           + '· 到点还没写，就在「空间工作区」会话里推一次当日回顾（提醒 ≠ 强制）。\n'
           + '· 那个会话只放行 post_qzone / skip_qzone / qzone_status，碰不到聊天。\n'
           + '· 配图只接受本地绝对路径（表情包库、群友发来的图、生成图都可引用，只读不改）。'
@@ -201,7 +203,7 @@ export default {
     materialMaxChars: {
       type: 'int', default: 60000, min: 5000, max: 200000, step: 5000, group: '空间日记',
       label: '素材总字数上限',
-      hint: '一天所有会话的正文上限，超了从最早的消息开始丢。越大越全，token 也越多。',
+      hint: '群聊素材正文的总上限，不含私聊原文；超了从最早的消息开始丢。越大越全，token 也越多。',
     },
     materialMsgsPerChat: {
       type: 'int', default: 400, min: 20, max: 3000, step: 20, group: '空间日记',
@@ -238,6 +240,8 @@ export default {
   setup(bot) {
     const cfg = () => bot.cfg || {}
     const dataDir = String(bot.core?.dataDir || '')
+    const sources = createSourceAccess(dataDir)
+    const masterPrivate = turn => turn?.isMaster === true && turn.chatKey === `private:${bot.core?.adminQq}`
     // 素材落在「QQ 工作区」里：GUI 侧栏能直接打开看（相对路径按数据目录解析，和内核一致）
     const workspaceRaw = String(bot.core?.dsh?.qqWorkspacePath || 'workspace')
     const workspaceDir = path.isAbsolute(workspaceRaw) ? workspaceRaw : path.join(dataDir, workspaceRaw)
@@ -282,17 +286,26 @@ export default {
     }
 
     /** 配图校验：必须存在；只读引用，不改图库（表情包库里的图也能发） */
-    const checkImage = (p) => {
-      const abs = path.resolve(String(p || '').trim())
-      if (!abs) return { ok: false, msg: '图片路径为空' }
+    const checkImage = (p, turn) => {
+      const raw = String(p || '').trim()
+      if (!raw) return { ok: false, msg: '图片路径为空' }
+      const abs = path.resolve(raw)
       let real = abs
       try { real = fs.realpathSync(abs) } catch { return { ok: false, msg: '图片不存在：' + abs } }
+      if (!fs.statSync(real).isFile()) return { ok: false, msg: '配图必须是普通文件' }
+      const roots = bot.shared?.fileTransfer?.imageRoots?.() || [dataDir, bot.core?.tmp?.root].filter(Boolean)
+      if (!roots.some(root => isWithinRealDirectory(real, root))) return { ok: false, msg: '配图路径必须在图片白名单目录下' }
+      let stickerDir = path.join(dataDir, 'qq-stickers')
+      try { stickerDir = bot.shared?.stickerStats?.()?.dir || stickerDir } catch { /* 库未就绪时仅认默认目录 */ }
+      const inStickers = isWithinRealDirectory(real, stickerDir)
       if (cfg().allowStickers === false) {
-        const stickerReal = (() => { try { return fs.realpathSync(path.join(dataDir, 'qq-stickers')) } catch { return '' } })()
-        if (stickerReal && (real === stickerReal || real.startsWith(stickerReal + path.sep))) {
+        if (inStickers) {
           return { ok: false, msg: '配置里关掉了「引用表情包库」，请换一张图' }
         }
       }
+      const sharedRefs = bot.shared?.imagegen?.isSharedReference
+      const inRefs = typeof sharedRefs === 'function' ? sharedRefs(real) : isWithinRealDirectory(real, path.join(dataDir, 'qq-refs'))
+      if (!inStickers && !inRefs && !sources.allows(real, turn)) return { ok: false, msg: '当前会话没有这张配图的来源权限；请使用本会话图片或明确共享的参考图。' }
       return { ok: true, path: real }
     }
 
@@ -340,7 +353,7 @@ export default {
         if (maxImg === 0 && list.length) return { ok: false, reason: '配置里关掉了配图（最多配图数 = 0）' }
         const paths = []
         for (const p of list.slice(0, maxImg)) {
-          const r = checkImage(p)
+          const r = checkImage(p, bot.currentTurn?.())
           if (!r.ok) return { ok: false, reason: r.msg }
           paths.push(r.path)
         }
@@ -472,7 +485,7 @@ export default {
           limit: limit(),
           remaining: Math.max(0, limit() - d.posted),
           skippedToday: d.skipped === true,
-          skipReason: d.skipReason || '',
+          skipReason: masterPrivate(bot.currentTurn?.()) ? (d.skipReason || '') : '',
           decided: decided(d),
           nudgedAt: d.nudgedAt || 0,
           material: d.material || null,
@@ -535,7 +548,7 @@ export default {
       for (const d of dates.slice().reverse()) {
         const x = all.days[d]
         if (Number(x.posted) > 0 && x.text) out.push('· ' + d + '：' + x.text)
-        else if (x.skipped) out.push('· ' + d + '：（那天没写）' + (x.skipReason ? ' ' + x.skipReason : ''))
+        else if (x.skipped) out.push('· ' + d + '：（那天没写）')
       }
       return out.length ? out.join('\n') : '（最近几天都没写过）'
     }
@@ -753,7 +766,7 @@ export default {
           if (decided(d)) {
             return cmdReply(ev, d.posted > 0
               ? '📔 今天已经写过了（' + d.chars + ' 字）'
-              : '📔 今天已经决定不写了：' + (d.skipReason || '未说原因'), 'qzone')
+              : '📔 今天已经决定不写了' + (masterPrivate({ ...ev.sender, chatKey: ev.chatKey }) ? '：' + (d.skipReason || '未说原因') : ''), 'qzone')
           }
           await cmdReply(ev, scoped
             ? '📔 好，我按这个群今天的事来写写看。'

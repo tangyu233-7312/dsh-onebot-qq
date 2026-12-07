@@ -7,6 +7,7 @@
  */
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
+import { requestSidecar } from '../../platform/sidecar-client.js'
 
 /** 遍历 GIF 数据块而非搜索字节标记；单帧 GIF 不必送侧车。 */
 function animatedGif(buf) {
@@ -63,7 +64,7 @@ export default {
       type: 'bool', default: true, group: '文件与图片', section: '群里的 GIF 动图',
       label: '让模型看 GIF 动图',
       hint: '开：被叫到时把 GIF 抽成多张静态帧，按时间顺序交给 DSH；关：GIF 按普通图片处理。'
-        + '需要侧车在跑（控制台「链接解析」页底部可启动）。',
+        + '需要侧车在跑（控制台「侧车运维」页可启动）。',
     },
     sidecarUrl: {
       type: 'str', default: 'http://127.0.0.1:3972', group: '文件与图片', section: '群里的 GIF 动图',
@@ -136,7 +137,7 @@ export default {
       if (cached?.length) return finish(cached)
       let data
       try {
-        const res = await fetch(sidecarUrl().replace(/\/+$/, '') + '/read', {
+        const res = await requestSidecar(bot, sidecarUrl().replace(/\/+$/, '') + '/read', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({

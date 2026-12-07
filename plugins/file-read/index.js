@@ -24,6 +24,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { isInsidePath } from '../../platform/paths.js'
+import { createSourceAccess } from '../file-transfer/sources.js'
+import { hasCurrentFileGrant } from '../file-transfer/read-consent.js'
 
 /** 单次回给模型的字符上限（再大就截断并说明） */
 const MAX_CHARS = 20000
@@ -151,7 +153,7 @@ export default {
     enabled: {
       type: 'bool', default: true, group: '文件与图片', section: '读文件（read_file）',
       label: '让模型能打开收到的文件',
-      hint: '开：模型可以调 `read_file` 读入站文件的内容（文本直接读，zip 可以先列目录再读里面的文件）。'
+      hint: '开：仅在用户本轮原生引用具体文件并同条原生 @ 后，模型才可调 `read_file` 读取该文件（文本直接读，zip 可以先列目录再读条目）。主人及私聊无豁免。'
         + '关：只能看到路径，读不了内容。**只读**，没有写入 / 删除 / 执行能力。',
     },
     uploadDir: {
@@ -175,6 +177,7 @@ export default {
 
   setup(bot) {
     const log = bot.log
+    const sources = createSourceAccess(bot.core?.dataDir)
     const cfg = () => bot.cfg || {}
     const enabled = () => cfg().enabled !== false
     const maxChars = () => {
@@ -215,11 +218,14 @@ export default {
         throw new Error(`只能读收件箱里的文件（${root}）；这个路径不在里面: ${real}`)
       }
       if (!fs.statSync(real).isFile()) throw new Error(`不是文件: ${real}`)
+      const turn = bot.currentTurn?.()
+      if (!sources.allows(real, turn)) throw new Error('当前会话没有这个文件的来源权限；请在本会话提供文件。')
+      if (!hasCurrentFileGrant(real, turn)) throw new Error('本轮没有这个文件的读取许可：必须原生引用具体文件消息，并在同一条消息原生 @ 机器人；群聊、私聊和主人均无豁免，旧路径不能代替引用。')
       return real
     }
 
     bot.registerTool('read_file', {
-      description: '读取群友发来的文件内容。文本文件（md/txt/json/代码/字幕等）直接返回带行号的正文；'
+      description: '仅在用户本轮原生引用文件消息并同条原生 @ 机器人后读取该被引文件；主人和私聊无豁免，旧路径不可借权。文本文件（md/txt/json/代码/字幕等）直接返回带行号的正文；'
         + '.zip 先列目录（传 zip: true），再用 entry 指定里面某个文件读取。'
         + '路径用消息提示里 `[文件: 路径]` 给的那个，原样传入。只读，不能写、不能删、不能执行。',
       parameters: {

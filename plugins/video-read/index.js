@@ -26,6 +26,7 @@
  * 状态（额度窗口）进 `bot.state.get(chatKey)._scratch`，遵守契约：插件不开全局 Map。
  */
 import fs from 'node:fs'
+import { requestSidecar } from '../../platform/sidecar-client.js'
 
 /**
  * 从原始段里挖视频。
@@ -370,7 +371,7 @@ export default {
       const started = Date.now()
       let data = null
       try {
-        const res = await fetch(`${urlOf().replace(/\/+$/, '')}/read`, {
+        const res = await requestSidecar(bot, `${urlOf().replace(/\/+$/, '')}/read`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({

@@ -278,7 +278,7 @@ export default {
     // ── /quota（主人）：零 token，由可选配额能力渲染人话 ──────────
     define('quota', {
       permission: 'master',
-      description: '查模型线路额度（5小时/每周/每月）',
+      description: '查询已接入的额度源；未接入时返回说明',
       async run(ev) {
         if (await denyUnlessMaster(ev, 'quota')) return
         await reply(ev, await quotaReport(), 'quota')

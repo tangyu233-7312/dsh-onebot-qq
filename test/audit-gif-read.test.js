@@ -11,14 +11,16 @@ const mergeOff = { pacing: { merge: { enabled: false } }, outbound: { groupConte
 const STILL_GIF = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c00000000010001000002024401003b', 'hex')
 const ANIMATED_GIF = Buffer.concat([STILL_GIF.subarray(0, -1), STILL_GIF.subarray(19)])
 
-async function startSidecar(reply) {
+async function startSidecar(reply, token = '') {
   const requests = []
   const server = http.createServer((req, res) => {
     let body = ''
     req.on('data', (chunk) => { body += chunk })
     req.on('end', () => {
-      requests.push({ url: req.url, body: JSON.parse(body) })
+      const authenticated = !token || req.headers['x-token'] === token
+      requests.push({ url: req.url, body: JSON.parse(body), authenticated })
       res.setHeader('content-type', 'application/json')
+      if (!authenticated) { res.writeHead(401); res.end(JSON.stringify({ ok: false, code: 'unauthorized' })); return }
       res.end(JSON.stringify(typeof reply === 'function' ? reply(requests.at(-1)) : reply))
     })
   })
@@ -48,15 +50,19 @@ test('GIF 抽帧按控制台帧数送入 DSH，并保留同消息的普通图片
   const gif = writeBytes(dir, 'motion.jpg', ANIMATED_GIF)
   const png = writeBytes(dir, 'still.png', [0x89, 0x50, 0x4e, 0x47, 0x00])
   const frames = [0, 1, 2].map((n) => writeBytes(dir, 'frame-' + n + '.jpg', [0xff, 0xd8, 0xff, n]))
+  const token = 'EXAMPLE_GIF_TOKEN'
   const sidecar = await startSidecar(() => ({
     ok: true,
     durationSec: 3,
     frames: frames.map((file, index) => ({ path: file, sec: index })),
-  }))
+  }), token)
   t.after(() => sidecar.close())
 
   const h = await bootKernel({
-    config: { ...mergeOff, pluginConfig: { 'gif-read': { sidecarUrl: sidecar.url, frames: 3 } } },
+    config: { ...mergeOff, pluginConfig: {
+      'gif-read': { sidecarUrl: sidecar.url, frames: 3 },
+      'sidecar-control': { sidecarUrl: sidecar.url, token, autoStart: false, prepareConfig: false },
+    } },
   })
   t.after(() => h.dispose())
   const tap = tapInbound(h.kernel)
@@ -67,6 +73,7 @@ test('GIF 抽帧按控制台帧数送入 DSH，并保留同消息的普通图片
   const ev = tap.last()
   assert.equal(sidecar.requests.length, 1)
   assert.equal(sidecar.requests[0].url, '/read')
+  assert.equal(sidecar.requests[0].authenticated, true, '实际HTTP侧车须收到统一x-token')
   assert.deepEqual(fs.readFileSync(sidecar.requests[0].body.url), ANIMATED_GIF)
   assert.equal(sidecar.requests[0].body.frames, 3, '控制台帧数设置应传给侧车')
   assert.equal(sidecar.requests[0].body.framesLong, 3, '短长时长分支均使用 GIF 设置帧数')

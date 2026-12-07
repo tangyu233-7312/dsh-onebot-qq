@@ -2,7 +2,7 @@
  * test/audit-qzone-desk.test.js — 「空间工作区」当日回顾（2026-10-28 重写后的主路径）
  *
  * 覆盖四件事：
- *   · 素材装配：当天**所有会话**（群 + 私聊）都能进素材，格式人可读，落地一份 md
+ *   · 素材装配：仅群聊能进入公开素材，私聊原文不得进入模型或落地材料
  *   · 回顾流程：到点推一条回顾 → 它调 post_qzone(target='desk') → 发出去、状态落盘
  *   · 不写也行：调 skip_qzone(target='desk') → 一个字都不发，但记下理由
  *   · 工作区会话只放行空间三件套（别的工具在入口就被拒）
@@ -40,7 +40,7 @@ const qzoneCfg = (extra = {}) => ({
   pluginConfig: { qzone: { enabled: true, dailyLimit: 1, nudgeHour: 0, ...extra } },
 })
 
-test('素材装配：当天所有会话（群 + 私聊）都在，且落地一份 md', () => {
+test('素材装配：保留跨群素材，私聊原文和标识不得进入公开素材及落地文件', () => {
   const dataDir = tmpDir('qzone-mat')
   seedDay(dataDir)
   const r = buildDailyMaterial({
@@ -49,13 +49,18 @@ test('素材装配：当天所有会话（群 + 私聊）都在，且落地一�
     workspaceDir: path.join(dataDir, 'workspace'),
     date: DAY,
   })
-  assert.equal(r.stats.chats, 3, '两个群 + 一个私聊')
-  assert.equal(r.stats.messages, 5)
+  assert.equal(r.stats.chats, 2, '只有两个群')
+  assert.equal(r.stats.messages, 4)
   assert.match(r.text, /群 573100001/)
   assert.match(r.text, /今天龙放出来了/)
-  assert.match(r.text, /私聊 /, '私聊也要进素材')
+  assert.doesNotMatch(r.text, /私聊 |早点睡|private:/)
   assert.match(r.text, /→\[\d{2}:\d{2}\] 你：/, '机器人自己说的话要能区分')
   assert.ok(fs.existsSync(r.file), '素材要落地成文件，人能直接看')
+  assert.doesNotMatch(fs.readFileSync(r.file, 'utf8'), /私聊 |早点睡|private:/)
+  for (const onlyChatKey of ['', 'private:' + ADMIN_QQ]) {
+    const forced = buildDailyMaterial({ archiveDir: path.join(dataDir, 'logs', 'qq_chat'), workspaceDir: path.join(dataDir, 'workspace'), date: DAY, includePrivate: true, onlyChatKey })
+    assert.doesNotMatch(forced.text, /早点睡|private:/, '旧includePrivate或指定私聊不能放宽公开素材边界')
+  }
 })
 
 test('素材装配：只取当天，前一天的不进素材', () => {
@@ -70,6 +75,29 @@ test('素材装配：只取当天，前一天的不进素材', () => {
   const r = buildDailyMaterial({ archiveDir: dir, memoryFile: path.join(dataDir, 'long-memory', 'memories.jsonl'), workspaceDir: path.join(dataDir, 'workspace'), date: DAY })
   assert.match(r.text, /今天的话/)
   assert.doesNotMatch(r.text, /昨天的话/)
+})
+
+test('公开回顾使用新会话，保留旧映射且不继承旧私聊上下文或内部跳过原因', async () => {
+  const dataDir = tmpDir('qzone-public-isolation')
+  seedDay(dataDir)
+  fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'state', 'sessions.json'), JSON.stringify({ 'desk:qzone': 'legacy-private-context' }))
+  const yesterday = localDateOf(dayRange(DAY).start - 1000)
+  fs.writeFileSync(path.join(dataDir, 'qzone-state.json'), JSON.stringify({ days: { [yesterday]: { skipped: true, skipReason: 'PRIVATE-OLD-REASON' } } }))
+  const env = await bootKernel({ dataDir, config: qzoneCfg({ feedDays: 0 }) })
+  let promptText = ''
+  env.ctx.setPromptHandler(async req => {
+    promptText = req.content[0].text
+    await env.ctx._registeredTools.get('mcp__qq__skip_qzone').execute({ target: 'desk', reason: '合成测试跳过' })
+    env.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end', reason: 'done' })
+  })
+  try {
+    await env.kernel.shared.qzoneDesk.runNow('来源隔离测试')
+    assert.equal(env.kernel.dsh.sessionOf('desk:qzone'), 'legacy-private-context', '不删除或重置旧会话')
+    assert.ok(env.kernel.dsh.sessionOf('desk:qzone-public-v2'))
+    assert.notEqual(env.kernel.dsh.sessionOf('desk:qzone-public-v2'), 'legacy-private-context')
+    assert.doesNotMatch(promptText, /PRIVATE-OLD-REASON|早点睡|私聊 10001/)
+  } finally { env.dispose() }
 })
 
 test('当日回顾：读取素材与配置额度，提醒公开边界，然后写一条', async () => {
@@ -92,6 +120,7 @@ test('当日回顾：读取素材与配置额度，提醒公开边界，然后�
     assert.equal(r.ok, true)
     assert.match(promptText, /【(今天|最近 \d+ 天)的经历】/)
     assert.match(promptText, /今天龙放出来了/)
+    assert.doesNotMatch(promptText, /早点睡|私聊 10001/, '真实回顾入口不得将私聊原文送进发表会话')
     assert.match(promptText, /今天上班了|明天上班了/)
     assert.match(promptText, /skip_qzone/, '要告诉它不写也是一条路')
     assert.match(promptText, /今天已写 0 条，上限 3 条/)

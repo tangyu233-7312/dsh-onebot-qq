@@ -94,6 +94,7 @@ export async function chatComplete(cfg, { system = '', prompt = '' } = {}) {
   const timer = setTimeout(() => ac.abort(new Error('timeout')), c.timeoutMs)
   timer.unref?.()
   let res
+  let raw = ''
   try {
     res = await fetchImpl(url, {
       method: 'POST',
@@ -101,18 +102,18 @@ export async function chatComplete(cfg, { system = '', prompt = '' } = {}) {
       body: JSON.stringify(body),
       signal: ac.signal,
     })
+    // 同一个截止覆盖响应头与响应体；只等到响应头就撤计时器会让慢流永久挂住。
+    raw = await res.text()
   } catch (e) {
-    clearTimeout(timer)
-    const aborted = String(e?.name || '') === 'AbortError' || /abort|timeout/i.test(String(e?.message || ''))
+    const aborted = ac.signal.aborted || String(e?.name || '') === 'AbortError' || /abort|timeout/i.test(String(e?.message || ''))
     return {
       ok: false, text: '', code: aborted ? 'timeout' : 'network',
-      reason: aborted ? `请求超时（${c.timeoutMs}ms）` : `连不上接口：${String(e?.message || e).slice(0, 160)}`,
+      reason: aborted ? `请求超时（${c.timeoutMs}ms）` : `${res ? '接口响应读取失败' : '连不上接口'}：${String(e?.message || e).slice(0, 160)}`,
       ms: Date.now() - t0,
     }
+  } finally {
+    clearTimeout(timer)
   }
-  clearTimeout(timer)
-  let raw = ''
-  try { raw = await res.text() } catch { raw = '' }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`
     try { detail = JSON.parse(raw)?.error?.message || raw.slice(0, 200) || detail } catch { detail = raw.slice(0, 200) || detail }

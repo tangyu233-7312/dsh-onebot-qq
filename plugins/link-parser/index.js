@@ -23,6 +23,7 @@
  */
 
 import { cqImage, cqVideo } from '../../platform/cq-file.js'
+import { requestSidecar } from '../../platform/sidecar-client.js'
 
 /**
  * URL 里不会出现中文/全角符号，直接排除掉：否则 "看 https://b23.tv/xyz，真的" 会把「，真的」吃进链接
@@ -153,7 +154,7 @@ export default {
       const signature = parserUrl + sig
       if (signature === lastPushed) return
       try {
-        const res = await fetch(`${parserUrl}/config`, {
+        const res = await requestSidecar(bot, `${parserUrl}/config`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: sig,
@@ -176,7 +177,7 @@ export default {
       if (!parserUrl) return null
       try {
         await pushSidecarSettings()
-        const res = await fetch(`${parserUrl}/parse`, {
+        const res = await requestSidecar(bot, `${parserUrl}/parse`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ url, session, limit: MAX_ITEMS, ...(bot.shared?.videoSubtitleSettings?.() || {}) }),

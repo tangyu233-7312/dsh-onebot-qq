@@ -1,0 +1,70 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, GROUP_ID, MEMBER_QQ } from './helpers.mjs'
+
+test('文件必须同条原生引用加原生 @，且协议证明属于当前会话', async t => {
+  for (const c of [
+    { label: '同群引用和原生 @', group: true, ok: true },
+    { label: '同私聊引用和原生 @', ok: true },
+    { label: 'all 策略仍须引用和原生 @', group: true, policy: 'all', ok: true },
+    { label: '仅处理被引文件而非当前附件', group: true, direct: true, ok: true },
+    { label: '群仅引用不 @', group: true, at: false },
+    { label: '主人私聊仅引用不 @ 也拒绝', at: false },
+    { label: '只有 @ 无引用', group: true, quote: false, direct: true },
+    { label: '私聊直接附件拒绝', quote: false, direct: true },
+    { label: '文本伪 @ 拒绝', group: true, at: false, fakeAt: true },
+    { label: '@ 其他人拒绝', group: true, at: false, otherAt: true },
+    { label: 'all 策略不豁免主人无引用附件', policy: 'all', quote: false, direct: true },
+    { label: '跨群引用拒绝', group: true, origin: { message_type: 'group', group_id: GROUP_ID + 1 } },
+    { label: '跨私聊引用拒绝', origin: { message_type: 'private', user_id: ADMIN_QQ + 1 } },
+    { label: '无归属文件拒绝', group: true, origin: {} },
+    { label: '冒充群归属的私聊元数据拒绝', group: true, origin: { message_type: 'private', group_id: GROUP_ID } },
+  ]) {
+    await t.test(c.label, async t => {
+      const h = await bootKernel({ config: { pacing: { merge: { enabled: false } },
+        pluginConfig: { 'file-transfer': { downloadPolicy: c.policy || 'woken' }, 'link-parser': { enabled: false } } } })
+      t.after(() => h.dispose())
+      const source = path.join(h.dataDir, 'input.txt')
+      fs.writeFileSync(source, '合成文件：蓝鱼与白云，23+41=64')
+      const origin = c.origin ?? (c.group ? { message_type: 'group', group_id: GROUP_ID } : { message_type: 'private', user_id: ADMIN_QQ })
+      h.kernel.onebot.msgById = async () => ({ ...origin, sender: { user_id: ADMIN_QQ }, raw_message: '[文件消息]',
+        message: [{ type: 'file', data: { name: 'quoted.txt', path: source, size: fs.statSync(source).size } }] })
+      const raw = c.group
+        ? groupAtEvent({ text: (c.fakeAt ? '@测试机器人 ' : '') + '读取引用文件', replyTo: c.quote === false ? null : 7001, userId: MEMBER_QQ, at: c.at !== false })
+        : privateEvent({ text: '读取引用文件' })
+      if (!c.group) {
+        if (c.quote !== false) raw.message.unshift({ type: 'reply', data: { id: '7001' } })
+        if (c.at !== false) raw.message.push({ type: 'at', data: { qq: '999999' } })
+      }
+      if (c.otherAt) raw.message.push({ type: 'at', data: { qq: '888888' } })
+      if (c.direct) raw.message.push({ type: 'file', data: { name: 'current.txt', path: source } })
+      await emitRaw(h.kernel, raw)
+      const inbox = path.join(h.dataDir, 'qq_uploads')
+      const saved = fs.existsSync(inbox) ? fs.readdirSync(inbox) : []
+      assert.equal(saved.length, c.ok ? 1 : 0)
+      if (!c.ok) return
+      assert.match(saved[0], /quoted\.txt$/)
+      const req = h.ctx._prompts[0]
+      assert.ok(req, '合法请求必须进入模型')
+      assert.match(JSON.stringify(req.content), /read_file/)
+      h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
+      h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+      const read = h.ctx._registeredTools.get('mcp__qq__read_file')
+      const exec = { agent: { session: { id: req.sessionId } } }
+      const file = path.join(inbox, saved[0])
+      assert.match((await read.execute({ path: file }, exec)).content, /蓝鱼与白云/)
+      const legacy = path.join(inbox, 'legacy.txt')
+      fs.writeFileSync(legacy, '旧文件')
+      await assert.rejects(read.execute({ path: legacy }, exec), /来源权限|读取许可/)
+      h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end' })
+      await assert.rejects(read.execute({ path: file }, exec), /来源权限|读取许可/)
+      await emitRaw(h.kernel, c.group ? groupAtEvent({ text: '继续读旧文件', messageId: 5002 }) : privateEvent({ text: '继续读旧文件', messageId: 6002 }))
+      const next = h.ctx._prompts.at(-1)
+      h.ctx.emit('session/event', { id: next.sessionId }, { type: 'turn/start' })
+      h.ctx.emit('session/event', { id: next.sessionId }, { type: 'user/message', data: { source: { rpcId: next.requestId } } })
+      await assert.rejects(read.execute({ path: file }, { agent: { session: { id: next.sessionId } } }), /读取许可/)
+    })
+  }
+})

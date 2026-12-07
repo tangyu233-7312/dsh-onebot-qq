@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createServer } from 'node:http'
 
 import { bootKernel, emitRaw, tapInbound, waitFor, ADMIN_QQ, GROUP_ID, privateEvent, groupAtEvent } from './helpers.mjs'
 // 工具执行时「当前是哪条 QQ 线」靠内核的 AsyncLocalStorage；内核不对外导出它，
@@ -29,7 +30,7 @@ import {
 import { createTextCompletion } from '../kernel/llm-text.js'
 import { createStore } from '../plugins/long-memory/store.js'
 import { createOrganizer, buildPrompt, normalizeMemory, archiveFileOf, DEFAULT_ORGANIZE_PROMPT } from '../plugins/long-memory/organize.js'
-import { parseMemoryJson, completionsUrl, normalizeLlmConfig, extractText } from '../plugins/long-memory/relay.js'
+import { parseMemoryJson, completionsUrl, normalizeLlmConfig, extractText, chatComplete } from '../plugins/long-memory/relay.js'
 
 const DAY = 86400 * 1000
 const tmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `lm-${tag}-`))
@@ -277,6 +278,44 @@ test('整理：过截止日期的计划仍提供给状态更新，但标为待�
   })
   assert.match(prompt, /p1: \[stale，已过截止时间\]/)
   assert.match(prompt, /完成 Godot 项目/)
+})
+
+test('整理：实际API输入遵循低于或高于默认值的字符预算并保留最新消息', async t => {
+  for (const budget of [1000, 8000]) await t.test(`maxCharsPerRound=${budget}`, async t => {
+    const dir = tmp('organize-budget')
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const store = createStore({ dir, log: { warn() {} } })
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      dir: 'in', ts: i + 1, messageId: i + 1,
+      text: (i === 0 ? 'OLDEST-DROP-' : i === 11 ? 'LATEST-KEEP-' : `中段消息-${i}-`) + '字'.repeat(900),
+    }))
+    const requests = []
+    const organizer = createOrganizer({
+      store, archiveDirOf: () => path.join(dir, 'archive'), inScope: () => true,
+      cfgOf: () => ({
+        useSessionModel: false, maxMessagesPerRound: 20, maxCharsPerRound: budget,
+        organizePrompt: 'BEGIN-TRANSCRIPT\n{transcript}\nEND-TRANSCRIPT',
+        llmBaseUrl: 'https://example.invalid/v1', llmModel: 'fixture', llmApiKey: 'fixture',
+      }),
+      fetchImpl: async (_url, opts) => {
+        requests.push(JSON.parse(String(opts.body)).messages[0].content)
+        return new Response(JSON.stringify({ choices: [{ message: { content: '[]' } }] }), { status: 200 })
+      },
+    })
+    const result = await organizer.organizeOne({ scope: 'private:10001', rows, dryRun: true })
+    assert.equal(result.ok, true)
+    assert.equal(requests.length, 1, '只向合成API桩发送一次')
+    const match = requests[0].match(/^BEGIN-TRANSCRIPT\n([\s\S]*)\nEND-TRANSCRIPT$/)
+    assert.ok(match, '预算应作用于实际API请求里的对话部分')
+    const transcript = match[1].replace(/^（更早的消息已省略）\n/, '')
+    assert.ok(transcript.length <= budget, `实际对话${transcript.length}字符不得超过配置${budget}`)
+    assert.ok(transcript.length > budget - 1000, '应尽量保留预算内的最新完整消息')
+    assert.doesNotMatch(transcript, /OLDEST-DROP-/)
+    assert.match(transcript, /LATEST-KEEP-/)
+    if (budget > 6000) assert.ok(transcript.length > 6000, '提高预算应能保留超过旧默认6000字符的对话')
+    assert.equal(store.size(), 0, '预览不得写入合成记忆库')
+    assert.equal(store.watermarkOf('private:10001'), 0, '预览不得推进水位')
+  })
 })
 
 test('整理：归一化拒绝空正文 / 抄回来的长文，接受正常条目', () => {
@@ -674,4 +713,45 @@ test('集成：长期计划不会被自动遗忘，无关话题不提，相关�
   const related = lm.recall('private:' + ADMIN_QQ, { text: 'Godot 游戏项目进展' })
   assert.equal(related.hits.some((x) => x.memory.id === plan.id), true)
   assert.equal(lm.store.get(plan.id).lastReinforcedAt, 0, '仅查询历史不会续期')
+})
+
+test('整理接口：响应头和响应体共用截止，正常响应与读体断连如实分类', { timeout: 10000 }, async t => {
+  const response = JSON.stringify({ choices: [{ message: { content: 'OK' } }] })
+  const server = createServer((req, res) => {
+    req.resume()
+    if (req.url.startsWith('/ok/')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(response)
+      return
+    }
+    if (req.url.startsWith('/closed/')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.write('{"choices":')
+      const close = setTimeout(() => res.destroy(), 30)
+      res.on('close', () => clearTimeout(close))
+      return
+    }
+    const headers = setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.write('{"choices":')
+    }, 1500)
+    // 旧实现会等到这里才失败；修复后应在请求开始约5s就中止，不能从响应头重新计时。
+    const close = setTimeout(() => res.destroy(), 6800)
+    res.on('close', () => { clearTimeout(headers); clearTimeout(close) })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const base = `http://127.0.0.1:${server.address().port}`
+  const config = route => ({ baseUrl: base + '/' + route, apiKey: 'synthetic-test', model: 'synthetic-model', timeoutMs: 5000 })
+  const quick = await chatComplete(config('ok'), { prompt: '仅回答OK' })
+  assert.equal(quick.ok, true)
+  assert.equal(quick.text, 'OK')
+  const broken = await chatComplete(config('closed'), { prompt: '合成读体中断' })
+  assert.equal(broken.ok, false)
+  assert.equal(broken.code, 'network', '已收到响应头后的连接中断不能伪装成坏JSON')
+  assert.match(broken.reason, /响应读取失败/)
+  const slow = await chatComplete(config('slow'), { prompt: '合成超时' })
+  assert.equal(slow.ok, false)
+  assert.equal(slow.code, 'timeout')
+  assert.ok(slow.ms >= 4500 && slow.ms < 6500, `响应头和读体应共享5s截止，实际${slow.ms}ms`)
 })

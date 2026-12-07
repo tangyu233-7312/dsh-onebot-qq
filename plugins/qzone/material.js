@@ -2,7 +2,7 @@
  * material.js — 「当日素材」装配（qzone 插件内部模块，不是独立子插件）
  *
  * 为什么单独一层：写说说这件事的**输入**是「今天发生了什么」，而这件事散在三处：
- *   ① 聊天留档 `logs/qq_chat/{group|private}_<号>.jsonl`（当天所有消息，含机器人自己说的）
+ *   ① 群聊留档 `logs/qq_chat/group_<号>.jsonl`（含机器人自己说的；私聊原文不进入公开写作）
  *   ② 本群的长期记忆 `long-memory/memories.jsonl`（只读 group:<群号> 作用域，私聊记忆不进）
  *   ③ 空间里已经发过的说说（由 feed.js 另取）
  * 三处都不属于任何一个 DSH 会话 —— 这正是「会话记忆各自独立、它读不到一整天」的根因。
@@ -183,7 +183,7 @@ function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays) {
  */
 export function buildDailyMaterial({
   archiveDir, memoryFile, workspaceDir, date,
-  msgPerChat = 400, perChatChars = 8000, totalChars = 60000, memoryChars = 1200, includePrivate = true,
+  msgPerChat = 400, perChatChars = 8000, totalChars = 60000, memoryChars = 1200,
   onlyChatKey = '', days = 1, memoryMaxAgeDays = 0,
 } = {}) {
   const day = String(date || localDateOf(Date.now()))
@@ -197,8 +197,8 @@ export function buildDailyMaterial({
   const chats = []
   const only = String(onlyChatKey || '').trim()
   for (const [chatKey, files] of byChat) {
+    if (!chatKey.startsWith('group:')) continue // 公开空间素材不可包含私聊原文，参数也不能放宽
     if (only && chatKey !== only) continue // 只写某一个群："/空间 群聊" 用
-    if (!includePrivate && chatKey.startsWith('private:')) continue
     let rows = []
     for (const f of files) rows = rows.concat(readRows(path.join(String(archiveDir), f), start, end))
     if (!rows.length) continue
@@ -234,7 +234,7 @@ export function buildDailyMaterial({
     sections.push(body.join('\n'))
   }
 
-  const scopeText = only ? '（只看 ' + only + ' 这一段）' : ''
+  const scopeText = only.startsWith('group:') ? '（只看 ' + only + ' 这一段）' : only ? '（公开素材只包含群聊）' : ''
   const rangeText = span > 1 ? '最近 ' + span + ' 天' : '今天'
   const header = [
     '# ' + day + ' · ' + rangeText + '的经历' + scopeText,

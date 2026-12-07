@@ -392,13 +392,15 @@ test('FILE-1 send_image 白名单：外部绝对路径被拒；白名单内文�
   const h = await boot(t, { config: { pluginConfig: { 'file-transfer': { imageWhitelist: [allowDir] } } } })
   const sendImage = h.ctx._registeredTools.get('mcp__qq__send_image')
   assert.ok(sendImage, '应注册 send_image')
+  h.kernel.turnBySession.set('image-master-fixture', { chatKey: `private:${ADMIN_QQ}`, isMaster: true })
+  const exec = { agent: { session: { id: 'image-master-fixture' } } }
   const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-outside-')), 'a.png')
   fs.writeFileSync(outside, 'x')
-  await assert.rejects(() => sendImage.execute({ target: `group:${GROUP_ID}`, file: outside }), /白名单/i)
+  await assert.rejects(() => sendImage.execute({ target: `group:${GROUP_ID}`, file: outside }, exec), /白名单/i)
   const inside = path.join(allowDir, 'ok.png')
   fs.writeFileSync(inside, 'x')
   const before = h.sent.length
-  const r = await sendImage.execute({ target: `group:${GROUP_ID}`, file: inside })
+  const r = await sendImage.execute({ target: `group:${GROUP_ID}`, file: inside }, exec)
   assert.equal(r.ok, true)
   assert.equal(h.sent.length, before + 1, '白名单内图片经唯一出站口发出')
   assert.equal(h.sent.at(-1).kind, 'media')
@@ -411,20 +413,13 @@ test('FILE-2 QQ 只收不发文件：只注册 send_image，没有发文件工�
   assert.equal(names.some((n) => /send_file|upload_file/.test(n)), false)
 })
 
-test('FILE-3 入站文件落盘：文件名带时间戳前缀防覆盖', async (t) => {
+test('FILE-3 引用并原生 @ 后文件落盘：文件名带时间戳前缀防覆盖', async (t) => {
   const h = await boot(t)
   const uploadDir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(uploadDir, { recursive: true })
   fs.writeFileSync(path.join(uploadDir, 'incoming.txt'), 'hello')
   h.kernel.onebot.getFile = async () => ({ file: path.join(uploadDir, 'incoming.txt') })
-  await emitRaw(h.kernel, {
-    post_type: 'message',
-    message_type: 'private',
-    user_id: MEMBER_QQ,
-    message_id: 60,
-    sender: { user_id: MEMBER_QQ, nickname: '网友' },
-    message: [{ type: 'file', data: { file_id: 'f1', name: 'a.txt', file_size: 5, url: '' } }],
-  })
+  await emitQuotedFiles(h, [{ file_id: 'f1', name: 'a.txt', size: 5 }], { id: 60 })
   await sleep(80)
   const saved = fs.readdirSync(uploadDir).filter((n) => n !== 'incoming.txt')
   assert.ok(saved.length >= 1, `入站文件应落盘：${fs.readdirSync(uploadDir).join(',')}`)
@@ -432,18 +427,15 @@ test('FILE-3 入站文件落盘：文件名带时间戳前缀防覆盖', async (
 })
 
 // ── 文件与图片页（file-transfer）新增控制项 ─────────────────────────
-function privateFileEvent(files, { id = 61, qq = MEMBER_QQ } = {}) {
-  return {
-    post_type: 'message',
-    message_type: 'private',
-    user_id: qq,
-    message_id: id,
-    sender: { user_id: qq, nickname: '网友' },
+async function emitQuotedFiles(h, files, { id = 61, qq = MEMBER_QQ } = {}) {
+  h.kernel.onebot.msgById = async () => ({
+    message_type: 'group', group_id: GROUP_ID, user_id: qq, sender: { user_id: qq, nickname: '群友' },
     message: files.map((f) => ({
       type: 'file',
       data: { file_id: f.file_id || 'f', name: f.name, file_size: f.size || 0, url: f.url || '' },
     })),
-  }
+  })
+  await emitRaw(h.kernel, groupAtEvent({ text: '读取这个引用文件', messageId: id, userId: qq, replyTo: id + 1000 }))
 }
 
 test('FILE-4 单个文件大小上限：超限不下载、不落盘，hint 如实说明', async (t) => {
@@ -452,7 +444,7 @@ test('FILE-4 单个文件大小上限：超限不下载、不落盘，hint 如�
   fs.mkdirSync(uploadDir, { recursive: true })
   const big = path.join(h.dataDir, 'big.bin')
   fs.writeFileSync(big, Buffer.alloc(1200 * 1024))
-  await emitRaw(h.kernel, privateFileEvent([{ name: 'big.bin', size: 1200 * 1024, url: big }]))
+  await emitQuotedFiles(h, [{ name: 'big.bin', size: 1200 * 1024, url: big }])
   await sleep(80)
   const hint = (h.tap.last()?.hint || []).join('\n')
   assert.match(hint, /超过上限/)
@@ -466,7 +458,7 @@ test('FILE-5 总开关关闭：不收入站文件、send_image 拒绝发图', as
   const f = path.join(h.dataDir, 'x.txt')
   fs.writeFileSync(f, 'hello')
   h.kernel.onebot.getFile = async () => ({ file: f })
-  await emitRaw(h.kernel, privateFileEvent([{ name: 'x.txt', size: 5 }], { id: 62 }))
+  await emitQuotedFiles(h, [{ name: 'x.txt', size: 5 }], { id: 62 })
   await sleep(80)
   assert.equal(fs.readdirSync(uploadDir).length, 0, '开关关闭时不应落盘')
   const tool = h.ctx._registeredTools.get('mcp__qq__send_image')
@@ -481,11 +473,11 @@ test('FILE-6 单条消息文件数上限：只处理前 N 个并提示', async (
   const src = path.join(h.dataDir, 'src.txt')
   fs.writeFileSync(src, 'x')
   h.kernel.onebot.getFile = async () => ({ file: src })
-  await emitRaw(h.kernel, privateFileEvent([
+  await emitQuotedFiles(h, [
     { name: 'a.txt', size: 1, url: src },
     { name: 'b.txt', size: 1, url: src },
     { name: 'c.txt', size: 1, url: src },
-  ], { id: 63 }))
+  ], { id: 63 })
   await sleep(120)
   assert.equal(fs.readdirSync(uploadDir).length, 2, `应只落盘 2 个，实际 ${fs.readdirSync(uploadDir).length}`)
   const hint = (h.tap.last()?.hint || []).join('\n')
@@ -508,7 +500,7 @@ test('FILE-7 启动清理过期入站文件（保留 keepDays 天，默认 5）'
   assert.equal(fs.existsSync(newFile), true, '未过期的文件应保留')
 })
 
-// ── 下载策略：默认「被叫才下」 ───────────────────────────────────
+// ── 文件授权：同时要求原生引用与原生 @；旧 all 也不能绕过 ──────────
 function groupFileEvent(files, { at = false, id = 64, qq = MEMBER_QQ } = {}) {
   const message = []
   if (at) message.push({ type: 'at', data: { qq: '999999' } })
@@ -543,21 +535,21 @@ test('FILE-8 群聊没叫它 → 默认不下载（被叫才下）', async (t) =
   assert.equal(fs.readdirSync(uploadDir).length, 0, '没叫它的群消息不应下载文件')
 })
 
-test('FILE-9 群里 @ 它 + 文件 → 落盘并写进 hint', async (t) => {
+test('FILE-9 群里引用文件并原生 @ → 落盘并写进 hint', async (t) => {
   const h = await boot(t)
   const uploadDir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(uploadDir, { recursive: true })
   const src = path.join(h.dataDir, 'src.txt')
   fs.writeFileSync(src, 'x')
   h.kernel.onebot.getFile = async () => ({ file: src })
-  await emitRaw(h.kernel, groupFileEvent([{ name: 'y.txt', size: 1, url: src }], { at: true, id: 65 }))
+  await emitQuotedFiles(h, [{ name: 'y.txt', size: 1, url: src }], { id: 65 })
   await sleep(150)
-  assert.equal(fs.readdirSync(uploadDir).length, 1, '被 @ 时应下载文件')
+  assert.equal(fs.readdirSync(uploadDir).length, 1, '引用且原生 @ 时应下载文件')
   const hint = (h.tap.last()?.hint || []).join('\n')
   assert.match(hint, /\[文件: /, 'hint 应告诉模型文件落盘路径')
 })
 
-test('FILE-10 策略改成「过门禁都下」→ 没叫它也落盘（passive-tap）', async (t) => {
+test('FILE-10 旧 all 策略也不能绕过引用和原生 @ 下载文件', async (t) => {
   const h = await boot(t, { config: { pluginConfig: { 'file-transfer': { downloadPolicy: 'all' } } } })
   const uploadDir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(uploadDir, { recursive: true })
@@ -566,7 +558,7 @@ test('FILE-10 策略改成「过门禁都下」→ 没叫它也落盘（passive-
   h.kernel.onebot.getFile = async () => ({ file: src })
   await emitRaw(h.kernel, groupFileEvent([{ name: 'z.txt', size: 1, url: src }], { at: false, id: 66 }))
   await sleep(150)
-  assert.equal(fs.readdirSync(uploadDir).length, 1, '「都下」策略下没叫也会落盘')
+  assert.equal(fs.readdirSync(uploadDir).length, 0, '旧 all 策略下没有引用和原生 @ 也不能下载')
 })
 
 test('WAKE-RECALL 撤回失败：不把 协议端原始报错回显到群里（2026-10-23 事故回归）', async (t) => {
@@ -613,6 +605,7 @@ test('send_message 的 sticker 参数：插件没装/没开 → 如实说被忽�
   const h = await boot(t)
   const send = h.ctx._registeredTools.get('mcp__qq__send_message')
   const turn = { chatKey: `group:${GROUP_ID}` }
+  h.kernel.turnBySession.set('sid-x', turn)
   const r1 = await send.execute({ target: `group:${GROUP_ID}`, text: '正文一句', sticker: '无语' }, { agent: { session: { id: 'sid-x' } } })
   assert.equal(r1.ok, true)
   // 默认 boot 里 stickers 插件在但库是空的：sticker 会说没挑到（不是静默吞掉参数）

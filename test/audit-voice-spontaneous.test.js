@@ -82,6 +82,8 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   })
   const send3 = h3.ctx._registeredTools.get('mcp__qq__send_message')
   h3.ctx.setPromptHandler(async (req) => {
+    h3.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
+    h3.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
     await send3.execute({ target: `group:${GROUP_ID}`, text: '行。东西都留在本机。哪天想接着调再喊咱' }, { agent: { session: { id: req.sessionId } } })
   })
   await emitRaw(h3.kernel, groupAtEvent({ text: '在吗', messageId: 111 }))
@@ -95,6 +97,8 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   })
   const send4 = h4.ctx._registeredTools.get('mcp__qq__send_message')
   h4.ctx.setPromptHandler(async (req) => {
+    h4.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
+    h4.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
     await send4.execute({ target: `group:${GROUP_ID}`, text: '行。东西都留在本机。哪天想接着调再喊咱' }, { agent: { session: { id: req.sessionId } } })
   })
   await emitRaw(h4.kernel, groupAtEvent({ text: '在吗', messageId: 112 }))
@@ -108,6 +112,8 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   })
   const send2 = h2.ctx._registeredTools.get('mcp__qq__send_message')
   h2.ctx.setPromptHandler(async (req) => {
+    h2.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
+    h2.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
     await send2.execute({ target: `group:${GROUP_ID}`, text: '好呀' }, { agent: { session: { id: req.sessionId } } })
   })
   await emitRaw(h2.kernel, groupAtEvent({ text: '在吗', messageId: 102 }))

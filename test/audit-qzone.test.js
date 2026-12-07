@@ -166,11 +166,12 @@ test('qzone_status 反映当天使用情况', async () => {
   }
 })
 
-test('skip：工作区里调用才算「今天不写」', async () => {
-  const { tool, dispose } = await boot()
+test('skip：工作区决定对今天生效，原因仅主人私聊可查看', async () => {
+  const { tool, kernel, dispose } = await boot()
   try {
     await tool('skip_qzone').execute({ target: 'desk', reason: '不想写' })
-    const s = await tool('qzone_status').execute({ target: 'desk' })
+    kernel.turnBySession.set('qzone-master-status', { chatKey: PRIVATE_KEY, isMaster: true })
+    const s = await tool('qzone_status').execute({}, { agent: { session: { id: 'qzone-master-status' } } })
     assert.equal(s.skippedToday, true)
     assert.equal(s.skipReason, '不想写')
     assert.equal(s.decided, true)
@@ -261,14 +262,15 @@ test('配图：不存在的路径直接被拒', async () => {
 })
 
 test('配图：合法路径会作为 images 传给协议端', async () => {
-  const { tool, calls, dataDir, dispose } = await boot()
+  const { tool, calls, dataDir, kernel, dispose } = await boot()
   try {
     const okDir = path.join(dataDir, 'qzone-imgs')
     fs.mkdirSync(okDir, { recursive: true })
     const pic = path.join(okDir, 'diary.png')
     fs.writeFileSync(pic, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
 
-    const r = await tool('post_qzone').execute({ target: GROUP_KEY, content: '配一张图', images: pic })
+    kernel.turnBySession.set('qzone-master-image', { chatKey: PRIVATE_KEY, isMaster: true })
+    const r = await tool('post_qzone').execute({ target: GROUP_KEY, content: '配一张图', images: pic }, { agent: { session: { id: 'qzone-master-image' } } })
     assert.equal(r.ok, true)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].images.length, 1)

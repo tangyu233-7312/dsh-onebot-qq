@@ -687,24 +687,21 @@ export async function apply(ctx, bundleConfig = {}) {
   }
   await attachMappedSessionsToQqWorkspace()
 
-  // ── 取当前 TurnContext（优先 DSH 会话 id → ALS store → target）──
-  // ⚠️ 绝不再"兜底取最后一条活跃线"：两条线并发回合时必然认错线
-  //    （实测：表情包/生图在别的线回合期间拿错 TurnContext，图会发错群）。
-  //    拿不到就返回 null，让需要的工具自己报错让模型重试。
+  // ── 取可信 TurnContext（宿主会话 id 或已绑定的 ALS）──────────
+  // target 只是模型给的投递参数，绝不能用它查活跃线、借用身份或来源权限。
+  // 拿不到就返回 null，让需要当前会话的工具明确拒绝。
   const turnOfSession = (sessionId) => {
     if (!sessionId) return null
-    return kernel.turnBySession.get(String(sessionId)) || null
+    const turn = kernel.turnBySession.get(String(sessionId))
+    return turn && !turn._finished ? turn : null
   }
-  const resolveCurrentTurn = (target, sessionId) => {
-    const bySession = turnOfSession(sessionId)
-    if (bySession) return bySession
+  const resolveCurrentTurn = () => {
     const fromStore = turnStore.getStore()
     if (fromStore && !fromStore._finished) return fromStore
-    if (target && kernel.activeTurns.has(String(target))) return kernel.activeTurns.get(String(target))
     return null
   }
-  /** 工具执行入口专用：按 DSH 会话 id（exec.agent.session.id）认线，认不出再按模型中给的 target */
-  const resolveToolTurn = (exec, target) => resolveCurrentTurn(target, exec?.agent?.session?.id)
+  /** 工具入口只认宿主给出的 session id；缺失或未知时不继承其它调用的上下文。 */
+  const resolveToolTurn = (exec) => turnOfSession(exec?.agent?.session?.id)
 
   // ── 内核自带的 2 个核心工具：send_message 与 recall ───────────
   kernel.toolDefs.set('send_message', {
@@ -722,7 +719,8 @@ export async function apply(ctx, bundleConfig = {}) {
       sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
     },
     async execute(args = {}) {
-      const turnCtx = resolveCurrentTurn(args.target)
+      const turnCtx = resolveCurrentTurn()
+      if (!turnCtx?.chatKey) throw new Error('拿不到可信当前会话，不能发送消息；请从当前 QQ 消息重试。')
       // 串门（主人私聊发到别的群）：本轮消息 ID 属于原会话，跨会话拿来挂引用只会引错/无效
       const crossChat = Boolean(turnCtx?.chatKey && String(args.target) !== String(turnCtx.chatKey))
       const r = await deliver(args.target, args.text, {
@@ -884,9 +882,9 @@ export async function apply(ctx, bundleConfig = {}) {
      * @param {Record<string, unknown>} [vars]
      */
     prompt: (id, vars = {}) => promptText(id, vars),
-    deliver: (target, text, opts = {}) => deliver(target, text, { turnCtx: resolveCurrentTurn(target), ...opts }),
+    deliver: (target, text, opts = {}) => deliver(target, text, { turnCtx: resolveCurrentTurn(), ...opts }),
     sendMedia: (target, cqBody, caption = '') => deliver.media(target, cqBody, caption),
-    currentTurn: (target) => resolveCurrentTurn(target),
+    currentTurn: () => resolveCurrentTurn(),
   }
 
   // `bot.linesPool` / `bot.readWakeWords` / `bot.linesSource` / `bot.wakeSource` 是插件之间共享的能力，落到 kernel.shared 上
@@ -1031,7 +1029,7 @@ export async function apply(ctx, bundleConfig = {}) {
         const qMsg = await onebot.msgById(ev.replyToId)
         if (qMsg) {
           let parsed = extractText(qMsg.message ?? qMsg.raw_message ?? '', onebot.selfId)
-          if (!parsed.text && !parsed.images.length && !parsed.forwards.length && qMsg.raw_message) {
+          if (!parsed.text && !parsed.images.length && !parsed.files.length && !parsed.forwards.length && qMsg.raw_message) {
             parsed = extractText(qMsg.raw_message, onebot.selfId)
           }
           const qSender = senderNameOf(qMsg.sender, qMsg.sender?.user_id ?? qMsg.user_id)
@@ -1040,6 +1038,17 @@ export async function apply(ctx, bundleConfig = {}) {
           if (parsed.images?.length) ev.images.push(...parsed.images.map((image, index) => ({ ...image,
             _mediaSource: { messageId: ev.replyToId, index, at: Number(qMsg.time) * 1000 || ev.time,
               who: qSender, qq: qMsg.sender?.user_id ?? qMsg.user_id ?? '' } })))
+          // QQ 文件通常单独发送；明确引用后才接收，且协议元数据必须证明属于本会话。
+          if (parsed.files?.length) {
+            const sameChat = ev.isGroup
+              ? qMsg.message_type === 'group' && qMsg.group_id != null && String(qMsg.group_id) === String(ev.groupId)
+              : qMsg.message_type === 'private' && String(qMsg.user_id ?? qMsg.sender?.user_id ?? '') === String(ev.sender?.qq)
+            if (sameChat) {
+              ev._scratch.replyFiles = parsed.files
+              ev._scratch.replyFileSender = qMsg.sender?.user_id ?? qMsg.user_id
+            }
+            else ev.hint.push(promptText('file.failed', { name: '引用文件', error: '无法核实附件属于当前会话，请在当前会话重新发送文件' }))
+          }
           // 顺手把被引消息的**原始段**留给插件：文本化之后视频/文件段就没了，
           // 而 video-read 要靠它去抽帧（QQ 里"发视频"和"@它"必然是两条消息，第二条只能引用）。
           // 这里已经调过 msgById，插件不必再打一次同一个接口。
@@ -1105,7 +1114,7 @@ export async function apply(ctx, bundleConfig = {}) {
             if (isMaint) {
               throw new Error(`后台任务不能调用 QQ 工具（${toolName}）`)
             }
-            const turnCtx = resolveToolTurn(exec, args?.target)
+            const turnCtx = resolveToolTurn(exec)
             // 会话认出来了就以"本轮会话"为准：模型把 target 写错（或从旧上文抄来）时别发错群。
             // **唯一例外：主人的私聊**（2026-11-25「串门」）：那里可以指定别的会话当目标。
             //   · 发到别的**群**：默认就允许（群消息公开、有留档）；
@@ -1425,6 +1434,12 @@ export async function apply(ctx, bundleConfig = {}) {
     //    写进 turnCtx.isMaster（2026-12-01，供 imagegen 判定主人免冷却）。反过来就会拿到
     //    "唤醒者一个人是主人"的错误身份，混合批次会被误当成主人轮。
     base.sender = { ...base.sender, isMaster: prepared.every((e) => e.sender?.isMaster === true) }
+    // 只合并各条已由文件插件校验的显式授权，不让合批中的普通接续替别人借权。
+    const fileReadGrants = prepared.flatMap(e => e._scratch?.turnExtras?.fileReadGrants || [])
+    if (fileReadGrants.length) {
+      const extras = base._scratch.turnExtras || (base._scratch.turnExtras = {})
+      extras.fileReadGrants = fileReadGrants
+    }
     base.turnCtx = createTurnContext(base)
     await runTurn(base)
   })

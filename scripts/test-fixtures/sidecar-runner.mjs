@@ -2,10 +2,31 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
+import https from 'node:https'
+import dns from 'node:dns/promises'
+import net from 'node:net'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 
 const listen = http.Server.prototype.listen
+const cdn = http.createServer((_req, res) => res.end('fixture remote video'))
+await new Promise(resolve => listen.call(cdn, 0, '127.0.0.1', resolve))
+dns.lookup = async host => {
+  if (host === 'multimedia.nt.qq.com.cn') return [{ address: '93.184.216.34', family: 4 }]
+  throw new Error('Unexpected external DNS in fixture')
+}
+const request = http.request
+http.request = (url, options, callback) => {
+  const agent = new http.Agent({ keepAlive: false })
+  agent.createConnection = () => net.connect({ host: '127.0.0.1', port: cdn.address().port })
+  return request(url, { ...options, agent }, callback)
+}
+https.request = (url, options, callback) => {
+  // 仅外部HTTPS传输替身改成本地HTTP；生产helper保留原URL、Host和默认TLS校验。
+  const local = new URL(url)
+  local.protocol = 'http:'
+  return http.request(local, options, callback)
+}
 http.Server.prototype.listen = function (...args) {
   this.once('listening', () => process.send?.({ port: this.address().port }))
   // Also cover fallback DEFAULTS without using the production port.
@@ -44,5 +65,7 @@ childProcess.execFile = (command, args, options, callback) => {
   return { kill() {} }
 }
 syncBuiltinESMExports()
-globalThis.fetch = async () => new Response(Buffer.from('fixture remote video'))
+globalThis.fetch = async url => String(url).includes('api.bilibili.com/')
+  ? new Response(JSON.stringify({ code: 0, data: { title: 'fixture', desc: 'fixture authenticated extras', pages: [] } }))
+  : new Response(Buffer.from('fixture remote video'))
 await import('./server.mjs')

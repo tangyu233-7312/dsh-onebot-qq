@@ -6,13 +6,13 @@ import path from 'node:path'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 
-export async function startSidecar(t, { defaults = false } = {}) {
+export async function startSidecar(t, { defaults = false, config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-http-'))
-  for (const file of ['server.mjs', 'subtitle.mjs']) {
+  for (const file of ['server.mjs', 'subtitle.mjs', 'download.mjs']) {
     fs.copyFileSync(new URL('../sidecar/' + file, import.meta.url), path.join(dir, file))
   }
   if (!defaults) fs.writeFileSync(path.join(dir, 'sidecar.config.json'), JSON.stringify({
-    port: 0, host: '127.0.0.1', maxSeconds: 7200,
+    port: 0, host: '127.0.0.1', maxSeconds: 7200, ...config,
   }))
   // Keep the source intact; instrument listening only to discover port 0.
   fs.copyFileSync(new URL('../scripts/test-fixtures/sidecar-runner.mjs', import.meta.url), path.join(dir, 'runner.mjs'))
@@ -41,7 +41,7 @@ export async function startSidecar(t, { defaults = false } = {}) {
     })
     return response.json()
   }
-  return { dir, request, file(seconds) {
+  return { dir, request, logs: () => logs, baseUrl: 'http://127.0.0.1:' + port, file(seconds) {
     const file = path.join(dir, 'video-' + seconds + '.mp4')
     fs.writeFileSync(file, 'fixture video')
     return file

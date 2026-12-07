@@ -111,10 +111,17 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
   ctx.setPromptHandler(async (req) => {
     // 模拟模型：只调一次发消息工具（带敏感内容，验证群聊出口脱敏）
     const sid = req.sessionId
-    await sendTool.execute(
-      { target: `group:${GROUP_ID}`, text: '回复：服务器 198.51.100.42:8444 密码 abc12345' },
-      { agent: { session: { id: sid } } },
-    )
+    // admission 本身不代表模型读到了输入；与宿主一致，先报告实际消费的 requestId。
+    ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
+    ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+    try {
+      await sendTool.execute(
+        { target: `group:${GROUP_ID}`, text: '回复：服务器 198.51.100.42:8444 密码 abc12345' },
+        { agent: { session: { id: sid } } },
+      )
+    } finally {
+      ctx.emit('session/event', { id: sid }, { type: 'turn/end' })
+    }
   })
   assert.ok(fake.pushEvent(fake.groupMessage({ text: '你好，介绍一下你自己', atSelf: true, messageId: 5001 })) > 0, '应推送到已连接的 WS')
 
@@ -136,10 +143,17 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
   ctx._prompts.length = 0
   fake.sent.length = 0
   ctx.setPromptHandler(async (req) => {
-    await sendTool.execute(
-      { target: `private:${ADMIN_QQ}`, text: '私聊原样：198.51.100.42:8444' },
-      { agent: { session: { id: req.sessionId } } },
-    )
+    const sid = req.sessionId
+    ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
+    ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+    try {
+      await sendTool.execute(
+        { target: `private:${ADMIN_QQ}`, text: '私聊原样：198.51.100.42:8444' },
+        { agent: { session: { id: sid } } },
+      )
+    } finally {
+      ctx.emit('session/event', { id: sid }, { type: 'turn/end' })
+    }
   })
   fake.pushEvent(fake.privateMessage({ text: '在吗', messageId: 6001 }))
   await waitFor(() => ctx._prompts[0], { label: '私聊触发模型回合' })

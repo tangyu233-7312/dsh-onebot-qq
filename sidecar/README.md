@@ -38,7 +38,7 @@ node server.mjs
 
 Windows 也可双击运行副本内的 `start.bat`。登录自启脚本为同目录 `install-autostart.ps1`；Linux 可由自己的服务管理器托管。
 
-建议首次将包内侧车复制到实例数据目录中的 sidecar，或部署到专用目录并在控制台设置 sidecarDir。不要直接从 Git 工作区运行：控制台会向运行目录写配置和 Cookie。升级时先备份，只更新代码并保留实例的 sidecar.config.json、cookies*.txt 和本机启动配置。之后通过「侧车运维」相关按钮或主人命令 `/sidecar start` 启动。`autoStart` 默认关闭，开启后由插件检查并尝试拉起；已经交给外部服务管理器时不必重复启用。
+建议首次将包内侧车复制到实例数据目录中的 sidecar，或部署到专用目录并在控制台设置 sidecarDir。不要直接从 Git 工作区运行：控制台会向运行目录写配置和 Cookie。升级时先备份，成套更新运行代码并保留实例的 sidecar.config.json、cookies*.txt 和本机启动配置。当前server.mjs导入同目录download.mjs，至少须同步这两个文件及相应运行依赖，不能沿用只替换server.mjs的旧发布方式。之后通过「侧车运维」相关按钮或主人命令 `/sidecar start` 启动。`autoStart` 默认关闭，开启后由插件检查并尝试拉起；已经交给外部服务管理器时不必重复启用。
 
 默认监听 `http://127.0.0.1:3972`。端口、路径和限额配置在 sidecar.config.json；重启后按配置运行。侧车向机器人返回本地路径，同机或共享文件系统部署最直接；跨机器使用要保证这些路径对机器人同样可读。
 
@@ -50,7 +50,16 @@ curl http://127.0.0.1:3972/health
 
 关注 `ok`、`ffmpeg`、`ffprobe`、`ytdlp` 等字段。HTTP 可达不代表下载、模型看图等完整功能都已验证。健康检查会探测工具可用性，不调用聊天模型或发 QQ 消息。
 
-侧车服务支持 token 与 `x-token` 请求头，但当前机器人调用侧车的插件尚未统一透传该头；直接启用 token 会使相关业务请求返回 401。现阶段不要将“侧车支持鉴权”等同“机器人已兼容”，沿用回环绑定及现有网络隔离；若要启用，先补调用方支持并做健康、抽帧、解析、配置同步的完整回归。
+### 侧车鉴权（可选）
+
+服务端 `sidecar.config.json.token` 非空时，所有侧车路由要求相同的 `x-token`，包括 `/health`。未启用时可使用上面未带鉴权头的请求示例；启用后健康探测也须带该头，不要把401误判为服务未启动。
+
+1. 在控制台“侧车运维”填写 `pluginConfig.sidecar-control.token`，值须与运行副本的服务端token相同；建议单行可打印ASCII。字段为secret，只回显占位符，不把真实值贴进日志、报告或仓库。
+2. 保持sidecar-control插件已装配。gif-read、video-read、video-link-read、video-wander、link-parser的健康、抽帧、附加信息、解析及配置同步请求共用控制器凭据；配置非空token时，业务地址须与控制器 `sidecarUrl` 同源，即URL规范化后的协议、主机和有效端口相同。localhost和127.0.0.1不算同一主机名。
+3. 控制台只配置**客户端**凭据，不自动修改或启用服务端token；服务端配置按部署方式生效。先核对所有业务地址，再按授权启用；不为测试自动改生产token。HTTP上的token仍依赖回环/可信网络，跨不可信网络使用TLS或受控隧道。
+4. API请求一律拒绝HTTP重定向；配置非空token时，跨源会在发送前拒绝，须填写最终地址。控制器未装配时不会从实例磁盘猜读凭据；空token兼容原无鉴权服务，无法据此调用已要求token的服务。
+
+认证只保护机器人到侧车的服务调用；不会将侧车token附到QQ/CDN等媒体来源，不替代下面的下载目标、来源授权或资源预算检查。
 
 ## HTTP 接口
 
@@ -84,17 +93,27 @@ curl http://127.0.0.1:3972/health
 
 ~~~json
 {
-  "url": "https://b23.tv/EXAMPLE",
-  "session": "group:10001",
-  "limit": 3
+  "url": "https://b23.tv/EXAMPLE"
 }
 ~~~
 
-成功返回 `media` 数组，每项包含 kind、path、size；跳过的媒体可见 skipped。它返回媒体路径，实际发 QQ 由插件完成。
+成功返回 `media` 数组，每项包含 kind、path、size；跳过的媒体可见 skipped。它返回媒体路径，实际发 QQ 由插件完成；这不是QQ斜杠命令。旧客户端可仍发送session/limit字段，但当前服务端不据此执行会话授权或数量限制。
 
 ### 错误与鉴权
 
 业务失败通常返回 HTTP 200 与 `ok:false, code, error`，例如 too_long、too_big、busy、download_failed。配置 token 后，鉴权失败返回 401；不存在的接口返回 404。调用方应同时检查 HTTP 状态和响应内容。
+
+### 直链下载的边界
+
+QQ/CDN等HTTP(S)直链由[download.mjs](download.mjs)处理；平台选择按URL的hostname判断，路径或查询参数中的平台名不会把直链切换到yt-dlp。
+
+- 每次重定向重新检查协议、URL无登录凭据、域名精确/点分后缀白名单及该次全部DNS答案；私网、回环、链路本地、共享/保留地址和特殊转换IPv6等拒绝，公网/私网混合答案也拒绝。默认最多3次跳转，合法新CDN仍需核实后加入白名单，不自动放宽。
+- 每跳连接只使用本次已核验地址集合，禁止复用其它连接；保留原Host及HTTPS默认主机名/证书验证，没有新增代理或放宽TLS。此保证不等于真实公网DNS劫持、原生多地址连接和证书行为均已实机验过。
+- 先检查Content-Length，再流式累计字节，受 `maxMb` 限制；无长度响应同样有上限。非identity压缩HTTP响应拒绝。0字节、中断、HTTP错误和超限均返回失败，不先把完整媒体读入内存。
+- 以wx新建目标，既有文件不覆盖；失败或取消时关闭流，按本次文件身份清理半成品，不删除并发换入的其它文件。清理失败返回 `cleanup_failed`，需要检查残留，不能视作已清理成功。
+- `taskTimeoutMs` 在此提供覆盖DNS等待、连接、响应头、各次跳转和响应体的**直链网络阶段**总时限，并支持取消；不能硬撤回系统getaddrinfo，也不能保证卡住的文件I/O被取消。
+
+**覆盖范围有限**：本地文件、B站等平台的yt-dlp、`/extras`出网/整块读取、后续ffprobe与逐帧处理仍是独立路径，没有统一成整个 `/read` 的一个总deadline。本轮直链防线不代表侧车全局SSRF、子进程沙箱或全部资源预算已经解决。保守地址策略也可能不适用于IPv6-only NAT64等部署，需另行验证适配。
 
 ## 配置与排查
 

@@ -49,6 +49,13 @@ export default {
       label: '侧车地址',
       hint: '要跟 sidecar.config.json 的 port 一致。',
     },
+    token: {
+      type: 'str', default: '', secret: true, group: '侧车运维',
+      label: '侧车 token（可选）',
+      hint: '与侧车实例 sidecar.config.json 的 token 完全一致；未启用鉴权时留空。'
+        + '健康、视频、链接解析和设置同步统一使用；所有业务侧车地址须与上面的地址同源（协议、主机、端口一致）。'
+        + '不会自动修改服务端 token；建议使用单行可打印 ASCII，只回显占位符。',
+    },
     sidecarDir: {
       type: 'str', default: 'sidecar', group: '侧车运维',
       label: '侧车目录',
@@ -109,10 +116,26 @@ export default {
     const logInfo = (m) => bot.log.info(`[侧车] ${m}`)
     const logWarn = (m) => bot.log.warn(`[侧车] ${m}`)
 
+    async function sidecarFetch(target, options = {}) {
+      const headers = new Headers(options.headers)
+      headers.delete('x-token')
+      const token = String(cfg().token || '')
+      if (token) {
+        let sameOrigin = false
+        try { sameOrigin = new URL(target).origin === new URL(urlOf()).origin } catch { /* 统一报配置错误，不回显输入 */ }
+        if (!sameOrigin) throw new Error('侧车鉴权地址不同源，请统一侧车运维与业务插件的地址')
+        try { headers.set('x-token', token) }
+        catch { throw new Error('侧车 token 格式无效，请使用单行可打印 ASCII') }
+      }
+      // x-token 不是 fetch 会在跨站跳转时自动移除的标准认证头，任何跳转都拒绝。
+      return fetch(target, { ...options, headers, redirect: 'error' })
+    }
+    if (bot.shared) bot.shared.sidecarFetch = sidecarFetch
+
     async function health() {
       if (!urlOf()) return { up: false, why: '没配地址' }
       try {
-        const r = await fetch(`${urlOf().replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(2500) })
+        const r = await sidecarFetch(`${urlOf().replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(2500) })
         if (!r.ok) return { up: false, why: `HTTP ${r.status}` }
         return { up: true, body: await r.json() }
       } catch (e) {
@@ -442,7 +465,11 @@ export default {
     }
 
     // ── 卸载：只清定时器，不杀侧车（它可能正被别的进程用着） ──
-    const dispose = () => { if (timer) clearInterval(timer); if (bootTimer) clearTimeout(bootTimer) }
+    const dispose = () => {
+      if (timer) clearInterval(timer)
+      if (bootTimer) clearTimeout(bootTimer)
+      if (bot.shared?.sidecarFetch === sidecarFetch) delete bot.shared.sidecarFetch
+    }
     if (typeof bot.onDispose === 'function') bot.onDispose(dispose)
     else bot.onClose?.({ close: dispose })
   },

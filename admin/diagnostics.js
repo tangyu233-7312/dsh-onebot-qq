@@ -20,6 +20,7 @@ import { createRequire } from 'node:module'
 import { validateConfig } from '../kernel/config-store.js'
 import { atomicWriteFileSync } from '../platform/atomic.js'
 import { ensureDir } from '../platform/paths.js'
+import { requestSidecar } from '../platform/sidecar-client.js'
 
 const requirePkg = createRequire(import.meta.url)
 
@@ -395,7 +396,7 @@ async function checkLinkParser(kernel, raw = {}) {
   // 只访问健康端点，不触发解析、下载或消息发送；超时与失败均保留为可选警告。
   let why = ''
   try {
-    const res = await fetch(`${parserUrl.replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(2500) })
+    const res = await requestSidecar(kernel, `${parserUrl.replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(2500) })
     if (!res.ok) why = `HTTP ${res.status}`
     else {
       const body = await res.json()

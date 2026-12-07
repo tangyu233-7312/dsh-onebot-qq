@@ -107,10 +107,11 @@ function pendingRows(rows, watermark) {
 
 /**
  * 拼整理提示词。
- * @param {{scope:string, scopeLabel?:string, rows:object[], promptTemplate?:string, maxMemories?:number, activePlans?:object[]}} o
+ * @param {{scope:string, scopeLabel?:string, rows:object[], transcript?:string, promptTemplate?:string, maxMemories?:number, activePlans?:object[]}} o
  */
-export function buildPrompt({ scope, scopeLabel = '', rows = [], promptTemplate = '', maxMemories = 5, activePlans = [] } = {}) {
+export function buildPrompt({ scope, scopeLabel = '', rows = [], transcript, promptTemplate = '', maxMemories = 5, activePlans = [] } = {}) {
   const tpl = String(promptTemplate || '').trim() || DEFAULT_ORGANIZE_PROMPT
+  const dialogue = transcript === undefined ? toTranscript(rows) : String(transcript)
   const label = scopeLabel || String(scope || '').replace(/^group:/, '群 ').replace(/^private:/, '私聊 ')
   // 用函数替换：聊天正文里出现 `$&` / `$1` 之类不会被 String.replace 当成组引用改写
   const planText = (Array.isArray(activePlans) ? activePlans : []).slice(-20)
@@ -125,7 +126,7 @@ export function buildPrompt({ scope, scopeLabel = '', rows = [], promptTemplate 
     .replace(/\{maxMemories\}/g, () => String(maxMemories))
     .replace(/\{scopeLabel\}/g, () => label)
     .replace(/\{activePlans\}/g, () => planText)
-    .replace(/\{transcript\}/g, () => toTranscript(rows))
+    .replace(/\{transcript\}/g, () => dialogue)
 }
 
 /** 校验并归一模型给出的单条记忆；不合格返回 null。 */
@@ -272,6 +273,7 @@ export function createOrganizer({
     const prompt = buildPrompt({
       scope,
       rows: fresh,
+      transcript,
       promptTemplate: promptOverride || cfg.organizePrompt,
       maxMemories: num(cfg.maxMemoriesPerRound, 5, 1, 20),
       activePlans,

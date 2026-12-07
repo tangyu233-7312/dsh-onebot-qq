@@ -27,6 +27,7 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { subtitleText } from './subtitle.mjs'
+import { downloadHttp } from './download.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const VERSION = '1.0.0'
@@ -383,15 +384,12 @@ async function directDownload(url, outDir) {
   const dest = path.join(outDir, 'source.mp4')
   await fsp.mkdir(outDir, { recursive: true })
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(CFG.taskTimeoutMs) })
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}（QQ 的直链通常带签名且会过期，可能已失效）` }
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (!buf.length) return { ok: false, error: '下载到 0 字节' }
-    if (buf.length > CFG.maxMb * 1048576) return { ok: false, error: `文件 ${mb(buf.length)}MB 超过上限 ${CFG.maxMb}MB` }
-    await fsp.writeFile(dest, buf)
-    return { ok: true, file: dest, size: buf.length }
+    const result = await downloadHttp(url, dest, {
+      allowedHosts: CFG.allowedHosts, maxBytes: Math.floor(CFG.maxMb * 1048576), timeoutMs: CFG.taskTimeoutMs,
+    })
+    return { ok: true, ...result }
   } catch (e) {
-    return { ok: false, error: String(e?.message || e).slice(0, 200) }
+    return { ok: false, code: e?.code || 'download_failed', error: String(e?.message || e).slice(0, 200) }
   }
 }
 
@@ -512,7 +510,9 @@ async function handleRead(body) {
         // 分流：B 站 → yt-dlp（2026-11-10 抖音已下线）；其它直链（QQ CDN 等）→ 直接 fetch。
         // 之前一律走 yt-dlp，"multimedia.nt.qq.com.cn/download?appid=..." 会被当成文件名，
         // Windows 上 ? 非法 → Errno 22。（踩过）
-        const isKnownPlatform = /bilibili\.com|b23\.tv|bili2233\.cn/i.test(url)
+        const sourceHost = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
+        const isKnownPlatform = ['bilibili.com', 'b23.tv', 'bili2233.cn']
+          .some(host => sourceHost === host || sourceHost.endsWith('.' + host))
         let dl
         if (isKnownPlatform) {
           const m = await ytdlpMeta(url)
@@ -527,7 +527,7 @@ async function handleRead(body) {
           log('/read 直链下载（不走 yt-dlp）')
           dl = await directDownload(url, dlDir)
         }
-        if (!dl.ok) return { ok: false, code: 'download_failed', error: dl.error }
+        if (!dl.ok) return { ok: false, code: dl.code || 'download_failed', error: dl.error }
         if (dl.size > CFG.maxMb * 1048576) {
           return { ok: false, code: 'too_big', error: `文件 ${mb(dl.size)}MB 超过上限 ${CFG.maxMb}MB` }
         }

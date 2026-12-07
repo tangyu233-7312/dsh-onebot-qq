@@ -27,6 +27,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { createWatchHistory } from './history.js'
 import { isInsidePath } from '../../platform/paths.js'
+import { requestSidecar } from '../../platform/sidecar-client.js'
 
 const STATE_FILE = 'video-wander-state.json'
 // 状态文件保留多久的「看过」记录。内部闸门，不做成用户项：太小会让去重失效、太大只是多个几百字节
@@ -673,7 +674,7 @@ export default {
       const timeoutMs = Math.max(30000, num(cfg().sidecarTimeoutSec, 300) * 1000)
       try {
         await bot.shared?.syncVideoSidecar?.(base)
-        const res = await fetch(base + '/read', {
+        const res = await requestSidecar(bot, base + '/read', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({

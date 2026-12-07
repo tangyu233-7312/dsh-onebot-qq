@@ -509,7 +509,8 @@ export default {
       description: '看当前会话的长期记忆概况（记了多少条、最早最晚是什么时候）。不跨群或私聊查询。不需要参数。',
       parameters: {},
       async execute() {
-        const scope = String(bot.currentTurn?.()?.chatKey || '')
+        const turn = bot.currentTurn?.()
+        const scope = String(turn?.chatKey || '')
         if (!scope) return { ok: false, reason: '拿不到当前会话（请重试一次）' }
         if (!scopeAllowed(scope)) return { ok: false, total: 0, here: 0, reason: '这个会话不在「存储范围」里' }
         const scoped = store.all().filter((m) => Number(m.forgottenAt) === 0 && m.scope === scope)
@@ -522,7 +523,7 @@ export default {
           oldest: times.length ? agoText(Math.min(...times)) : '',
           newest: times.length ? agoText(Math.max(...times)) : '',
           lastOrganize: st.lastOrganizeAt ? agoText(st.lastOrganizeAt) : '还没整理过',
-          lastError: st.lastError || '',
+          lastError: turn?.isMaster === true && scope === `private:${adminQq()}` ? (st.lastError || '') : '',
         }
       },
     })
@@ -530,24 +531,26 @@ export default {
     // ── 主人命令 ────────────────────────────────────────────────────────
     bot.registerCommand('memory', {
       permission: 'master',
-      description: '长期记忆：/memory status | list [N] | forget <id> | restore <id> | organize',
+      description: '长期记忆：/memory status | list [N] | forget <id> | restore <id> | organize（群内只管理本群；全局管理请主人私聊）',
       async handler(ev, argv = []) {
         const sub = String(argv[0] || 'status').toLowerCase()
         const send = (t) => bot.deliver(ev.chatKey, t)
+        const globalAdmin = ev.sender?.isMaster === true && /^\d+$/.test(adminQq()) && ev.chatKey === `private:${adminQq()}`
+        const visibleRows = () => store.all().filter(m => globalAdmin || m.scope === ev.chatKey)
         try {
           if (sub === 'status') {
-            const all = store.all()
+            const all = visibleRows()
             const alive = all.filter((m) => !Number(m.forgottenAt)).length
             const st = store.statsOrganize()
             const n = normalizeLlmConfig(llmConfigOf(cfgOf())) // 与状态灯同一个取值入口，别再各读各的
             const llm = n.missing.length ? `未配（缺 ${n.missing.join('/')}）` : `${n.cfg.model}`
             await send(`长期记忆：${alive} 条（已忘 ${all.length - alive} 条）｜整理接口 ${llm}｜上次整理 ${
-              st.lastOrganizeAt ? agoText(st.lastOrganizeAt) : '还没跑过'}${st.lastError ? `｜上次失败：${st.lastError.slice(0, 60)}` : ''}`)
+              st.lastOrganizeAt ? agoText(st.lastOrganizeAt) : '还没跑过'}${globalAdmin && st.lastError ? `｜上次失败：${st.lastError.slice(0, 60)}` : ''}`)
             return
           }
           if (sub === 'list') {
             const n = num(argv[1], 10, 1, 50)
-            const rows = store.all().filter((m) => !Number(m.forgottenAt)).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).slice(0, n)
+            const rows = visibleRows().filter((m) => !Number(m.forgottenAt)).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).slice(0, n)
             if (!rows.length) { await send('还没有记忆。'); return }
             await send(rows.map((m) => `${m.id} [${agoText(m.createdAt)}｜${Number(m.importance || 0).toFixed(2)}] ${m.text}`).join('\n'))
             return
@@ -555,11 +558,14 @@ export default {
           if (sub === 'forget' || sub === 'restore') {
             const id = String(argv[1] || '').trim()
             if (!id) { await send(`用法：/memory ${sub} <id>（id 用 /memory list 看）`); return }
+            const row = store.get(id)
+            if (!globalAdmin && row?.scope !== ev.chatKey) { await send('当前会话没有这条记忆的管理权限；跨会话管理请在主人私聊操作。'); return }
             const ok = sub === 'forget' ? store.forget(id, '主人手动') : store.restore(id)
             await send(ok ? `已${sub === 'forget' ? '忘掉' : '恢复'} ${id}` : `没找到 ${id}`)
             return
           }
           if (sub === 'organize') {
+            if (!globalAdmin) { await send('全局记忆整理请在主人私聊执行。'); return }
             await send('开始整理…（跑完我再说一句）')
             const r = await organizer.run({ force: true, reason: 'manual' })
             await send(`整理完成：${r.scopes} 个会话，新增 ${r.added} 条${r.failed.length ? `，失败 ${r.failed.length}` : ''}`)

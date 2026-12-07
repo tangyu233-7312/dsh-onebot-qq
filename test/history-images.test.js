@@ -11,7 +11,7 @@ const GIF = Buffer.concat([STILL.subarray(0, -1), STILL.subarray(19)])
 const OTHER_GIF = Buffer.from(GIF); OTHER_GIF[15] = 55
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4l8AAAAASUVORK5CYII=', 'base64')
 
-async function fixture(t) {
+async function fixture(t, token = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-history-image-'))
   const frames = [0, 1, 2, 3, 4, 5].map((i) => {
     const file = path.join(dir, 'frame' + i + '.jpg')
@@ -23,6 +23,9 @@ async function fixture(t) {
     let text = ''
     req.on('data', (chunk) => { text += chunk })
     req.on('end', () => {
+      if (token && req.headers['x-token'] !== token) {
+        res.writeHead(401, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false, code: 'unauthorized' })); return
+      }
       const body = JSON.parse(text); calls.push(body)
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify({ ok: true, frames: frames.slice(0, body.frames).map((file, i) => ({ path: file, sec: i / 10 })) }))
@@ -34,7 +37,8 @@ async function fixture(t) {
 }
 
 test('群聊与主动接话均读取历史GIF并保留发送者，同图多发送者去重，受2媒体/4画面预算约束', async (t) => {
-  const f = await fixture(t)
+  const token = 'EXAMPLE_HISTORY_GIF_TOKEN'
+  const f = await fixture(t, token)
   for (const proactive of [false, true]) {
     let now = Date.now()
     t.mock.method(Date, 'now', () => now)
@@ -42,7 +46,10 @@ test('群聊与主动接话均读取历史GIF并保留发送者，同图多发�
       pacing: { merge: { enabled: false }, reply: { enabled: proactive, silenceEnabled: true,
         quietEnabled: false, groups: [GROUP_ID],
         minGapMs: 60000, coldSilenceMs: 60000 } },
-      pluginConfig: { 'gif-read': { sidecarUrl: f.url, frames: 6 } },
+      pluginConfig: {
+        'gif-read': { sidecarUrl: f.url, frames: 6 },
+        'sidecar-control': { sidecarUrl: f.url, token, autoStart: false, prepareConfig: false },
+      },
     } })
     const requests = f.calls.length
     const msg = (id, who, qq, url) => ({ message_id: id, time: Math.floor(now / 1000) - 90 + id - 600,

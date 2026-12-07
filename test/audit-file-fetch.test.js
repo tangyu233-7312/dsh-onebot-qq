@@ -1,5 +1,5 @@
 /**
- * audit-file-fetch — 「群里/私聊直接发的文件收不到」这一条链
+ * audit-file-fetch — 引用并原生 @ 后，文件通过 OneBot 句柄回源这一条链
  *
  * 现场（2026-11-18）：私聊发 10 个 .md + 1 个 .zip，机器人回"收不到 url"，日志是
  *   `WARN QQ 文件接收失败 (?): 文件段没有可取的地址（缺 url）` ×11
@@ -27,6 +27,18 @@ import { bootKernel, emitRaw, tapInbound } from './helpers.mjs'
 
 const MEMBER_QQ = 10002
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function emitQuotedFile(h, data, messageId) {
+  const quotedId = messageId + 1000
+  h.kernel.onebot.msgById = async () => ({ message_type: 'private', user_id: MEMBER_QQ,
+    sender: { user_id: MEMBER_QQ, nickname: '网友' },
+    message: [{ type: 'file', data }] })
+  await emitRaw(h.kernel, { post_type: 'message', message_type: 'private', user_id: MEMBER_QQ,
+    message_id: messageId, sender: { user_id: MEMBER_QQ, nickname: '网友' },
+    message: [{ type: 'reply', data: { id: String(quotedId) } },
+      { type: 'at', data: { qq: String(h.kernel.onebot.selfId) } },
+      { type: 'text', data: { text: '读取这个引用文件' } }] })
+}
 
 /** 起一个只回固定文件的本地 http 服务，充当"协议端给的下载直链" */
 async function serveBytes(content) {
@@ -82,14 +94,7 @@ test('FILE-D 容器路径读不到时，靠 getFileUrl 换直链把文件拿回�
   const uploadDir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(uploadDir, { recursive: true })
 
-  await emitRaw(h.kernel, {
-    post_type: 'message',
-    message_type: 'private',
-    user_id: MEMBER_QQ,
-    message_id: 71,
-    sender: { user_id: MEMBER_QQ, nickname: '网友' },
-    message: [{ type: 'file', data: { file: 'H-团队对抗.md', file_id: 'fid-1', file_size: String(content.length) } }],
-  })
+  await emitQuotedFile(h, { file: 'H-团队对抗.md', file_id: 'fid-1', file_size: String(content.length) }, 71)
   await sleep(150)
 
   const saved = fs.readdirSync(uploadDir)
@@ -107,14 +112,7 @@ test('FILE-E 直链下载失败时，如实说"直链取不到"，不再说"缺 
   const uploadDir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(uploadDir, { recursive: true })
 
-  await emitRaw(h.kernel, {
-    post_type: 'message',
-    message_type: 'private',
-    user_id: MEMBER_QQ,
-    message_id: 72,
-    sender: { user_id: MEMBER_QQ, nickname: '网友' },
-    message: [{ type: 'file', data: { file: 'a.md', file_id: 'fid-2', file_size: '10' } }],
-  })
+  await emitQuotedFile(h, { file: 'a.md', file_id: 'fid-2', file_size: '10' }, 72)
   await sleep(200)
   assert.equal(fs.readdirSync(uploadDir).length, 0, '没下到就不许落盘空文件')
 
@@ -132,14 +130,7 @@ test('FILE-F 只有文件名、既没 file_id 也没 url：落不了盘，hint �
   const tap = tapInbound(h.kernel)
   const uploadDir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(uploadDir, { recursive: true })
-  await emitRaw(h.kernel, {
-    post_type: 'message',
-    message_type: 'private',
-    user_id: MEMBER_QQ,
-    message_id: 73,
-    sender: { user_id: MEMBER_QQ, nickname: '网友' },
-    message: [{ type: 'file', data: { file: 'only-name.md' } }],
-  })
+  await emitQuotedFile(h, { file: 'only-name.md' }, 73)
   await sleep(120)
   assert.equal(fs.readdirSync(uploadDir).length, 0)
   const hint = (tap.last()?.hint || []).join('\n')

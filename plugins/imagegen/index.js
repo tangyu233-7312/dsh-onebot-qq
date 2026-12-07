@@ -29,6 +29,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { detectImageMediaType, imagePixelSize, pickImageSizeByRatio } from '../../kernel/format.js'
 import { isInsidePath } from '../../platform/paths.js'
+import { createSourceAccess } from '../file-transfer/sources.js'
 import { cqImage } from '../../platform/cq-file.js'
 import { atomicWriteFileSync } from '../../platform/atomic.js'
 import { DEFAULT_OPTIMIZE_PROMPT, refinePrompt } from './prompt-refine.js'
@@ -262,7 +263,7 @@ async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, downloadTime
  * 为什么必须有：图生图会把文件内容发给第三方中转，不能让人拿任意本地文件（配置/凭据）外流。
  * 根目录 = 配置的参考图/头像目录 + 数据目录 + 平台临时根（内核注入），不写死任何机器路径。
  */
-function resolveAllowedImage(file, cfg, bot) {
+function resolveAllowedImage(file, cfg, bot, sources, turn) {
   const raw = String(file ?? '').trim()
   const dataDir = bot?.core?.dataDir ? String(bot.core.dataDir) : ''
   // 相对路径依次试：参考图目录（最常用）→ 数据目录（list_images 给的相对路径/工作区/上传目录）→ 头像目录
@@ -286,7 +287,14 @@ function resolveAllowedImage(file, cfg, bot) {
     throw new Error(`图片路径必须在白名单目录下（当前白名单：${roots.join(' / ')}）: ${file}`)
   }
   if (!fs.statSync(real).isFile()) throw new Error(`不是文件: ${file}`)
+  if (!isSharedReference(real, cfg.refDir) && !sources.allows(real, turn)) {
+    throw new Error('当前会话没有这张图片的来源权限；请在本会话发图，或使用共享角色参考图。')
+  }
   return real
+}
+
+function isSharedReference(file, refDir) {
+  try { return isInsidePath(fs.realpathSync(refDir), fs.realpathSync(file)) } catch { return false }
 }
 
 /** 按协议分派；未知协议给可读错误（带上当前值，便于控制台自检） */
@@ -1070,6 +1078,17 @@ export default {
   setup(bot, opts = {}) {
     const cfg = bot.cfg
     const log = bot.log
+    const sources = createSourceAccess(bot.core?.dataDir)
+    const rememberSource = (file, chatKey) => {
+      if (!file || !/^(group|private):\d{1,12}$/.test(String(chatKey || ''))) return
+      sources.remember(file, chatKey)
+    }
+    // 内核 order=50 已完成当前/引用/历史图加载；只信其实际落地路径，不从提示文本猜来源。
+    bot.on('before-turn', (ev) => {
+      for (const file of ev.imagePaths || []) {
+        try { rememberSource(file, ev.chatKey) } catch (e) { log.warn(`[图片] 来源登记失败：${e.message}`) }
+      }
+    }, { order: 90 })
     // 凭据每次调用现取：控制台「生图」页改完协议/地址/Key 后热生效，不用重启。
     // 优先级：bot.credentials（实例配置 live getter，热重载后指向新值）→ setup 第二参注入（兼容旧装配）→ 环境变量。
     const credsNow = () => resolveCreds(bot.credentials || opts.credentials || null)
@@ -1169,7 +1188,7 @@ export default {
     const DEFAULT_SCOPES = ['refs', 'workspace', 'uploads', 'avatars']
 
     /** 递归列某个根下的图片（深度 ≤3，跳过隐藏目录/node_modules；最多扫 800 个文件）。 */
-    const scanImages = (root, { limit, scanned = { n: 0 } }) => {
+    const scanImages = (root, { limit, scanned = { n: 0 }, allowed = () => true }) => {
       const out = []
       const walk = (dir, depth) => {
         if (out.length >= limit || scanned.n >= 800) return
@@ -1186,6 +1205,7 @@ export default {
           if (st.isDirectory()) { if (depth < 3) walk(full, depth + 1); continue }
           if (!st.isFile() || !REF_EXT_RE.test(name)) continue
           scanned.n += 1
+          if (!allowed(full)) continue
           out.push({ path: full, name, bytes: st.size })
         }
       }
@@ -1198,7 +1218,7 @@ export default {
       try {
         return fs.readdirSync(refDirNow())
           .filter((n) => REF_EXT_RE.test(n))
-          .filter((n) => { try { return fs.statSync(path.join(refDirNow(), n)).isFile() } catch { return false } })
+          .filter((n) => { try { return fs.lstatSync(path.join(refDirNow(), n)).isFile() } catch { return false } })
           .sort((a, b) => a.localeCompare(b, 'zh'))
           .slice(0, 20)
       } catch { return [] }
@@ -1206,7 +1226,7 @@ export default {
 
     bot.registerTool('list_images', {
       description:
-        '列出本机白名单目录里的图片文件（角色参考图、QQ 工作区、QQ 发来的文件、头像缓存）。'
+        '列出共享角色参考图和当前会话有来源权限的图片；主人可查看白名单内的跨会话图片。'
         + 'QQ 线**没有文件工具**，看不到本机目录 —— 想知道有哪些图可用、或用户提到某张图但你不知道文件名时，先调这个工具查。'
         + '返回的 `path` 可以直接当 generate_image 的 image 参数（也支持只传文件名）。',
       parameters: {
@@ -1235,9 +1255,11 @@ export default {
         })
         const scanned = { n: 0 }
         const items = []
+        const turn = bot.currentTurn?.()
+        const allowed = file => isSharedReference(file, refDirNow()) || sources.allows(file, turn)
         for (const r of roots) {
           if (items.length >= limit) break
-          for (const it of scanImages(r.dir, { limit: limit - items.length, scanned })) {
+          for (const it of scanImages(r.dir, { limit: limit - items.length, scanned, allowed })) {
             let px = null
             try {
               if (it.bytes <= 8 * 1024 * 1024) {
@@ -1325,7 +1347,7 @@ export default {
      *   masterBypass  主人：不查冷却、也不刷新全局冷却（不占群友窗口）
      *   skipOptimize  /draw 一律原文直出，不走模型优化
      */
-    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false } = {}) {
+    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false, sourceTurn = null } = {}) {
         if (!cfg.enabled) throw new Error('生图功能未启用 (imagegen.enabled=false)')
         const prompt = String(args.prompt ?? '').trim()
         if (!prompt) throw new Error('prompt 不能为空')
@@ -1342,12 +1364,15 @@ export default {
           return raw.split(/[\r\n,]+/)
         }
         const rawImgs = asRefList(args.image)
+        const caller = sourceTurn || bot.currentTurn?.()
+        // /draw 的参考图由消息/引用解析器取得，身份来自真实事件，不以 args.target 授权。
+        if (sourceTurn) for (const file of sourceTurn.imagePaths || []) rememberSource(file, sourceTurn.chatKey)
         const refRoots = { ...cfg, refDir: refDirNow(), avatarDir: avatarDirNow() }
         const refLib = refNamesNow()
         const refs = []
         for (const item of rawImgs.map((x) => String(x || '').trim()).filter(Boolean)) {
           try {
-            refs.push(resolveAllowedImage(item, refRoots, bot))
+            refs.push(resolveAllowedImage(item, refRoots, bot, sources, caller))
           } catch (e) {
             // 不做代码侧匹配：把清单交回模型，让它自己挑（选错不占冷却：这一步在冷却之前）
             if (path.isAbsolute(item)) throw e
@@ -1472,6 +1497,7 @@ export default {
         }
 
         const buf = fs.readFileSync(file)
+        try { rememberSource(file, caller?.chatKey) } catch (e) { log.warn(`[图片] 成品来源未登记：${e.message}；不会为此重新生成`) }
         const px = imagePixelSize(buf)
         const out = {
           ok: true,
@@ -1515,6 +1541,7 @@ export default {
     if (bot.shared && typeof bot.shared === 'object') {
       bot.shared.imagegen = {
         ...(bot.shared.imagegen && typeof bot.shared.imagegen === 'object' ? bot.shared.imagegen : {}),
+        isSharedReference: file => isSharedReference(file, refDirNow()),
         previewOptimize: (payload) => previewOptimizeText({ bot, cfg, log, payload }),
       // 控制台「读取本机可用模型」：模型标识由服务自己报，插件不预设
       listModels: (payload) => {
@@ -1567,6 +1594,8 @@ export default {
 
       async execute(args = {}) {
         const target = String(args.target || '')
+        const caller = bot.currentTurn?.()
+        if (caller?.isMaster !== true && caller?.chatKey !== target) throw new Error('只能读取当前会话的成员头像；跨会话查询请由主人操作。')
         const m = /^(group|private):(\d{1,12})$/.exec(target)
         if (!m) throw new Error(`target 格式错误: "${target}"，应为 group:<群号> 或 private:<QQ号>`)
         const kind = m[1]
@@ -1577,7 +1606,9 @@ export default {
           // 昵称 → QQ 号要读群成员表；这个能力在适配器里（契约：bot.onebot.fetchAvatar），不在这重复实现
           if (kind !== 'group') throw new Error('私聊里只能按 QQ 号取头像')
           if (typeof bot.onebot?.fetchAvatar !== 'function') throw new Error(`群里没找到「${raw}」—— 换成 QQ 号再试`)
-          return await bot.onebot.fetchAvatar(target, raw)
+          const got = await bot.onebot.fetchAvatar(target, raw)
+          if (got?.path) rememberSource(got.path, caller?.chatKey)
+          return got
         }
 
         // QQ 头像是公开 CDN（协议端没有可用头像接口，实测 `get_qq_avatar` 回"不支持的Api"）
@@ -1601,6 +1632,7 @@ export default {
         }
         const real = fs.realpathSync(file)
         const bytes = fs.statSync(real).size
+        rememberSource(real, caller?.chatKey)
         log.info(`[头像] ${qq} → ${real}（${cached ? '用缓存' : '刚下载'} ${bytes} 字节）`)
         // path 在 workspace 下 → 天然过 generate_image 的参考图白名单，不需要加特例
         return { ok: true, user_id: qq, name: raw, path: real, url, cached, bytes }

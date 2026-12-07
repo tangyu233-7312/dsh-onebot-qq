@@ -20,6 +20,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 
 import { bootKernel, emitRaw, tapInbound } from './helpers.mjs'
+import { fileReadIdentity } from '../plugins/file-transfer/read-consent.js'
 
 const MEMBER_QQ = 10002
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -77,8 +78,18 @@ async function bootWithUpload(t) {
   t.after(() => h.dispose())
   const dir = path.join(h.dataDir, 'qq_uploads')
   fs.mkdirSync(dir, { recursive: true })
-  const tool = h.ctx._registeredTools.get('mcp__qq__read_file')
-  assert.ok(tool, '应注册 read_file 工具')
+  const native = h.ctx._registeredTools.get('mcp__qq__read_file')
+  assert.ok(native, '应注册 read_file 工具')
+  // 格式与白名单单元夹具显式模拟已通过引用+原生 @ 的本轮许可；真实入站门禁另有集成测试。
+  const turn = { chatKey: 'private:10001', isMaster: true, fileReadGrants: [] }
+  h.kernel.turnBySession.set('file-read-master-fixture', turn)
+  const tool = { execute(args) {
+    const file = path.isAbsolute(args.path) ? args.path : path.resolve(dir, args.path)
+    if (fs.existsSync(file) && fs.statSync(file).isFile()) turn.fileReadGrants = [{
+      chatKey: turn.chatKey, messageId: 81, replyToId: 80, files: [fileReadIdentity(file)],
+    }]
+    return native.execute(args, { agent: { session: { id: 'file-read-master-fixture' } } })
+  } }
   return { h, dir, tool }
 }test('FILE-R1 文本文件按行读出来，带行号', async (t) => {
   const { dir, tool } = await bootWithUpload(t)
@@ -180,6 +191,8 @@ test('FILE-R6 入站文件的提示里要告诉模型用 read_file 读', async (
   fs.writeFileSync(src, '# hi\n')
   h.kernel.onebot.getFileUrl = async () => ''
   h.kernel.onebot.getFile = async () => ({ file: src })
+  h.kernel.onebot.msgById = async () => ({ message_type: 'private', user_id: MEMBER_QQ,
+    message: [{ type: 'file', data: { file: '题目.md', file_id: 'fid-r6', file_size: '5' } }] })
   const tap = tapInbound(h.kernel)
   await emitRaw(h.kernel, {
     post_type: 'message',
@@ -187,7 +200,8 @@ test('FILE-R6 入站文件的提示里要告诉模型用 read_file 读', async (
     user_id: MEMBER_QQ,
     message_id: 81,
     sender: { user_id: MEMBER_QQ, nickname: '网友' },
-    message: [{ type: 'file', data: { file: '题目.md', file_id: 'fid-r6', file_size: '5' } }],
+    message: [{ type: 'reply', data: { id: '80' } }, { type: 'at', data: { qq: '999999' } },
+      { type: 'text', data: { text: '读取引用文件' } }],
   })
   await sleep(150)
   const hint = (tap.last()?.hint || []).join('\n')
