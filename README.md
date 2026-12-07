@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.13.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.14.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -125,7 +125,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **2.0.13**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.0.14**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

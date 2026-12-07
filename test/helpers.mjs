@@ -205,7 +205,7 @@ export function createMockCtx(opts = {}) {
 }
 
 /** 给 kernel.onebot 打桩（autoConnect:false 下不会碰真实网络）。 */
-export function stubNapcat(kernel) {
+function stubNapcat(kernel) {
   const sent = []
   let seq = 5000
   kernel.onebot.selfId = 999999

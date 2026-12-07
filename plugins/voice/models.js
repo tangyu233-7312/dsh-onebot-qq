@@ -4,7 +4,7 @@ import { readJsonFile, writeJsonFileSync } from '../../platform/atomic.js'
 
 const validId = id => /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/.test(String(id || ''))
 
-export function readLocalModels(dir) {
+function readLocalModels(dir) {
   const root = path.join(dir, 'voice-models')
   const models = []
   try {
