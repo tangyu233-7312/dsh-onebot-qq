@@ -1,8 +1,10 @@
-/** 文件读取只认本轮原生引用和原生 @，与唤醒策略、主人身份无关。 */
+/** 文件读取须本轮原生引用；群聊还须同条原生 @，私聊本身直接唤醒。 */
 import fs from 'node:fs'
 
 export function hasQuotedFileRequest(ev, selfId) {
-  return Boolean(ev?.replyToId && selfId != null && ev.mentionedSelf === true
+  if (!ev?.replyToId) return false
+  if (ev.isGroup !== true && /^private:\d{1,12}$/.test(String(ev.chatKey || ''))) return true
+  return Boolean(selfId != null && ev.mentionedSelf === true
     && ev.rawSegments?.some(segment => segment?.type === 'at'
       && String(segment.data?.qq) === String(selfId)))
 }

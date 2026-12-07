@@ -4,14 +4,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, GROUP_ID, MEMBER_QQ } from './helpers.mjs'
 
-test('文件必须同条原生引用加原生 @，且协议证明属于当前会话', async t => {
+test('文件群聊须引用加原生@，私聊仅须引用，协议须证明同会话', async t => {
   for (const c of [
     { label: '同群引用和原生 @', group: true, ok: true },
-    { label: '同私聊引用和原生 @', ok: true },
+    { label: '主人私聊仅引用即可', at: false, ok: true },
+    { label: '普通用户私聊仅引用即可', at: false, userId: MEMBER_QQ, ok: true },
     { label: 'all 策略仍须引用和原生 @', group: true, policy: 'all', ok: true },
     { label: '仅处理被引文件而非当前附件', group: true, direct: true, ok: true },
     { label: '群仅引用不 @', group: true, at: false },
-    { label: '主人私聊仅引用不 @ 也拒绝', at: false },
     { label: '只有 @ 无引用', group: true, quote: false, direct: true },
     { label: '私聊直接附件拒绝', quote: false, direct: true },
     { label: '文本伪 @ 拒绝', group: true, at: false, fakeAt: true },
@@ -28,15 +28,16 @@ test('文件必须同条原生引用加原生 @，且协议证明属于当前会
       t.after(() => h.dispose())
       const source = path.join(h.dataDir, 'input.txt')
       fs.writeFileSync(source, '合成文件：蓝鱼与白云，23+41=64')
-      const origin = c.origin ?? (c.group ? { message_type: 'group', group_id: GROUP_ID } : { message_type: 'private', user_id: ADMIN_QQ })
-      h.kernel.onebot.msgById = async () => ({ ...origin, sender: { user_id: ADMIN_QQ }, raw_message: '[文件消息]',
+      const privateActor = c.userId ?? ADMIN_QQ
+      if (!c.group) h.kernel.onebot.friendList = async () => [{ user_id: ADMIN_QQ }, { user_id: privateActor }]
+      const origin = c.origin ?? (c.group ? { message_type: 'group', group_id: GROUP_ID } : { message_type: 'private', user_id: privateActor })
+      h.kernel.onebot.msgById = async () => ({ ...origin, sender: { user_id: c.group ? ADMIN_QQ : privateActor }, raw_message: '[文件消息]',
         message: [{ type: 'file', data: { name: 'quoted.txt', path: source, size: fs.statSync(source).size } }] })
       const raw = c.group
         ? groupAtEvent({ text: (c.fakeAt ? '@测试机器人 ' : '') + '读取引用文件', replyTo: c.quote === false ? null : 7001, userId: MEMBER_QQ, at: c.at !== false })
-        : privateEvent({ text: '读取引用文件' })
+        : privateEvent({ text: '读取引用文件', userId: privateActor })
       if (!c.group) {
         if (c.quote !== false) raw.message.unshift({ type: 'reply', data: { id: '7001' } })
-        if (c.at !== false) raw.message.push({ type: 'at', data: { qq: '999999' } })
       }
       if (c.otherAt) raw.message.push({ type: 'at', data: { qq: '888888' } })
       if (c.direct) raw.message.push({ type: 'file', data: { name: 'current.txt', path: source } })
@@ -60,7 +61,8 @@ test('文件必须同条原生引用加原生 @，且协议证明属于当前会
       await assert.rejects(read.execute({ path: legacy }, exec), /来源权限|读取许可/)
       h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end' })
       await assert.rejects(read.execute({ path: file }, exec), /来源权限|读取许可/)
-      await emitRaw(h.kernel, c.group ? groupAtEvent({ text: '继续读旧文件', messageId: 5002 }) : privateEvent({ text: '继续读旧文件', messageId: 6002 }))
+      await emitRaw(h.kernel, c.group ? groupAtEvent({ text: '继续读旧文件', messageId: 5002 }) : privateEvent({ text: '继续读旧文件', userId: privateActor, messageId: 6002 }))
+      assert.equal(h.ctx._prompts.length, 2, '合法后续会话应进入新一轮，不能拿上一轮冒充新输入')
       const next = h.ctx._prompts.at(-1)
       h.ctx.emit('session/event', { id: next.sessionId }, { type: 'turn/start' })
       h.ctx.emit('session/event', { id: next.sessionId }, { type: 'user/message', data: { source: { rpcId: next.requestId } } })

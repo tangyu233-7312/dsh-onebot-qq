@@ -42,8 +42,10 @@ function write(file, bytes) { fs.mkdirSync(path.dirname(file), { recursive: true
 let fileEventSeq = 400
 function quotedFileEvent(chatKey, file) {
   const messageId = ++fileEventSeq
-  return { chatKey, messageId, replyToId: messageId - 100, mentionedSelf: true,
-    rawSegments: [{ type: 'at', data: { qq: '999999' } }], sender: { qq: 10002 },
+  const isGroup = chatKey.startsWith('group:')
+  return { chatKey, isGroup, messageId, replyToId: messageId - 100, mentionedSelf: isGroup,
+    rawSegments: [{ type: 'reply', data: { id: String(messageId - 100) } },
+      ...(isGroup ? [{ type: 'at', data: { qq: '999999' } }] : [])], sender: { qq: 10002 },
     wake: { kind: 'test' }, hint: [], files: [], _scratch: { replyFiles: [file] } }
 }
 // 来源拒绝用例也给当前文件有效grant，确保没有因缺少本轮许可而误过来源断言。

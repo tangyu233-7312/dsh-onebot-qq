@@ -45,7 +45,7 @@ function setup(cfgOver = {}) {
     prompt: renderPromptText,
     on: (name, fn) => { handlers[name] = fn },
     deliver: async (to, text) => { delivered.push({ to, text }) },
-    onebot: {},
+    onebot: { selfId: 999999 },
   }
   plugin.setup(bot)
   return { bot, handlers, states, warns, delivered }
@@ -143,16 +143,19 @@ test('同一条消息里带视频 + @：照旧能看（不受影响）', async (
   assert.equal(calls.length, 1)
 })
 
-test('file 段里发的视频也认（带视频扩展名）', async (t) => {
+test('file 段视频原生引用且同条原生@后仍可识别（带视频扩展名）', async (t) => {
   const calls = stubFetch(t)
-  const { handlers } = setup()
-  const ev = videoEv({
-    wake: { kind: 'at' },
-    rawSegments: [{ type: 'file', data: { file: '录像.mp4', url: 'https://example.cn/download?appid=1' } }],
+  const { bot, handlers } = setup()
+  bot.onebot.msgById = async () => ({ message_type: 'group', group_id: 20001, sender: { user_id: 10001 },
+    message: [{ type: 'file', data: { file: '录像.mp4', url: 'https://example.cn/download?appid=1' } }],
+  })
+  const ev = atEv({
+    groupId: 20001, replyToId: 99, mentionedSelf: true,
+    rawSegments: [{ type: 'reply', data: { id: '99' } }, { type: 'at', data: { qq: '999999' } }],
   })
   await handlers['passive-tap'](ev)
   await handlers['before-turn'](ev)
-  assert.equal(calls.length, 1, 'file 段的 mp4 应该被当成视频')
+  assert.equal(calls.length, 1, '合法引用并原生@的file视频应可抽帧')
 })
 
 test('file 段但不是视频（比如 .zip）：不认，别去抽帧', async (t) => {

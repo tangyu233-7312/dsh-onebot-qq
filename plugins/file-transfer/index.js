@@ -113,8 +113,8 @@ export default {
     downloadPolicy: {
       type: 'enum', default: 'woken', group: '文件与图片', section: '收文件：何时下、多大、几个',
       label: '旧版下载策略（兼容）',
-      options: [{ value: 'woken', label: '引用并 @ 后下载（默认）' }, { value: 'all', label: '兼容旧 all（仍须引用并 @）' }],
-      hint: '兼容旧配置保留此项；两种值都必须满足：同条消息原生引用具体文件并原生 @ 机器人，且属于当前会话，才下载和授权本轮读取。群聊、私聊、主人均无豁免。直接发文件不会下载。',
+      options: [{ value: 'woken', label: '引用后下载（群聊还须 @，默认）' }, { value: 'all', label: '兼容旧 all（群引用+@，私聊引用）' }],
+      hint: '兼容旧配置保留此项；两种值都只接收同会话的原生引用文件。群聊还须同条消息原生 @ 机器人；私聊无法 @，引用即可。主人不免引用，直接发文件不会下载。',
     },
     maxFileMB: {
       type: 'int', default: 20, unit: 'MB', min: 0, max: 500, group: '文件与图片', section: '收文件：何时下、多大、几个',
@@ -305,12 +305,12 @@ export default {
       }
     }
 
-    // 内核 order:50 完成引用反查；下载及本轮授权必须同时具备原生引用和原生 @。
+    // 内核 order:50 完成引用反查；群须引用+原生@，私聊只须原生引用。
     bot.on('before-turn', async (ev) => {
       if (!ev.wake || !enabledNow()) return
       if (!hasQuotedFileRequest(ev, bot.selfId ?? bot.onebot?.selfId)) {
         if (ev.files?.length || ev._scratch?.replyFiles?.length) {
-          ev.hint.push('文件未读取：请原生引用具体文件消息，并在同一条消息原生 @ 机器人；群聊、私聊和主人均适用。不能按旧路径读取。')
+          ev.hint.push('文件未读取：请原生引用具体文件消息；群聊还须在同条消息原生 @ 机器人，私聊引用即可。主人也不能按旧路径读取。')
         }
         return
       }

@@ -433,6 +433,38 @@ async function extractFrames(file, { frames, framesLong, framesSplitSec, maxSide
   const n = pickFrames(duration, { frames, framesLong, framesSplitSec })
   const side = Math.max(256, Math.min(2048, Number(maxSide) || 1024))
   const out = []
+  // QQ/CDN 可能把 GIF 改名为 JPG/MP4，按文件头识别，不按扩展名。
+  const fd = await fsp.open(file, 'r')
+  const header = Buffer.alloc(6)
+  try { await fd.read(header, 0, header.length, 0) } finally { await fd.close() }
+  const isGif = /^GIF8[79]a$/.test(header.toString('ascii'))
+  async function sampleSequentially() {
+    const sampled = []
+    const sampleDir = path.join(outDir, 'uniform')
+    await fsp.mkdir(sampleDir, { recursive: true })
+    // GIF/稀疏时间轴逐点 seek 可能跳帧或无输出；单次解码再均匀采样。
+    // round=up 不把后续画面提前；GIF忽略循环，输出上限和命令超时共同限制工作量。
+    const r = await run(FFMPEG, [
+      '-nostdin', ...(isGif ? ['-ignore_loop', '1'] : []), '-i', file,
+      '-vf', 'setpts=PTS-STARTPTS,fps=' + n + '/' + duration + ':start_time=0:round=up,' + "scale='min(" + side + ",iw)':-2",
+      '-frames:v', String(n), '-start_number', '0', '-q:v', '3', '-y',
+      path.join(sampleDir, '%02d.jpg'), '-hide_banner', '-loglevel', 'error',
+    ], { timeout: 60000 })
+    if (!r.ok) { log('连续解码抽帧失败: ' + String(r.stderr).slice(0, 120)); return sampled }
+    for (let i = 0; i < n; i++) {
+      const dest = path.join(sampleDir, String(i).padStart(2, '0') + '.jpg')
+      try {
+        const st = await fsp.stat(dest)
+        if (st.size > 0) sampled.push({ path: dest, sec: Math.floor(duration * i / n * 1000) / 1000, bytes: st.size })
+      } catch { /* 跳过未产出的帧 */ }
+    }
+    return sampled
+  }
+  if (isGif) {
+    const sampled = await sampleSequentially()
+    if (!sampled.length) return { ok: false, code: 'no_frames', error: 'GIF 一帧都没抽出来' }
+    return { ok: true, durationSec: Math.round(duration), frames: sampled }
+  }
   for (let i = 0; i < n; i++) {
     // 长短媒体都按时长均匀采样；短 GIF 不能退化为逐秒，否则时间点会超出片尾。
     const t = Math.min(Math.max(0, duration - 0.001), duration * (i + 0.5) / n)
@@ -450,6 +482,11 @@ async function extractFrames(file, { frames, framesLong, framesSplitSec, maxSide
       const st = await fsp.stat(dest)
       if (st.size > 0) out.push({ path: dest, sec: Math.floor(t * 1000) / 1000, bytes: st.size })
     } catch { /* 跳过 */ }
+  }
+  // 稀疏MP4也可能因逐点seek丢失后半段；不足时才作一次有界连续解码，正常视频仍走快速路径。
+  if (out.length < n) {
+    const sampled = await sampleSequentially()
+    if (sampled.length > out.length) return { ok: true, durationSec: Math.round(duration), frames: sampled }
   }
   if (!out.length) return { ok: false, code: 'no_frames', error: '一帧都没抽出来' }
   return { ok: true, durationSec: Math.round(duration), frames: out }

@@ -1,5 +1,5 @@
 /**
- * audit-file-fetch — 引用并原生 @ 后，文件通过 OneBot 句柄回源这一条链
+ * audit-file-fetch — 私聊引用后，文件通过 OneBot 句柄回源这一条链
  *
  * 现场（2026-11-18）：私聊发 10 个 .md + 1 个 .zip，机器人回"收不到 url"，日志是
  *   `WARN QQ 文件接收失败 (?): 文件段没有可取的地址（缺 url）` ×11
@@ -36,7 +36,6 @@ async function emitQuotedFile(h, data, messageId) {
   await emitRaw(h.kernel, { post_type: 'message', message_type: 'private', user_id: MEMBER_QQ,
     message_id: messageId, sender: { user_id: MEMBER_QQ, nickname: '网友' },
     message: [{ type: 'reply', data: { id: String(quotedId) } },
-      { type: 'at', data: { qq: String(h.kernel.onebot.selfId) } },
       { type: 'text', data: { text: '读取这个引用文件' } }] })
 }
 

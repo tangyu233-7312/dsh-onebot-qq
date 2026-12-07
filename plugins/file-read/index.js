@@ -220,12 +220,12 @@ export default {
       if (!fs.statSync(real).isFile()) throw new Error(`不是文件: ${real}`)
       const turn = bot.currentTurn?.()
       if (!sources.allows(real, turn)) throw new Error('当前会话没有这个文件的来源权限；请在本会话提供文件。')
-      if (!hasCurrentFileGrant(real, turn)) throw new Error('本轮没有这个文件的读取许可：必须原生引用具体文件消息，并在同一条消息原生 @ 机器人；群聊、私聊和主人均无豁免，旧路径不能代替引用。')
+      if (!hasCurrentFileGrant(real, turn)) throw new Error('本轮没有这个文件的读取许可：必须原生引用具体文件消息；群聊还须同条原生 @ 机器人，私聊引用即可。主人也不能用旧路径代替引用。')
       return real
     }
 
     bot.registerTool('read_file', {
-      description: '仅在用户本轮原生引用文件消息并同条原生 @ 机器人后读取该被引文件；主人和私聊无豁免，旧路径不可借权。文本文件（md/txt/json/代码/字幕等）直接返回带行号的正文；'
+      description: '仅在用户本轮原生引用文件消息后读取该被引文件；群聊还须同条原生 @ 机器人，私聊引用即可。主人不免引用，旧路径不可借权。文本文件（md/txt/json/代码/字幕等）直接返回带行号的正文；'
         + '.zip 先列目录（传 zip: true），再用 entry 指定里面某个文件读取。'
         + '路径用消息提示里 `[文件: 路径]` 给的那个，原样传入。只读，不能写、不能删、不能执行。',
       parameters: {

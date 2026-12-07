@@ -6,6 +6,7 @@ import path from 'node:path'
 import welcome from '../plugins/group-welcome/index.js'
 import files from '../plugins/file-transfer/index.js'
 import voice from '../plugins/voice/index.js'
+import { normalizeEvent } from '../kernel/format.js'
 
 function harness(t, cfg) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-plugin-compat-'))
@@ -54,8 +55,8 @@ test('同名收件分别保存，失效直链经 OneBot 携 fileHash 和发送�
   files.setup(h.bot)
   // 这里模拟 kernel:context 已核实同私聊的引用结果；真实协议归属验证由 quoted-file 套件覆盖。
   await h.run('before-turn', { wake: { kind: 'private' }, chatKey: 'private:10002', isGroup: false,
-    messageId: 8002, replyToId: 8001, mentionedSelf: true, sender: { qq: 10002 },
-    rawSegments: [{ type: 'reply', data: { id: '8001' } }, { type: 'at', data: { qq: '99999' } }],
+    messageId: 8002, replyToId: 8001, mentionedSelf: false, sender: { qq: 10002 },
+    rawSegments: [{ type: 'reply', data: { id: '8001' } }],
     hint: [], files: [], _scratch: { replyFiles: [
       { name: 'same.md', fileId: 'one', fileHash: 'hash-one', url: 'https://files.invalid/expired' },
       { name: 'same.md', fileId: 'two', fileHash: 'hash-two' },
@@ -76,12 +77,58 @@ test('自动音频入库使用 OneBot 回源，并拒绝实际字节超过上限
   t.mock.method(globalThis, 'fetch', async url => ({ ok: true,
     arrayBuffer: async () => url.endsWith('/small') ? Buffer.from('audio') : Buffer.alloc(1048577) }))
   voice.setup(h.bot)
-  await h.run('passive-tap', { chatKey: 'private:10002', sender: { qq: 10002 }, files: [
+  await h.run('before-turn', { chatKey: 'private:10002', isGroup: false, sender: { qq: 10002 },
+    wake: { kind: 'private' }, replyToId: 99, rawSegments: [{ type: 'reply', data: { id: '99' } }],
+    _scratch: { replyFileSender: 10002, replyFiles: [
     { name: 'song.mp3', fileId: 'small', fileHash: 'audio-hash' },
     { name: 'too-large.mp3', fileId: 'large', size: 10 },
-  ] })
+  ] } })
   const dir = path.join(h.dir, 'music_mp3')
   assert.deepEqual(fs.readdirSync(dir), ['song.mp3'])
   assert.equal(fs.readFileSync(path.join(dir, 'song.mp3'), 'utf8'), 'audio')
   assert.deepEqual(calls[0], { id: 'small', ctx: { groupId: null, userId: 10002, fileHash: 'audio-hash' } })
+})
+
+test('音频file入库遵循群引用@/私聊引用，远程PC模式请求端不收曲库', async t => {
+  for (const c of [
+    { label: '群直接文件不收', group: true, at: true },
+    { label: '群仅引用不收', group: true, quote: true, wake: 'keyword' },
+    { label: '群引用和原生@可收', group: true, quote: true, at: true, ok: true },
+    { label: '私聊直接文件不收' },
+    { label: '私聊仅引用可收', quote: true, ok: true },
+    { label: 'PC网关模式私聊引用也不在请求端收库', quote: true, remote: true },
+  ]) {
+    await t.test(c.label, async t => {
+      const h = harness(t, { autoLibrary: true, libraryMaxMB: 1, ...(c.remote ? { remoteUrl: 'http://pc-worker.invalid' } : {}) })
+      const calls = [], downloads = []
+      h.bot.onebot.getFileUrl = async (id, ctx) => { calls.push({ id, ctx }); return 'https://files.invalid/' + id }
+      t.mock.method(globalThis, 'fetch', async url => { downloads.push(url); return new Response('audio') })
+      voice.setup(h.bot)
+      const file = { name: 'song.mp3', fileId: 'small', fileHash: 'audio-hash' }
+      const message = [
+        ...(c.quote ? [{ type: 'reply', data: { id: '99' } }] : []),
+        ...(c.at ? [{ type: 'at', data: { qq: '99999' } }] : []),
+        { type: 'text', data: { text: '收下这首音频' } },
+        ...(!c.quote ? [{ type: 'file', data: { name: file.name, file_id: file.fileId } }] : []),
+      ]
+      const ev = normalizeEvent({ post_type: 'message', message_type: c.group ? 'group' : 'private',
+        ...(c.group ? { group_id: 20001 } : {}), message_id: 100, user_id: 10002,
+        sender: { user_id: 10002, nickname: '合成用户' }, message }, 99999, 10001)
+      ev.wake = { kind: c.wake || (c.group ? 'at' : 'private') }
+      ev._scratch.replyFiles = [file]
+      ev._scratch.replyFileSender = c.group ? 30001 : 10002
+      await h.run('passive-tap', ev)
+      assert.equal(downloads.length, 0, '音频file不能在被动阶段取字节')
+      await h.run('before-turn', ev)
+      assert.equal(downloads.length, c.ok ? 1 : 0)
+      const library = path.join(h.dir, 'music_mp3')
+      assert.equal(fs.existsSync(path.join(library, file.name)), Boolean(c.ok))
+      if (c.ok) {
+        assert.deepEqual(calls, [{ id: 'small', ctx: { groupId: c.group ? 20001 : null,
+          userId: c.group ? 30001 : 10002, fileHash: 'audio-hash' } }])
+      } else {
+        assert.equal(calls.length, 0)
+      }
+    })
+  }
 })

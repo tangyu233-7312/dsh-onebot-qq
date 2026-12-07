@@ -1,5 +1,5 @@
 /**
- * video-read — 让模型"看得见"群里直接发的视频文件（id: 'video-read', order: 44）
+ * video-read — 让模型看原生视频与明确引用的视频文件（id: 'video-read', order: 44）
  *
  * 现状：内核把视频段压成一个字符串 `[视频]`（`kernel/format.js:395`），模型只知道"有人发了个视频"，
  * 画面、时长、说了什么一概不知。本插件补的就是这一段：
@@ -27,6 +27,24 @@
  */
 import fs from 'node:fs'
 import { requestSidecar } from '../../platform/sidecar-client.js'
+import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
+
+const VIDEO_EXTENSION = /\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)$/i
+
+/** 普通文件须有视频扩展名或明确MIME，QQ媒体域名本身不能证明文件类型。 */
+function isVideoFile(data) {
+  const mime = String(data.mime_type || data.mimeType || data.mimetype || data.mime || data.content_type || data.contentType || '').split(';')[0].trim()
+  if (/^video\/[a-z0-9.+-]+$/i.test(mime)) return true
+  const names = [data.name, data.filename, data.file].map(name => String(name || '').trim())
+    .filter(name => name && !/^https?:\/\//i.test(name))
+  if (names.some(name => VIDEO_EXTENSION.test(name))) return true
+  // 文件名已明确为ZIP/文本等其它扩展名时，不让下载URL的路径或参数覆盖其类型。
+  if (names.some(name => /\.[a-z0-9]{1,12}$/i.test(name))) return false
+  for (const address of [data.url, data.file_url, data.file]) {
+    try { if (VIDEO_EXTENSION.test(new URL(String(address)).pathname)) return true } catch { /* 非URL */ }
+  }
+  return false
+}
 
 /**
  * 从原始段里挖视频。
@@ -40,54 +58,49 @@ import { requestSidecar } from '../../platform/sidecar-client.js'
  * 兜底：协议端可能把 `message` 给成 CQ 码字符串（message_format=string），而不是段数组。
  * 那种情况下 videoSegOf 拿不到段 —— 这里从 CQ 串里捞 [CQ:video,...] / [CQ:file,...mp4...]。
  */
-function videoSegOfCqString(str) {
+function videoSegOfCqString(str, { nativeOnly = false } = {}) {
   const text = String(str || '')
   if (!text.includes('[CQ:')) return null
   for (const m of text.matchAll(/\[CQ:(video|file),([^\]]*)\]/g)) {
     const kind = m[1]
+    if (nativeOnly && kind === 'file') continue
     const kv = {}
     for (const part of m[2].split(',')) {
       const i = part.indexOf('=')
       if (i > 0) kv[part.slice(0, i).trim()] = part.slice(i + 1).trim()
     }
     const name = String(kv.file || kv.name || '')
-    if (kind === 'file' && !/\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)$/i.test(name)) continue
+    if (kind === 'file' && !isVideoFile(kv)) continue
     const file = name
     const fileId = String(kv.file_id || kv.fid || '')
     const fileHash = String(kv.file_hash || kv.fileHash || '')
     const url = String(kv.url || kv.file_url || '')
     const local = String(kv.path || kv.file_path || '')
     const keys = Object.entries({ file, fileId, url, local }).filter(([, v]) => v).map(([k]) => k)
-    if (keys.length) return { file, fileId, fileHash, url, local, keys }
+    if (keys.length) return { kind, file, fileId, fileHash, url, local, keys }
   }
   return null
 }
 
 /** 引用反查拿回来的消息 → 视频段（段数组与 CQ 串两种形态都认） */
-function videoSegOfMsg(msg) {
+function videoSegOfMsg(msg, options) {
   if (!msg) return null
-  if (Array.isArray(msg)) return videoSegOf({ rawSegments: msg })
-  if (typeof msg === 'string') return videoSegOfCqString(msg)
+  if (Array.isArray(msg)) return videoSegOf({ rawSegments: msg }, options)
+  if (typeof msg === 'string') return videoSegOfCqString(msg, options)
   const segs = msg.message ?? msg.raw_message
-  return Array.isArray(segs) ? videoSegOf({ rawSegments: segs }) : videoSegOfCqString(segs)
+  return Array.isArray(segs) ? videoSegOf({ rawSegments: segs }, options) : videoSegOfCqString(segs, options)
 }
 
-function videoSegOf(ev) {
+function videoSegOf(ev, { nativeOnly = false } = {}) {
   const segs = Array.isArray(ev?.rawSegments) ? ev.rawSegments : []
   for (const seg of segs) {
     const t = String(seg?.type || '')
     // 多数情况是 video 段；但群里"作为文件发的视频"是 file 段 —— 也认，
     // 靠扩展名/URL 判一下是不是视频，免得把普通文件当视频去抽帧。
     if (t !== 'video' && t !== 'file') continue
+    if (nativeOnly && t === 'file') continue
     const d = seg?.data ?? seg ?? {}
-    if (t === 'file') {
-      const name = String(d.file || d.filename || d.name || '')
-      const u = String(d.url || d.file_url || '')
-      const looksVideo = /\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)$/i.test(name)
-        || /\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)(\?|$)/i.test(u)
-        || /nt\.qq\.com\.cn|multimedia/i.test(u)
-      if (!looksVideo) continue
-    }
+    if (t === 'file' && !isVideoFile(d)) continue
     // 大小写/别名都认：file / file_id / fileId / fid / url / path / file_path / filename
     const pick = (...names) => {
       for (const n of names) {
@@ -104,7 +117,7 @@ function videoSegOf(ev) {
     const local = pick('path', 'file_path', 'local_path')
     const keys = Object.entries({ file, fileId, url, local }).filter(([, v]) => v).map(([k]) => k)
     if (!keys.length) continue
-    return { file, fileId, fileHash, url, local, keys }
+    return { kind: t, file, fileId, fileHash, url, local, keys }
   }
   return null
 }
@@ -171,7 +184,8 @@ export default {
       type: 'bool', default: true, group: '文件与图片', section: '群里的视频 · 开关',
       label: '只在这条视频/链接"叫了它"时才看',
       hint: '建议开。开：只有 @ 它 / 叫唤醒词 / 引用它之后再发视频、贴链接才看；'
-        + '关：群里任何人发都去看（很费钱，适合小群）。',
+        + '关：群里任何人发都去看（很费钱，适合小群）。'
+        + '普通file文件始终须原生引用，群聊还须同条原生@，私聊引用即可；本项不会豁免。',
     },
     // 群里"先发视频、再单独发一条 @它"是两条独立消息 —— 视频段在上一条里。
     // 这个窗口让上一条的视频能被下一条接住（腾讯/QQ 客户端没法把两者合成一条）。
@@ -181,7 +195,8 @@ export default {
       label: '上一条视频能"接住"多久',
       hint: '群里常见的用法是：先发视频 → 再单独发一条「@它 看看这个」。\n'
         + '这是两条消息，视频在第一条里。这个窗口内，第二条能接住第一条的视频。\n'
-        + '0 = 不接（只认「视频和 @ 在同一条消息里」以及「引用视频」两种）。',
+        + '0 = 不接（只认「视频和 @ 在同一条消息里」以及「引用视频」两种）。'
+        + '此窗口仅用于原生video段，作为普通file发送的视频不能补猜：群聊须原生引用+同条原生@，私聊须引用。',
     },
     frames: {
       type: 'int', default: 8, min: 1, max: 24, step: 1, group: '文件与图片', section: '群里的视频 · 抽帧与画质',
@@ -267,7 +282,7 @@ export default {
       const rec = st?._scratch?.[LAST_SEG]
       if (!rec || !rec.seg) return null
       delete st._scratch[LAST_SEG]
-      return Date.now() - Number(rec.at || 0) <= ttl ? rec.seg : null
+      return rec.seg.kind === 'video' && Date.now() - Number(rec.at || 0) <= ttl ? rec.seg : null
     }
 
     // ── passive-tap：把视频段记下来（fail-open，绝不阻塞主链） ──
@@ -276,7 +291,8 @@ export default {
     bot.on('passive-tap', async (ev) => {
       if (cfg().enabled === false) return
       if (!urlOf()) return
-      const seg = videoSegOf(ev)
+      // 普通file不进当前/最近视频槽，避免“先发文件、下一条仅@”绕过读取许可。
+      const seg = videoSegOf(ev, { nativeOnly: true })
       if (!seg) return
       ev._scratch[SLOT] = seg
       // 同时记进 ChatState：下一条消息（"@它 看看这个"）还能接住这个视频。
@@ -299,19 +315,20 @@ export default {
       }
       diag('进入')
       if (cfg().enabled === false || !urlOf()) { diag('跳过', '插件关或侧车地址空'); return }
-      const seg0 = ev._scratch?.[SLOT]
+      const seg0 = ev._scratch?.[SLOT]?.kind === 'video' ? ev._scratch[SLOT] : null
       // 三条来路：本条消息带视频 / 引用了一条视频 / 上一条消息刚发过视频（见 recentVideoSec）
       if (!seg0 && !ev.replyToId && !(Number(cfg().recentVideoSec) > 0)) { diag('跳过', '无视频段/无引用/窗口关'); return }
       if (!shouldLook(ev, cfg())) { diag('跳过', '没叫它（onlyWhenAddressed）'); return }
-      let seg = ev._scratch?.[SLOT]
+      let seg = seg0
       // 上一条消息刚发过视频（"先发视频、再 @它看看这个"）—— 优先于引用反查，省一次协议端调用
-      if (!seg) { const r = takeRecentSeg(ev.chatKey); if (r) { r.__via = '上一条消息'; seg = r } }
+      if (!seg && !ev.replyToId) { const r = takeRecentSeg(ev.chatKey); if (r) { r.__via = '上一条消息'; seg = r } }
       // 被引消息的原始段：内核反查引用时顺手留下的（它已经调过 msgById）。
       // 优先用这个 —— 之前插件自己再调一次 bot.onebot.msgById，那个方法在某些上下文里拿不到，
       // optional chaining 会把整块静默跳过，表现出来就是"引用视频永远识别不到"。
       if (!seg) {
         const raw = ev._scratch?.replyRawSegments
-        const byKernel = Array.isArray(raw) && raw.length ? videoSegOf({ rawSegments: raw }) : null
+        // 原生video维持原行为；普通file须在下方连同会话元数据反查，不能只信裸段。
+        const byKernel = Array.isArray(raw) && raw.length ? videoSegOf({ rawSegments: raw }, { nativeOnly: true }) : null
         if (byKernel) { byKernel.__via = '引用反查(内核)'; seg = byKernel; ev._scratch[SLOT] = byKernel }
         else diag('内核没留原始段', 'replyRawSegments=' + (Array.isArray(raw) ? raw.length + '段' : typeof raw))
       }
@@ -336,6 +353,17 @@ export default {
               + (Array.isArray(msgSegs) ? ' 类型=' + msgSegs.map((x) => x?.type).join('/') : ''))
             const qSeg = q ? (videoSegOfMsg(q.message ?? q.raw_message) || videoSegOfMsg(q)) : null
             if (qSeg) {
+              if (qSeg.kind === 'file') {
+                const sameChat = ev.isGroup
+                  ? q.message_type === 'group' && q.group_id != null && String(q.group_id) === String(ev.groupId)
+                  : q.message_type === 'private' && String(q.user_id ?? q.sender?.user_id ?? '') === String(ev.sender?.qq)
+                const sourceUserId = q.sender?.user_id ?? q.user_id
+                if (!hasQuotedFileRequest(ev, bot.selfId ?? bot.onebot?.selfId) || !sameChat
+                  || !/^[1-9]\d{0,11}$/.test(String(sourceUserId ?? ''))) {
+                  return tell(ev, '这是普通文件：必须原生引用具体文件，群聊还须同条原生@；并确认文件属于当前会话，才能读取画面。私聊引用即可。')
+                }
+                qSeg.sourceUserId = sourceUserId
+              }
               qSeg.__via = '引用反查'
               seg = qSeg
               ev._scratch[SLOT] = qSeg
@@ -487,7 +515,7 @@ export default {
         try {
           const link = await bot.onebot.getFileUrl(seg.fileId, {
             groupId: ev.isGroup ? ev.groupId : null,
-            userId: ev.sender?.qq ?? null,
+            userId: seg.kind === 'file' ? seg.sourceUserId : (ev.sender?.qq ?? null),
             fileHash: seg.fileHash || '',
           })
           if (/^https?:\/\//.test(String(link || ''))) {

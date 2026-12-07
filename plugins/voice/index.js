@@ -21,6 +21,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cqMedia } from '../../platform/cq-file.js'
 import { createModelCatalog } from './models.js'
+import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
 
 const pexec = promisify(execFile)
 
@@ -442,8 +443,8 @@ export default {
     autoLibrary: {
       type: 'bool', default: true, group: '语音与唱歌',
       section: '曲库',
-      label: '自动收群里的音频',
-      hint: '开：群友/私聊直接发 mp3、wav、flac、m4a、ogg 时，自动下载进曲库（songs/），之后点歌就能唱。关：只用手动放进 songs/ 的歌。文件很大时会跳过（见下面的上限）。'
+      label: '收取明确引用的音频文件',
+      hint: '仅本机计算模式：群聊原生引用音频文件并同条原生@、私聊引用音频文件后，才收入本机曲库；直接发文件不收。配置PC网关的远程模式不在请求端自动收曲库，由PC维护曲库与计算。超大文件跳过。'
     },
     musicDir: {
       type: 'str', default: '', group: '语音与唱歌',
@@ -1010,12 +1011,12 @@ export default {
       }
     })
 
-    // ── 入站音频自动入库（曲库来源①：群友/私聊直接发文件）──────
-    //   用 passive-tap 而不是 intercept：这是**旁路采集**，不该影响消息本身的流程，
-    //   抛错也只记日志（契约规定 passive-tap 是 fire-and-forget）。
-    bot.on('passive-tap', async (ev) => {
-      if (cfg().autoLibrary === false) return
-      const files = Array.isArray(ev.files) ? ev.files : []
+    // ── 明确引用的音频入库：内核order50核实同会话后才读文件 ──
+    // PC网关模式下请求端不收本地曲库；普通file不能借旁路采集绕过引用许可。
+    bot.on('before-turn', async (ev) => {
+      if (cfg().autoLibrary === false || remoteCfg() || !ev.wake) return
+      if (!hasQuotedFileRequest(ev, bot.selfId ?? bot.onebot?.selfId)) return
+      const files = Array.isArray(ev._scratch?.replyFiles) ? ev._scratch.replyFiles : []
       const songsDir = musicDirOf(cfg(), bot.core)
       const maxBytes = (Number(cfg().libraryMaxMB) || 50) * 1024 * 1024
       for (const f of files) {
@@ -1026,7 +1027,8 @@ export default {
           continue
         }
         try {
-          const buf = await fetchRemote(bot, f, { groupId: ev.groupId ?? null, userId: ev.sender?.qq ?? null })
+          const buf = await fetchRemote(bot, f, { groupId: ev.groupId ?? null,
+            userId: ev._scratch?.replyFileSender ?? ev.sender?.qq ?? null })
           if (buf.length > maxBytes) {
             log.warn(`[曲库] 跳过 ${name}：实际大小超过 ${Math.round(maxBytes / 1048576)}MB`)
             continue
@@ -1046,7 +1048,7 @@ export default {
           log.warn(`[曲库] 收取 ${name} 失败: ${e.message}`)
         }
       }
-    })
+    }, { order: 56 })
 
     // ── 自动朗读（可选，默认关）────────────────────────────────
     bot.onOutbound(async (out) => {
