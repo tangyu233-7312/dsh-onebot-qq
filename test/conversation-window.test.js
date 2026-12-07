@@ -94,7 +94,7 @@ function end(h, request) {
   h.ctx.emit('session/event', { id: request.sessionId }, { type: 'turn/end' })
 }
 function send(h, request, text) {
-  return h.ctx._registeredTools.get('mcp__qq__send_message').execute(
+  return h.ctx.dispatchTool('mcp__qq__send_message',
     { target: chat, text }, { agent: { session: { id: request.sessionId } } },
   )
 }

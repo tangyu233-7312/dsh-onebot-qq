@@ -185,6 +185,16 @@ export function createMockCtx(opts = {}) {
     _agentPresets: agentPresets,
     _listeners: listeners,
     async dispatchTool(name, args, execution) {
+      const readPersona = 'mcp__qq__read_persona'
+      const sessionId = String(execution?.agent?.session?.id || '')
+      const kernel = services.get('qqBot')?.kernel
+      const self = kernel?.shared?.selfContinuity
+      if (opts.simulatePersonaRead !== false && name !== readPersona
+        && self?.personaReadRequired?.(sessionId)) {
+        const reader = registeredTools.get(readPersona)
+        const result = reader && await reader.execute({ which: 'md' }, execution)
+        if (!result?.ok) throw new Error('测试模型未能成功读取当前人设，保留工具门禁')
+      }
       const exec = { callId: 'call-' + Math.random(), token: {}, signal: new AbortController().signal,
         name, arguments: args, ...execution }
       for (const guard of guards) {
@@ -231,12 +241,13 @@ export function stubNapcat(kernel) {
 
 /**
  * 建临时数据目录 → 写实例配置 → apply()。
- * @param {{dataDir?:string, config?:object, bundle?:object, ctx?:object, onPrompt?:Function, workspacePath?:string}} opts
+ * @param {{dataDir?:string, config?:object, bundle?:object, ctx?:object, onPrompt?:Function, workspacePath?:string, simulatePersonaRead?:boolean}} opts
  */
 export async function bootKernel(opts = {}) {
   const dataDir = opts.dataDir || tmpDir('kernel')
   const ctx = opts.ctx || createMockCtx({
     onPrompt: opts.onPrompt,
+    simulatePersonaRead: opts.simulatePersonaRead,
     workspacePath: opts.workspacePath || path.join(dataDir, 'workspace'),
   })
   const { raw, file } = writeInstanceConfig(dataDir, opts.config || {})

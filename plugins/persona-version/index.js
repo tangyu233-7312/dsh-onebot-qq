@@ -134,7 +134,7 @@ export default {
       type: 'bool', default: false, group: '人设版本',
       label: '人设全文常驻系统提示词',
       hint: '开：将当前人设正文写入系统模板，输入用量随正文长度、缓存与上下文变化。\n'
-        + '关（默认）：系统模板保留通用骨架；启用统一自我时每轮另读当前角色核心，完整细节用 read_persona 按需读。\n'
+        + '关（默认）：系统模板保留通用骨架；统一自我会在新会话及配置的间隔提醒先用 read_persona 读人设正文，也可按需核对细节。\n'
         + '改模式后重启 DSH，并核验实际 preset；旧会话全文重读受宿主缓存影响，不保证下一句生效。',
     },
     promptFullMaxBytes: {
@@ -335,8 +335,7 @@ export default {
     // 为什么只认名字不认路径：人设库里有好几套，模型随手写路径会读到别人的；
     // 这里用「当前生效人设」解析，拿到的一定是正在用的那份。
     bot.registerTool('read_persona', {
-      description: '读你自己**当前生效**的人设全文（默认读主文件 .md；也可以读固定句池 / 唤醒词）。'
-        + '不用每轮或每换话题都读；涉及核心没写的外貌、相处细则，或察觉偏离设定、需要确认细节时再读。'
+      description: '读取你自己当前生效的人设正文（默认 .md；也可读句池 / 唤醒词）。当前轮提示要求重读时必须先读；其他时候仅在需要核对未注入的细节或察觉偏离时读取。'
         + '只会读到正在用的那一套人设（不会读到别的角色，也没有路径参数）。',
       parameters: {
         which: { type: 'string', description: 'md（默认，人设正文）/ lines（固定句池）/ wake（唤醒词）' },
@@ -346,7 +345,9 @@ export default {
         const turn = bot.currentTurn ? bot.currentTurn() : null
         // 本轮重复调用直接复用已读内容；跨轮需要时仍可重读。
         const which = ['lines', 'wake'].includes(String(a.which)) ? String(a.which) : 'md'
-        if (turn?.personaReadKinds?.has(which)) {
+        const mustRefresh = which === 'md'
+          && bot.shared.selfContinuity?.personaReadRequired?.(turn?.sessionId) === true
+        if (turn?.personaReadKinds?.has(which) && !mustRefresh) {
           return { ok: true, alreadyRead: true, note: '这一轮已经读过人设了，直接用就行，别重复读' }
         }
         const r = readPersonaFile({
@@ -354,9 +355,12 @@ export default {
           workspaceDir: workspaceDirNow(),
           activeName: currentName(),
           which,
-          maxBytes: Math.max(2000, Number(cfg().maxReadBytes) || 24000),
+          maxBytes: 120000,
         })
         if (!r.ok) return { ok: false, reason: r.reason || '读不到人设' }
+        if (which === 'md' && turn?.sessionId) {
+          bot.shared.selfContinuity?.markPersonaRead?.(turn.sessionId, r.name)
+        }
         if (turn) {
           turn.personaReadAt = Date.now()
           ;(turn.personaReadKinds ||= new Set()).add(which)
@@ -368,7 +372,7 @@ export default {
           which: r.which,
           label: label + '（' + r.name + '）',
           bytes: r.bytes,
-          ...(r.clipped ? { clipped: true, hint: '文件超过读取上限，已截断；够用了，不用再读' } : {}),
+          ...(r.clipped ? { clipped: true, hint: '文件超过读取上限，已截断；本次读取成功。' } : {}),
           text: r.text,
         }
       },

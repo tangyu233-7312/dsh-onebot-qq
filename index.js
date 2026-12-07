@@ -1115,6 +1115,13 @@ export async function apply(ctx, bundleConfig = {}) {
               throw new Error(`后台任务不能调用 QQ 工具（${toolName}）`)
             }
             const turnCtx = resolveToolTurn(exec)
+            if (toolName !== 'read_persona'
+              && kernel.shared.selfContinuity?.personaReadRequired?.(turnCtx?.sessionId)) {
+              if (!kernel.toolDefs.has('read_persona')) {
+                throw new Error('当前会话需要重读人设，但 read_persona 工具未启用；请检查人设版本插件')
+              }
+              throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
+            }
             // 会话认出来了就以"本轮会话"为准：模型把 target 写错（或从旧上文抄来）时别发错群。
             // **唯一例外：主人的私聊**（2026-11-25「串门」）：那里可以指定别的会话当目标。
             //   · 发到别的**群**：默认就允许（群消息公开、有留档）；
@@ -1359,11 +1366,7 @@ export async function apply(ctx, bundleConfig = {}) {
     let sessionId = ''
     try {
       sessionId = await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
-      const makePrompt = (sid) => (ev._scratch.batchEvents || [ev]).map((item, i, batch) => buildPromptText({ ...item,
-        // 合批中的同一人格核心只放一次；各人的话题/引用材料仍保留。
-        hint: i < batch.length - 1 && item._scratch.continuityCore === batch[batch.length - 1]._scratch.continuityCore
-          ? item.hint.filter(hint => hint !== item._scratch.continuityCore) : item.hint,
-      }, {
+      const makePrompt = (sid) => (ev._scratch.batchEvents || [ev]).map((item, i) => buildPromptText({ ...item }, {
         greeted: i > 0 || greetedSessions.has(sid),
         quoteText: item._scratch.quoteText || '',
         fileHint: item._scratch.fileHint || '',
@@ -1371,6 +1374,8 @@ export async function apply(ctx, bundleConfig = {}) {
       })).join('\n\n')
       const submit = async (sid) => {
         turnCtx.sessionId = sid
+        kernel.shared.selfContinuity?.prepareSession?.(sid, ev)
+        if (ev.stopped) throw new Error('当前人设不可读取，未提交本轮模型')
         turnCtx.promptText = makePrompt(sid)
         // 2026-10-30：上一轮工具（watch_now）攒下的画面，这一轮挂上。
         // 取空即毁 —— 只给一轮，之后不会每轮都重发同一批帧。

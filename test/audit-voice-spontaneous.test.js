@@ -30,10 +30,13 @@ async function boot(t, { config = {}, pacing = null } = {}) {
   t.after(() => h.dispose())
   return h
 }
+function sendTool(h) {
+  return { execute: (args, exec) => h.ctx.dispatchTool('mcp__qq__send_message', args, exec) }
+}
 
 test('quoteEnforce：模型引用「刚触发本轮」的消息且插话未达门槛 → 抹掉；引用更早的消息保留', async (t) => {
   const h = await boot(t)
-  const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  const send = sendTool(h)
   h.ctx.setPromptHandler(async (req) => {
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -61,7 +64,7 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   const h = await boot(t, {
     pacing: { merge: { enabled: false }, reply: { style: { splitEnabled: true, splitProbability: 1, splitMinLen: 6, splitDelayMs: 0 } } },
   })
-  const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  const send = sendTool(h)
   h.ctx.setPromptHandler(async (req) => {
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -80,7 +83,7 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   const h3 = await boot(t, {
     pacing: { merge: { enabled: false }, reply: { style: { splitEnabled: true, splitProbability: 1, splitMinLen: 6, splitDelayMs: 0, splitMaxParts: 3 } } },
   })
-  const send3 = h3.ctx._registeredTools.get('mcp__qq__send_message')
+  const send3 = sendTool(h3)
   h3.ctx.setPromptHandler(async (req) => {
     h3.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h3.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -95,7 +98,7 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   const h4 = await boot(t, {
     pacing: { merge: { enabled: false }, reply: { style: { splitEnabled: true, splitProbability: 1, splitMinLen: 6, splitDelayMs: 0, splitMaxParts: 2 } } },
   })
-  const send4 = h4.ctx._registeredTools.get('mcp__qq__send_message')
+  const send4 = sendTool(h4)
   h4.ctx.setPromptHandler(async (req) => {
     h4.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h4.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -110,7 +113,7 @@ test('拆条：长回复拆成两条、都走唯一出站口；短回复/带 CQ 
   const h2 = await boot(t, {
     pacing: { merge: { enabled: false }, reply: { style: { splitEnabled: true, splitProbability: 1, splitMinLen: 50, splitDelayMs: 0 } } },
   })
-  const send2 = h2.ctx._registeredTools.get('mcp__qq__send_message')
+  const send2 = sendTool(h2)
   h2.ctx.setPromptHandler(async (req) => {
     h2.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h2.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -181,7 +184,7 @@ test('句池三级回落：人设 .lines.txt → _默认.lines.txt → 内置兜
 
 test('两条线并发：工具按 DSH 会话 id 认线，目标不是本轮会话时按会话纠正（不串线）', async (t) => {
   const h = await boot(t)
-  const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  const send = sendTool(h)
   h.ctx.setPromptHandler(async (req) => {
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -196,7 +199,7 @@ test('两条线并发：工具按 DSH 会话 id 认线，目标不是本轮会�
 test('主人私聊串门：target=别的群 → 真的发到那个群，且不挂原会话的引用', async (t) => {
   // quoteAfterMsgs=1：只要"插话数"达标，没守卫时一定会挂上原会话的 triggerMsgId
   const h = await boot(t, { config: { outbound: { quoteAfterMsgs: 1 } } })
-  const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  const send = sendTool(h)
   h.ctx.setPromptHandler(async (req) => {
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -213,7 +216,7 @@ test('主人私聊串门：target=别的群 → 真的发到那个群，且不�
 test('串门到别的私聊：默认关（纠正回本人），打开 outbound.visitPrivateAllowed 后放行', async (t) => {
   const run = async (visitPrivateAllowed) => {
     const h = await boot(t, { config: { outbound: { visitPrivateAllowed } } })
-    const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+    const send = sendTool(h)
     h.ctx.setPromptHandler(async (req) => {
       h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
       h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
@@ -277,7 +280,7 @@ test('拆条实际出站保留小数区间，仍按自然句发送两条', async
   const h = await boot(t, { pacing: { merge: { enabled: false }, reply: { style: {
     splitEnabled: true, splitProbability: 1, splitMinLen: 1, splitDelayMs: 0, splitMaxParts: 3,
   } } } })
-  const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  const send = sendTool(h)
   h.ctx.setPromptHandler(async (req) => {
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
     h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })

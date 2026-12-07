@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import plugin from '../plugins/self-continuity/index.js'
-import { loadCore } from '../plugins/self-continuity/persona.js'
+import { loadPersonaStamp } from '../plugins/self-continuity/persona.js'
 import { createContinuityStore, mergeExpressions, expressionFor, dayOf } from '../plugins/self-continuity/state.js'
 import { visibleSelfRows } from '../platform/self-visibility.js'
 import { createTextCompletion } from '../kernel/llm-text.js'
@@ -12,24 +12,28 @@ import { createEvent, createTurnContext, withDefaults } from '../contracts.js'
 import { tmpDir, bootKernel, emitRaw, groupAtEvent, privateEvent, waitFor, GROUP_ID } from './helpers.mjs'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
-const coreText = '自称本鱼，得意又软；只认号码确定的主人，不迁怒，不写守护誓言'
+const personaIntro = '自称本鱼，得意又软；只认号码确定的主人，不迁怒，不写守护誓言'
 
-test('随包角色和模板使用紧凑核心，正文不混维护日志与过时运营规则', () => {
+test('控制台默认每 15 次成功回复重读人设，可由设置调整', () => {
+  const field = plugin.configSchema.personaRefreshEveryTurns
+  assert.equal(field.default, 15)
+  assert.equal(field.min, 2)
+  assert.equal(field.max, 60)
+})
+
+test('随包角色和模板可完整读取，正文不混维护日志与过时运营规则', () => {
   for (const name of ['蓝色大肥鱼', '_模板']) {
     const dir = path.resolve(import.meta.dirname, '../examples/personas')
-    const core = loadCore({ personaDir: dir, workspaceDir: dir, label: name })
-    assert.equal(core.mode, 'core')
-    assert.ok(core.text.length <= 300, '每轮核心保持简短，细节按需读')
-    assert.match(core.text, /read_persona/)
+    assert.equal(loadPersonaStamp({ personaDir: dir, workspaceDir: dir, label: name }).ok, true)
     const detail = fs.readFileSync(path.join(dir, name + '.md'), 'utf8')
-    assert.ok(Buffer.byteLength(detail) < 12000, '正文可在默认按需读取上限内完整返回')
+    assert.ok(Buffer.byteLength(detail) < 120000, '正文应低于完整人设读取上限')
     assert.doesNotMatch(detail, /## 版本记录|待改写：|一天只有一条机会|22 点后|不能直接用表情库|只能用的只有这些/)
   }
 })
 function personaAt(dir, name = 'fixture') {
   fs.mkdirSync(path.join(dir, 'personas'), { recursive: true })
   const file = path.join(dir, 'personas', name + '.md')
-  fs.writeFileSync(file, `# 正文\n<!-- self-core:begin -->\n${coreText}\n<!-- self-core:end -->\n细节正文，不必重复全文`)
+  fs.writeFileSync(file, `# 正文\n${personaIntro}\n细节正文，不必重复全文`)
   return file
 }
 function setup(t, options = {}) {
@@ -63,6 +67,8 @@ function setup(t, options = {}) {
     ev.wake = { kind }; ev.historyBlock = '两个人正在讨论今晚游戏组队'
     await hooks['before-turn'](ev)
     ev.turnCtx = createTurnContext(ev)
+    ev.turnCtx.sessionId = 'session-' + key
+    bot.shared.selfContinuity.prepareSession(ev.turnCtx.sessionId, ev)
     return ev
   }
   function delivered(ev, text = '本鱼也想看看', id = 'out1') {
@@ -71,33 +77,80 @@ function setup(t, options = {}) {
   return { dir, file, bot, prepare, delivered, calls }
 }
 
-test('人格核心每轮现读、跨群同一份；角色切换不误读，关闭后无注入', async t => {
+test('新 DSH 会话要求读人设正文；正文更新不重锁，切换角色重新要求', async t => {
   const s = setup(t)
-  for (const key of ['group:20001', 'group:20002', 'private:10001']) {
-    const ev = await s.prepare({ key })
-    assert.match(ev.hint.join('\n'), /自称本鱼，得意又软/)
-    assert.doesNotMatch(ev.hint.join('\n'), /细节正文/)
-  }
-  fs.writeFileSync(s.file, '<!-- self-core:begin -->新的主人维护核心<!-- self-core:end -->')
-  assert.match((await s.prepare()).hint.join(''), /新的主人维护核心/)
+  const first = await s.prepare()
+  assert.match(first.hint.join('\n'), /先调用 read_persona/)
+  assert.doesNotMatch(first.hint.join('\n'), /自称本鱼，得意又软|细节正文/)
+  assert.equal(s.bot.shared.selfContinuity.markPersonaRead(first.turnCtx.sessionId, 'fixture'), true)
+  const next = await s.prepare({ id: 'm2' })
+  assert.doesNotMatch(next.hint.join('\n'), /人设复读/)
+  const otherSession = await s.prepare({ key: 'group:20002', id: 'm3' })
+  assert.match(otherSession.hint.join('\n'), /先调用 read_persona/)
+  assert.equal(s.bot.shared.selfContinuity.markPersonaRead(otherSession.turnCtx.sessionId, 'fixture'), true)
+  fs.writeFileSync(s.file, '# 正文\n' + personaIntro + '\n细节正文已更新')
+  assert.doesNotMatch((await s.prepare({ id: 'm4' })).hint.join(''), /人设复读/, '正文变化不触发额外重读')
+  fs.writeFileSync(s.file, '新的完整人设版本')
+  assert.doesNotMatch((await s.prepare({ id: 'm5' })).hint.join(''), /人设复读/)
   s.bot.personaLabel = 'other'
   personaAt(s.dir, 'other')
   fs.writeFileSync(path.join(s.dir, 'personas/other.md'), '另一角色完整设定')
-  assert.match((await s.prepare()).hint.join(''), /另一角色完整设定/)
+  assert.match((await s.prepare({ id: 'm6' })).hint.join(''), /人设复读/)
   s.bot.cfg.enabled = false
   assert.deepEqual((await s.prepare({ kind: 'proactive' })).hint, [])
   assert.equal(s.calls.length, 0)
 })
 
-test('无核心或核心超预算时保留全文，不截断人格；拒绝路径名', t => {
+test('人设重读间隔按成功回复计数；未读时持续提醒，新会话/重启各自重置', async t => {
+  const s = setup(t, { cfg: { personaRefreshEveryTurns: 2 } })
+  const first = await s.prepare()
+  assert.match(first.hint.join(''), /新会话/)
+  s.bot.shared.selfContinuity.markPersonaRead(first.turnCtx.sessionId, 'fixture')
+  s.delivered(first)
+  assert.doesNotMatch((await s.prepare({ id: 'm2' })).hint.join(''), /人设复读/)
+  const second = await s.prepare({ id: 'm3' })
+  s.delivered(second)
+  assert.match((await s.prepare({ id: 'm4' })).hint.join(''), /已满 2 次成功回复/)
+
+  const unread = setup(t, { cfg: { personaRefreshEveryTurns: 2 } })
+  const due = await unread.prepare()
+  unread.delivered(due)
+  assert.match((await unread.prepare({ id: 'm2' })).hint.join(''), /先调用 read_persona/)
+  assert.match((await unread.prepare({ key: 'group:20002' })).hint.join(''), /先调用 read_persona/)
+  const restarted = setup(t, { dir: s.dir, cfg: { personaRefreshEveryTurns: 2 } })
+  assert.match((await restarted.prepare()).hint.join(''), /先调用 read_persona/)
+  const outOfScope = setup(t, { cfg: { personaRefreshEveryTurns: 2 } })
+  const firstPrivate = await outOfScope.prepare({ key: 'private:10003' })
+  outOfScope.bot.shared.selfContinuity.markPersonaRead(firstPrivate.turnCtx.sessionId, 'fixture')
+  outOfScope.delivered(firstPrivate)
+  const secondPrivate = await outOfScope.prepare({ key: 'private:10003', id: 'm2' })
+  outOfScope.delivered(secondPrivate)
+  assert.match((await outOfScope.prepare({ key: 'private:10003', id: 'm3' })).hint.join(''), /已满 2 次成功回复/, '重读周期不依赖相处回顾是否获准')
+})
+
+test('人设正文变化不阻止成功读取解除门禁', async t => {
   const s = setup(t)
-  const full = '开头\n' + '重要细则'.repeat(900) + '\n末尾关键禁忌'
+  const first = await s.prepare()
+  assert.equal(s.bot.shared.selfContinuity.personaReadRequired(first.turnCtx.sessionId), true)
+  fs.writeFileSync(s.file, '# 正文\n' + personaIntro + '\n已更新的细节')
+  assert.equal(s.bot.shared.selfContinuity.markPersonaRead(first.turnCtx.sessionId), true)
+  assert.equal(s.bot.shared.selfContinuity.personaReadRequired(first.turnCtx.sessionId), false)
+  fs.writeFileSync(s.file, '# 正文\n' + personaIntro + '\n再次更新')
+  assert.equal(s.bot.shared.selfContinuity.personaReadRequired(first.turnCtx.sessionId), false)
+})
+
+test('人设可用性检查允许长正文，并拒绝空文件与路径名', t => {
+  const s = setup(t)
+  const options = { personaDir: path.dirname(s.file), workspaceDir: s.dir, label: 'fixture' }
+  const original = loadPersonaStamp(options)
+  assert.equal(original.ok, true)
+  const full = '开头\n' + '重要细则'.repeat(30000) + '\n末尾关键禁忌'
   fs.writeFileSync(s.file, full)
-  const options = { personaDir: path.dirname(s.file), workspaceDir: s.dir, label: 'fixture', maxChars: 400 }
-  assert.equal(loadCore(options).text, full)
-  fs.writeFileSync(s.file, '<!-- self-core:begin -->' + full + '<!-- self-core:end -->')
-  assert.match(loadCore(options).text, /末尾关键禁忌/)
-  assert.equal(loadCore({ ...options, label: '../other' }).ok, false)
+  const updated = loadPersonaStamp(options)
+  assert.equal(updated.ok, true)
+  fs.writeFileSync(s.file, '')
+  assert.equal(loadPersonaStamp(options).ok, false)
+  assert.equal(loadPersonaStamp({ ...options, label: '../other' }).ok, false)
 })
 
 test('同 QQ 熟悉度和余韵跨会话连续，事件与表达只在来源可见', async t => {
@@ -200,20 +253,22 @@ test('严格会话路由不会回落到桌面默认模型', async () => {
   assert.equal(streams, 0)
 })
 
-test('最终模型输入含当前核心，合成主动轮也走同一入口，原会话保持', async t => {
+test('新会话的最终模型输入要求重读人设；合成主动轮走同一入口，普通轮不塞核心正文', async t => {
   const dir = tmpDir('continuity-kernel')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   personaAt(dir)
   const env = await bootKernel({ dataDir: dir, config: {
     pluginConfig: { 'persona-voice': { activePersona: 'fixture', personaDir: path.join(dir, 'personas') } },
     pacing: { merge: { enabled: false }, reply: { enabled: false } },
-  } })
+  }, simulatePersonaRead: false })
   t.after(() => env.dispose())
   await emitRaw(env.kernel, privateEvent({ text: '在吗' }))
-  assert.match(JSON.stringify(env.ctx._prompts), /自称本鱼，得意又软/)
+  assert.match(JSON.stringify(env.ctx._prompts), /先调用 read_persona/)
+  assert.doesNotMatch(JSON.stringify(env.ctx._prompts), /细节正文/)
   const session = env.kernel.dsh.sessionOf('private:10001')
   await emitRaw(env.kernel, privateEvent({ text: '接着说', messageId: 6002 }))
   assert.equal(env.kernel.dsh.sessionOf('private:10001'), session)
+  assert.match(JSON.stringify(env.ctx._prompts.at(-1)), /先调用 read_persona/, '测试 agent 未执行工具，因此保持待读并继续提醒')
   // 同一调度器产生真实合成轮；不用另造一个只在测试里存在的主动入口。
   env.kernel.pacing.apply({ reply: { enabled: true, quietEnabled: false, groups: [GROUP_ID],
     hourlyMax: 3600000, minGapMs: 1, coldSilenceMs: 1, topicWindowMs: 60000 } })
@@ -222,11 +277,11 @@ test('最终模型输入含当前核心，合成主动轮也走同一入口，�
   await new Promise(resolve => setTimeout(resolve, 10))
   env.kernel.pacing.tickNow()
   await waitFor(() => env.ctx._prompts.length >= 3)
-  assert.match(JSON.stringify(env.ctx._prompts.at(-1)), /自称本鱼，得意又软/)
+  assert.match(JSON.stringify(env.ctx._prompts.at(-1)), /先调用 read_persona/)
   assert.equal(env.sent.length, 0, '模拟模型没有调用发送工具，不能自动往 QQ 发测试消息')
 })
 
-test('多人合批最终输入只含一份相同人格核心，并保留各自发言', async t => {
+test('多人合批最终输入只含一份会话级人设复读要求，并保留各自发言', async t => {
   const dir = tmpDir('continuity-batch')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   personaAt(dir)
@@ -240,7 +295,29 @@ test('多人合批最终输入只含一份相同人格核心，并保留各自�
   env.kernel.pacing.flush('group:' + GROUP_ID)
   await waitFor(() => env.ctx._prompts.length === 1)
   const input = JSON.stringify(env.ctx._prompts[0])
-  assert.equal(input.split(coreText).length - 1, 1)
+  assert.equal(input.split('先调用 read_persona').length - 1, 1)
+  assert.doesNotMatch(input, /细节正文/)
   assert.match(input, /甲的具体问题/)
   assert.match(input, /乙的具体补充/)
+})
+
+test('到期重读前工具全部门控；read_persona 成功后在同一回合放开', async t => {
+  const dir = tmpDir('continuity-tool-gate')
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  personaAt(dir)
+  const env = await bootKernel({ dataDir: dir, config: {
+    pluginConfig: { 'persona-voice': { activePersona: 'fixture', personaDir: path.join(dir, 'personas') } },
+    pacing: { merge: { enabled: false }, reply: { enabled: false } },
+  }, simulatePersonaRead: false })
+  t.after(() => env.dispose())
+  await emitRaw(env.kernel, privateEvent({ text: '在吗' }))
+  const req = await waitFor(() => env.ctx._prompts[0], { label: '新会话人设复读提示' })
+  const sid = env.kernel.dsh.sessionOf('private:10001')
+  env.ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+  const exec = { agent: { session: { id: sid } } }
+  await assert.rejects(env.ctx.dispatchTool('mcp__qq__get_current_time', {}, exec), /先调用 read_persona/)
+  const read = await env.ctx.dispatchTool('mcp__qq__read_persona', { which: 'md' }, exec)
+  assert.match(read.text, /自称本鱼/)
+  assert.equal((await env.ctx.dispatchTool('mcp__qq__get_current_time', {}, exec)).ok, true)
+  assert.equal(env.sent.length, 0, '只验证工具门控，不向 QQ 发消息')
 })

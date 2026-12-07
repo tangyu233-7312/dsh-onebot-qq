@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { loadCore } from './persona.js'
+import { loadPersonaStamp } from './persona.js'
 import { createContinuityStore, clean, dayOf, identityOf, mergeExpressions, expressionFor } from './state.js'
 
 const group = '统一自我'
@@ -17,11 +17,11 @@ const FEELINGS = { calm: '平静', curious: '有点好奇', pleased: '有点开�
 
 export default {
   id: 'self-continuity', title: '统一自我', order: 44,
-  description: '人格核心每轮必读；全账号同一个自我，话题与私密资料按来源保存。',
+  description: '新会话及定期间隔重读人设正文；全账号同一个自我，话题与私密资料按来源保存。',
   configSchema: {
     enabled: bool('统一自我', true, '关闭后停用本插件的注入、学习与候选判断；独立 v2 状态保留，原有会话和记忆不变。'),
-    coreMaxChars: integer('人格核心字数预算', 2400, 400, 6000, '读取当前人设的 self-core 标记区。无合规核心时读取完整人设并告警，不截取前几行冒充人格。', '字'),
-    contextMaxChars: integer('动态自我提示上限', 800, 200, 1600, '共同经历、当前话题、熟悉度与表达候选合计预算；人格核心单独计。', '字'),
+    personaRefreshEveryTurns: integer('同一会话隔几轮重读人设', 15, 2, 60, '新会话首次回复前必须读；之后每满这些次成功回复再读。每个 DSH 会话独立计数，默认 15 轮。', '次'),
+    contextMaxChars: integer('动态自我提示上限', 800, 200, 1600, '共同经历、当前话题、熟悉度与表达候选合计预算；人设正文只按新会话/定期复读要求读取。', '字'),
     reflectionEnabled: bool('回顾共同经历和表达', true, '只回顾长期记忆允许或下方明确指定的群；仅在实际回复后合批，不另建定时调度。不会改写人设。'),
     reflectionGroups: { type: 'group', default: [], group, label: '额外允许相处回顾的群',
       hint: '这些群可保存 v2 相处摘要与短语证据，不改变长期记忆的原有存储范围或自动整理任务。空 = 不额外允许。' },
@@ -36,7 +36,7 @@ export default {
     proactiveGapSeconds: integer('全账号主动机会最小间隔', 90, 10, 900, '一个号共用间隔，任意群或私聊刚起念，别处稍等。', '秒'),
     statusInfo: { type: 'info', group, label: '当前状态', text: kernel => {
       const s = kernel?.shared?.selfContinuity?.status?.()
-      return s ? `人格：${s.persona || '未解析'}｜${s.coreMode}｜核心 ${s.coreChars} 字；今日回顾 ${s.budget.reflection || 0} 次、判断 ${s.budget.judge || 0} 次；${s.writable ? '状态可保存' : '状态只读，请查日志'}` : '插件未加载'
+      return s ? '人格：' + (s.persona || '未解析') + '｜人设正文每 ' + s.personaRefreshEveryTurns + ' 轮复读；今日回顾 ' + (s.budget.reflection || 0) + ' 次、判断 ' + (s.budget.judge || 0) + ' 次；' + (s.writable ? '状态可保存' : '状态只读，请查日志') : '插件未加载'
     } },
   },
   setup(bot) {
@@ -45,7 +45,7 @@ export default {
     let disposed = false
     let reflecting = false
     let lastWarning = ''
-    let coreStatus = { name: '', mode: '未读取', text: '' }
+    const personaReads = new Map()
     let pending = Promise.resolve()
     const store = createContinuityStore({ dataDir: String(bot.core.dataDir), log: bot.log })
     const labelNow = () => String(bot.personaLabel || '').trim()
@@ -62,12 +62,11 @@ export default {
       lastWarning = message
       if (message) bot.log.warn('[统一自我] ' + message)
     }
-    const readCore = () => {
+    const readPersonaStamp = () => {
       const dataDir = String(bot.core.dataDir)
-      const result = loadCore({ personaDir: bot.core.paths?.personaDir || path.join(dataDir, 'personas'),
-        workspaceDir: bot.core.paths?.workspaceDir || path.join(dataDir, 'workspace'), label: labelNow(), maxChars: cfg().coreMaxChars })
-      coreStatus = result
-      warnOnce(result.warning || (result.ok ? '' : result.reason))
+      const result = loadPersonaStamp({ personaDir: bot.core.paths?.personaDir || path.join(dataDir, 'personas'),
+        workspaceDir: bot.core.paths?.workspaceDir || path.join(dataDir, 'workspace'), label: labelNow() })
+      warnOnce(result.ok ? '' : result.reason)
       return result
     }
     // 新辅助调用只接受目标 QQ 会话的实际路由，不落到桌面助手默认模型。
@@ -126,7 +125,16 @@ export default {
       if (!on()) return
       const turn = rec.turnCtx
       const input = turn?.selfContinuity
-      if (!input || rec.conversationReply !== true || input.label !== labelNow() || String(rec.target) !== String(turn.chatKey) || !allowed(rec.target)) return
+      if (!input || rec.conversationReply !== true || input.label !== labelNow() || String(rec.target) !== String(turn.chatKey)) return
+      if (!turn._personaRefreshCounted) {
+        turn._personaRefreshCounted = true
+        const refresh = personaReads.get(String(input.sessionId || ''))
+        if (refresh) {
+          refresh.replies += 1
+          if (refresh.replies >= Math.max(2, Math.min(60, Number(cfg().personaRefreshEveryTurns) || 15))) refresh.required = true
+        }
+      }
+      if (!allowed(rec.target)) return
       const scope = scopeOf(input.label, rec.target)
       const data = buffer(input.label, rec.target)
       const at = Date.now()
@@ -168,17 +176,14 @@ export default {
     bot.on('before-turn', async ev => {
       if (!on() || ev.stopped || !ev.wake || ev._scratch.continuityPrepared) return
       ev._scratch.continuityPrepared = true
-      const core = readCore()
-      if (!core.ok) {
+      const persona = readPersonaStamp()
+      ev._scratch.continuityPersonaCheck = persona
+      if (!persona.ok) {
         ev.stopped = true; ev.stopReason = 'self-continuity:persona-unavailable'
         bot.log.warn('[统一自我] 本轮未提交模型：人格读取失败，避免无设定回复')
         return
       }
-      if (core.ok) {
-        const hint = bot.prompt('continuity.core', { persona: core.name, hash: core.hash, core: core.text, masterQq: Number(bot.core.adminQq) || '未配置' })
-        if (hint) { ev.hint.push(hint); ev._scratch.continuityCore = hint }
-      }
-      const label = core.name || labelNow()
+      const label = persona.name || labelNow()
       if (!label) return
       if (ev.wake.kind === 'proactive') {
         const at = Date.now()
@@ -219,7 +224,7 @@ export default {
         const expression = cfg().expressionEnabled !== false && expressionFor(scope, input.text, Date.now())
         if (expression) shared.expression = { example: expression.text, situation: expression.situation }
       }
-      // 逐项装入预算；不截断 JSON，不让无关片段挤掉人格核心。
+      // 逐项装入预算；不截断 JSON，不让低优先级资料挤掉相处线索。
       const parts = {}
       for (const [key, value] of Object.entries(shared)) {
         if (JSON.stringify({ ...parts, [key]: value }).length <= Number(cfg().contextMaxChars)) parts[key] = value
@@ -228,15 +233,68 @@ export default {
       if (hint) ev.hint.push(hint)
     }, { order: 180 })
 
+    function prepareSession(sessionId, ev) {
+      if (!on() || ev?.stopped || !sessionId) return
+      const persona = ev._scratch?.continuityPersonaCheck || readPersonaStamp()
+      if (!persona.ok) {
+        ev.stopped = true
+        ev.stopReason = 'self-continuity:persona-unavailable'
+        bot.log.warn('[统一自我] 本轮未提交模型：人格读取失败，避免无设定回复')
+        return
+      }
+      const id = String(sessionId)
+      let state = personaReads.get(id)
+      if (!state || state.name !== persona.name) state = { name: persona.name, replies: 0, required: true }
+      const every = Math.max(2, Math.min(60, Number(cfg().personaRefreshEveryTurns) || 15))
+      if (state.replies >= every) state.required = true
+      personaReads.delete(id)
+      personaReads.set(id, state)
+      while (personaReads.size > 256) personaReads.delete(personaReads.keys().next().value)
+      if (ev.turnCtx) ev.turnCtx.sessionId = id
+      const input = ev.turnCtx?.selfContinuity || ev._scratch?.turnExtras?.selfContinuity
+      if (input) input.sessionId = id
+      const previousHint = ev._scratch.personaRefreshHint
+      if (previousHint) ev.hint = ev.hint.filter(hint => hint !== previousHint)
+      ev._scratch.personaRefreshHint = ''
+      if (state.required) {
+        const hint = bot.prompt('continuity.refresh', { turns: every })
+          || '[人设复读：新会话或已满 ' + every + ' 次成功回复；先调用 read_persona({"which":"md"}) 读取当前人设正文，再回答。]'
+        if (hint) { ev.hint.push(hint); ev._scratch.personaRefreshHint = hint }
+      }
+    }
+
+    function markPersonaRead(sessionId, name) {
+      const id = String(sessionId || '')
+      const state = personaReads.get(id)
+      if (!on() || !state) return null
+      if (name) state.name = String(name)
+      state.replies = 0
+      state.required = false
+      return true
+    }
+
+    function personaReadRequired(sessionId) {
+      if (!on()) return false
+      const id = String(sessionId || '')
+      const state = personaReads.get(id)
+      if (!state) return false
+      const every = Math.max(2, Math.min(60, Number(cfg().personaRefreshEveryTurns) || 15))
+      if (state.replies >= every) state.required = true
+      return state.required
+    }
+
     bot.shared.selfContinuity = {
       onDelivered,
-      status: () => ({ enabled: on(), persona: labelNow(), coreMode: coreStatus.mode || '未读取', coreChars: coreStatus.text?.length || 0,
-        coreHash: coreStatus.hash || '', budget: store.state.budget, writable: store.writable, reflecting, file: store.file }),
+      prepareSession,
+      markPersonaRead,
+      personaReadRequired,
+      status: () => ({ enabled: on(), persona: labelNow(), personaRefreshEveryTurns: Math.max(2, Math.min(60, Number(cfg().personaRefreshEveryTurns) || 15)),
+        budget: store.state.budget, writable: store.writable, reflecting, file: store.file }),
       // 运维验证可等候后台回顾，不额外生成模型请求。
       settled: () => pending,
     }
     bot.onDispose(() => { disposed = true })
-    readCore()
-    bot.log.info('[统一自我] 已装配：人格核心每轮注入，全账号共用自我；状态独立 v2，不改 DSH 会话')
+    readPersonaStamp()
+    bot.log.info('[统一自我] 已装配：新会话及定期间隔要求重读人设，全账号共用自我；状态独立 v2，不改 DSH 会话')
   },
 }

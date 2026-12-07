@@ -56,6 +56,7 @@ test('ChatState.consumeTurnAnchor：按 turn/end 消费队首，不误删下一�
 test('出站引用跟随 turn/start：A 生成中 B/C 已提交，A 仍引 A；轮末才换人', async (t) => {
   const h = await boot(t)
   const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  const readPersona = h.ctx._registeredTools.get('mcp__qq__read_persona')
   const prompts = []
   h.ctx.setPromptHandler(async (req) => {
     prompts.push({ sid: req.sessionId, text: req.content[0].text })
@@ -73,7 +74,9 @@ test('出站引用跟随 turn/start：A 生成中 B/C 已提交，A 仍引 A；�
 
   // A 的回合真正开始 → 工具执行应认 A
   emitTurn(h.ctx, sid, 'turn/start')
-  await send.execute({ target: `group:${GROUP_ID}`, text: 'reply-A' }, { agent: { session: { id: sid } } })
+  const activeTurn = { agent: { session: { id: sid } } }
+  assert.equal((await readPersona.execute({ which: 'md' }, activeTurn)).ok, true)
+  await send.execute({ target: `group:${GROUP_ID}`, text: 'reply-A' }, activeTurn)
   assert.ok(h.sent.at(-1).wire.includes('[CQ:reply,id=1001]'), `A 回复应引 A：${h.sent.at(-1).wire}`)
 
   // A 轮结束 → 消费 A 锚；B 开始 → B 回复引 B

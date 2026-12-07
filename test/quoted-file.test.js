@@ -54,6 +54,8 @@ test('文件群聊须引用加原生@，私聊仅须引用，协议须证明同�
       h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
       const read = h.ctx._registeredTools.get('mcp__qq__read_file')
       const exec = { agent: { session: { id: req.sessionId } } }
+      const readPersona = h.ctx._registeredTools.get('mcp__qq__read_persona')
+      assert.equal((await readPersona.execute({ which: 'md' }, exec)).ok, true)
       const file = path.join(inbox, saved[0])
       assert.match((await read.execute({ path: file }, exec)).content, /蓝鱼与白云/)
       const legacy = path.join(inbox, 'legacy.txt')
@@ -66,7 +68,9 @@ test('文件群聊须引用加原生@，私聊仅须引用，协议须证明同�
       const next = h.ctx._prompts.at(-1)
       h.ctx.emit('session/event', { id: next.sessionId }, { type: 'turn/start' })
       h.ctx.emit('session/event', { id: next.sessionId }, { type: 'user/message', data: { source: { rpcId: next.requestId } } })
-      await assert.rejects(read.execute({ path: file }, { agent: { session: { id: next.sessionId } } }), /读取许可/)
+      const nextExec = { agent: { session: { id: next.sessionId } } }
+      assert.equal((await readPersona.execute({ which: 'md' }, nextExec)).ok, true)
+      await assert.rejects(read.execute({ path: file }, nextExec), /读取许可/)
     })
   }
 })

@@ -183,6 +183,43 @@ test('read_persona：同轮正文、句池和唤醒词各可读一次，仅同�
   } finally { s.restore() }
 })
 
+test('read_persona 读取成功后清除该 DSH 会话的人设重读提醒', async () => {
+  const s = setup({ turn: { isGroup: false, sessionId: 'qq-session' } })
+  try {
+    const reads = []
+    s.shared.selfContinuity = { markPersonaRead: (...args) => reads.push(args) }
+    const result = await s.tools.read_persona.execute({ which: 'md' })
+    assert.equal(result.ok, true)
+    assert.equal(reads.length, 1)
+    assert.equal(reads[0][0], 'qq-session')
+    assert.equal(reads[0].length, 2)
+    assert.equal(reads[0][1], '蓝色大肥鱼20261030')
+  } finally { s.restore() }
+})
+
+test('read_persona 截断正文仍算读取成功并解除门禁', async () => {
+  const turn = { isGroup: false, sessionId: 'qq-session' }
+  const s = setup({ turn })
+  try {
+    let marks = 0
+    let required = true
+    s.shared.selfContinuity = { personaReadRequired: () => required, markPersonaRead: () => { marks += 1; required = false; return true } }
+    const file = path.join(s.personas, '蓝色大肥鱼20261030.md')
+    fs.writeFileSync(file, '人设'.repeat(70000), 'utf8')
+    const clipped = await s.tools.read_persona.execute({ which: 'md' })
+    assert.equal(clipped.ok, true)
+    assert.equal(clipped.clipped, true)
+    assert.equal(turn.personaReadKinds?.has('md'), true)
+    assert.match(clipped.hint, /本次读取成功/)
+    assert.equal(marks, 1)
+    assert.equal(required, false)
+    const full = await s.tools.read_persona.execute({ which: 'md' })
+    assert.equal(full.ok, true)
+    assert.equal(full.alreadyRead, true)
+    assert.equal(turn.personaReadKinds.has('md'), true)
+  } finally { s.restore() }
+})
+
 test('switch：默认切最新版，并回报「现在生效的是哪一版」', async () => {
   const s = setup({ twoVersions: true })
   try {

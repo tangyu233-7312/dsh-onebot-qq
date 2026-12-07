@@ -104,6 +104,7 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
   await fake.waitForClient()
   await waitFor(() => kernel.onebot.health().linked && kernel.onebot.selfId, { label: '协议端 WS 已连接/selfId' })
   const sendTool = ctx._registeredTools.get('mcp__qq__send_message')
+  const readPersona = ctx._registeredTools.get('mcp__qq__read_persona')
 
   // ── 2. 群消息 @ 本机 → 唤醒 → mock 模型调工具 → 出站（脱敏）────
   ctx._prompts.length = 0
@@ -115,6 +116,7 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
     ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
     ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
     try {
+      assert.equal((await readPersona.execute({ which: 'md' }, { agent: { session: { id: sid } } })).ok, true)
       await sendTool.execute(
         { target: `group:${GROUP_ID}`, text: '回复：服务器 198.51.100.42:8444 密码 abc12345' },
         { agent: { session: { id: sid } } },
@@ -147,6 +149,7 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
     ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
     ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
     try {
+      assert.equal((await readPersona.execute({ which: 'md' }, { agent: { session: { id: sid } } })).ok, true)
       await sendTool.execute(
         { target: `private:${ADMIN_QQ}`, text: '私聊原样：198.51.100.42:8444' },
         { agent: { session: { id: sid } } },
