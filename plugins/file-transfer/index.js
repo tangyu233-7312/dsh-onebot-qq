@@ -130,7 +130,7 @@ export default {
     uploadDir: {
       type: 'str', default: 'qq_uploads', group: '文件与图片', section: '开关与收件目录',
       label: '入站文件目录（文件就存在这儿）',
-      hint: '原生引用并 @ 后接收的群文件 / 私聊文件会按「时间戳-随机码-原文件名」存进这个**独立目录**。'
+      hint: '群聊原生引用并同条原生 @、私聊原生引用后接收的文件，会按「时间戳-随机码-原文件名」存进这个**独立目录**。'
         + '\n· 相对路径按数据目录解析，留空 = <数据目录>/qq_uploads；\n'
         + '· 提示里给模型的完整路径就是这里拼出来的，`read_file` 工具**只认这一个目录**；\n'
         + '· 它与配置 / 人设 / 记忆 / 聊天记录分开放，磁盘紧张可以整个换到大盘目录。',
@@ -310,7 +310,7 @@ export default {
       if (!ev.wake || !enabledNow()) return
       if (!hasQuotedFileRequest(ev, bot.selfId ?? bot.onebot?.selfId)) {
         if (ev.files?.length || ev._scratch?.replyFiles?.length) {
-          ev.hint.push('文件未读取：请原生引用具体文件消息；群聊还须在同条消息原生 @ 机器人，私聊引用即可。主人也不能按旧路径读取。')
+          ev.hint.push('文件未读取：已收到文件消息，但本轮未满足读取条件，尚未读取内容。请告诉用户：私聊需原生引用该文件消息后提问；群聊还须在同条提问中原生 @ 机器人。不要说“没收到/没看到文件”，也不要要求重复上传。主人不免引用，旧路径不能代替本轮许可。')
         }
         return
       }

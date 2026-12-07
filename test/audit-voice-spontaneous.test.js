@@ -259,6 +259,37 @@ test('splitBubbles：按自然句拆 2~N 条；无断点/带 CQ → null；超�
   assert.equal(p.join(''), '好。行。那就这样。明天见。', '拆完拼回去不能丢字')
 })
 
+test('splitBubbles：数字范围的波浪号不切断，语气词波浪号仍可拆', async (t) => {
+  for (const range of ['0.2~1.8', '0.2～1.8', '0.2 ~ 1.8', '-1.5~+2.5', '.5~.8', '10%~20%', '10 % ～ -20.5 %', '10％ ～ 20％', '０．２ ～ １．８', '−2~−1', '2~3~4']) {
+    await t.test(range, () => {
+      const sentence = '区间约' + range + '，请整体阅读'
+      assert.equal(splitBubbles(sentence), null, '数字范围不是自然句末')
+      assert.deepEqual(splitBubbles(sentence + '。下一句话。'), [sentence + '。', '下一句话。'], '相邻自然句仍可拆，范围内容与空白须保留')
+    })
+  }
+  for (const wave of ['~', '～']) {
+    assert.deepEqual(splitBubbles('好呀' + wave + '明天见'), ['好呀' + wave, '明天见'])
+  }
+})
+
+test('拆条实际出站保留小数区间，仍按自然句发送两条', async (t) => {
+  // 迁移期旧reply.style会覆盖插件字段；沿用本套件显式pacing入口，固定100%及3条上限。
+  const h = await boot(t, { pacing: { merge: { enabled: false }, reply: { style: {
+    splitEnabled: true, splitProbability: 1, splitMinLen: 1, splitDelayMs: 0, splitMaxParts: 3,
+  } } } })
+  const send = h.ctx._registeredTools.get('mcp__qq__send_message')
+  h.ctx.setPromptHandler(async (req) => {
+    h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start' })
+    h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+    await send.execute({ target: 'group:' + GROUP_ID, text: '前段（约0.2~1.8秒）纯红底白字「RED1」。后半段蓝底白字「BLUE2」。' }, { agent: { session: { id: req.sessionId } } })
+  })
+  await emitRaw(h.kernel, groupAtEvent({ text: '描述片段', messageId: 151 }))
+  await waitFor(() => h.sent.length >= 2, { label: '按自然句拆条' })
+  await sleep(80)
+  assert.equal(h.sent.length, 2, '区间内部不能成为第三个气泡')
+  assert.deepEqual(h.sent.map(row => row.wire), ['前段（约0.2~1.8秒）纯红底白字「RED1」。', '后半段蓝底白字「BLUE2」。'])
+})
+
 test('插件热关：persona-voice.enabled=false → pick() 返回空，调用方回落各自内置兜底句', async (t) => {
   const h = await boot(t, {
     config: {

@@ -150,8 +150,22 @@ export function splitBubbles(text, { maxParts = 3, minPartChars = 2 } = {}) {
   const t = toWellFormedText(String(text ?? '')).trim()
   if (!t || t.includes('[CQ:')) return null
   const cap = Math.max(2, Math.min(6, Math.floor(Number(maxParts) || 3)))
-  // 句末标点留在前一句；换行也当硬断点
-  const raw = t.split(/(?<=[。！？!?…～~])|\n+/).map((x) => x.trim()).filter(Boolean)
+  // 数字范围的 ~ / ～ 不是语气词句末，避免把“0.2~1.8秒”“10 % ～ 20 %”拦腰拆开。
+  const rangeEnds = new Set()
+  for (const match of t.matchAll(/[0-9０-９](?:[^\S\r\n]*[%％])?[^\S\r\n]*[~～](?=[^\S\r\n]*[+\-−＋－]?[^\S\r\n]*(?:[0-9０-９]|[.．][0-9０-９]))/gu)) {
+    rangeEnds.add(match.index + match[0].length)
+  }
+  // 句末标点留在前一句；换行也当硬断点。按原文切片，保留数字范围内部的空白。
+  const slices = []
+  let from = 0
+  for (const match of t.matchAll(/(?<=[。！？!?…～~])|\n+/g)) {
+    const end = match.index + match[0].length
+    if (rangeEnds.has(end)) continue
+    slices.push(t.slice(from, end))
+    from = end
+  }
+  slices.push(t.slice(from))
+  const raw = slices.map((x) => x.trim()).filter(Boolean)
   if (raw.length < 2) return null
   const parts = []
   for (const seg of raw) {
