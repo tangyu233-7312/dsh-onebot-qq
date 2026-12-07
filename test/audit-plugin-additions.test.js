@@ -68,7 +68,10 @@ test('ANTI-REPEAT 同句超限 → 甩一句 + 整条线冷却；冷却期静默
       pluginConfig: { 'anti-repeat': { repeatLimit: 2, cooldownMin: 1, notice: '别刷了' } },
     },
   })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   const send = (id) => emitRaw(h.kernel, groupAtEvent({ text: '在吗在吗', messageId: id }))
 
@@ -91,7 +94,10 @@ test('ANTI-REPEAT 同句超限 → 甩一句 + 整条线冷却；冷却期静默
 // ── private-friend-gate ───────────────────────────────────────
 test('PRIVATE-GATE 好友放行；陌生人拦下且不进模型', async (t) => {
   const h = await bootKernel({ config: mergeOff })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   // 好友列表：只有非主人 MEMBER_QQ（主人本来就永远放行，这里单独验证"好友"通道）
   h.kernel.onebot.friendList = async () => [{ user_id: MEMBER_QQ }]
@@ -113,7 +119,10 @@ test('PRIVATE-GATE 好友放行；陌生人拦下且不进模型', async (t) => 
 
 test('PRIVATE-GATE 主人永远放行（即使好友列表里没有）', async (t) => {
   const h = await bootKernel({ config: mergeOff })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   h.kernel.onebot.friendList = async () => [{ user_id: MEMBER_QQ }]
   await emitRaw(h.kernel, privateEvent({ text: '主人', messageId: 1, userId: ADMIN_QQ }))
@@ -123,6 +132,7 @@ test('PRIVATE-GATE 主人永远放行（即使好友列表里没有）', async (
 // ── video-read ────────────────────────────────────────────────
 test('VIDEO-READ 侧车返回帧 → 塞进 imageParts 和 hint', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-video-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const frames = [writeJpeg(dir, 'f0.jpg'), writeJpeg(dir, 'f6.jpg')]
   const sidecar = await startSidecar({
     ok: true, platform: 'file', durationSec: 12, title: '测试视频',
@@ -135,7 +145,10 @@ test('VIDEO-READ 侧车返回帧 → 塞进 imageParts 和 hint', async (t) => {
   const h = await bootKernel({
     config: { ...mergeOff, pluginConfig: { 'video-read': { sidecarUrl: sidecar.url } } },
   })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   await emitRaw(h.kernel, withVideo(groupAtEvent({ text: '看看这个视频', messageId: 11 }), video))
   await waitFor(() => h.ctx._prompts.length === 1, { label: '视频进模型' })
@@ -152,12 +165,16 @@ test('VIDEO-READ 侧车返回帧 → 塞进 imageParts 和 hint', async (t) => {
 
 test('VIDEO-READ 侧车不在 → 不抛错、如实提示、照常进模型', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-video-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const video = path.join(dir, 'clip.mp4')
   fs.writeFileSync(video, 'fake-video-bytes')
   const h = await bootKernel({
     config: { ...mergeOff, pluginConfig: { 'video-read': { sidecarUrl: 'http://127.0.0.1:1' } } },
   })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   await emitRaw(h.kernel, withVideo(groupAtEvent({ text: '看看这个视频', messageId: 12 }), video))
   await waitFor(() => h.ctx._prompts.length === 1, { label: '侧车挂了也进模型' })
@@ -169,6 +186,7 @@ test('VIDEO-READ 侧车不在 → 不抛错、如实提示、照常进模型', a
 // ── video-link-read ───────────────────────────────────────────
 test('VIDEO-LINK 被叫到 + B 站链接 → 帧进 imageParts，且不吞消息', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-vlink-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const frames = [writeJpeg(dir, 'l0.jpg'), writeJpeg(dir, 'l8.jpg')]
   const sidecar = await startSidecar({
     ok: true, platform: 'bilibili', durationSec: 30, title: 'B 站测试视频',
@@ -178,7 +196,10 @@ test('VIDEO-LINK 被叫到 + B 站链接 → 帧进 imageParts，且不吞消息
   const h = await bootKernel({
     config: { ...mergeOff, pluginConfig: { 'video-link-read': { sidecarUrl: sidecar.url } } },
   })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   await emitRaw(h.kernel, groupAtEvent({
     text: '看看 https://www.bilibili.com/video/BV1xx411c7mD 这个', messageId: 13,
@@ -196,7 +217,10 @@ test('VIDEO-LINK 无关平台链接 → 完全不请求侧车', async (t) => {
   const h = await bootKernel({
     config: { ...mergeOff, pluginConfig: { 'video-link-read': { sidecarUrl: sidecar.url } } },
   })
-  t.after(() => h.dispose())
+  t.after(() => {
+    h.dispose()
+    fs.rmSync(h.dataDir, { recursive: true, force: true })
+  })
   const tap = tapInbound(h.kernel)
   await emitRaw(h.kernel, groupAtEvent({ text: '看看 https://example.com/abc 这个', messageId: 14 }))
   await waitFor(() => h.ctx._prompts.length === 1, { label: '普通链接照常进模型' })

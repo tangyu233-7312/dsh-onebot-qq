@@ -19,9 +19,11 @@ import { personaFilesForRead, readPersonaFile } from '../plugins/persona-version
 
 const root = path.join(import.meta.dirname, '..')
 
-test('PERSONA-PROMPT read_persona 只认三份、跟着生效人设走、不认任意路径', () => {
+test('PERSONA-PROMPT read_persona 只认三份、跟着生效人设走、不认任意路径', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-persona-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-ws-'))
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }))
   fs.writeFileSync(path.join(dir, '蓝色大肥鱼.md'), '# 大肥鱼\n自称本鱼', 'utf8')
   fs.writeFileSync(path.join(dir, '祀.md'), '# 祀\n自称本座', 'utf8')
   fs.writeFileSync(path.join(dir, '蓝色大肥鱼.lines.txt'), '在吗', 'utf8')
