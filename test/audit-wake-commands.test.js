@@ -342,6 +342,11 @@ test('CMD-3 /status 主人：显示本线会话', async (t) => {
 
 test('CMD-4 /reset：归档旧会话 + 删映射；下一条消息开新会话', async (t) => {
   const h = await boot(t)
+  const archive = h.ctx._workspaceRegistry.archiveSession.bind(h.ctx._workspaceRegistry)
+  h.ctx._workspaceRegistry.archiveSession = async (id, options) => {
+    assert.equal(options?.stopActivity, true, '重置活跃会话必须请求宿主先停止活动再归档')
+    return archive(id, options)
+  }
   await emitRaw(h.kernel, groupAtEvent({ text: '你好', messageId: 40 }))
   const first = await waitFor(() => h.kernel.dsh.sessions?.get?.(`group:${GROUP_ID}`), { label: '建会话' })
   await emitRaw(h.kernel, groupAtEvent({ text: '/reset', messageId: 41 }))

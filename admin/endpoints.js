@@ -1392,7 +1392,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       let archived = false
       if (sessionId && typeof kernel?.dsh?.archive === 'function') {
         try {
-          await kernel.dsh.archive(sessionId)
+          await kernel.dsh.archive(sessionId, { stopActivity: true })
           archived = true
         } catch (e) { warn(`归档旧会话失败 (${sessionId}): ${e.message}`) }
       }
@@ -1485,7 +1485,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
           const forget = kernel?.dsh?.forgetSession || kernel?.dsh?.forget || kernel?.dsh?.resetSession
           if (typeof forget === 'function') forget.call(kernel.dsh, key)
           if (sid && typeof kernel?.dsh?.archive === 'function') {
-            try { await kernel.dsh.archive(sid); archived += 1 } catch { /* 归档失败只记日志 */ }
+            try { await kernel.dsh.archive(sid, { stopActivity: true }); archived += 1 } catch { /* 归档失败只记日志 */ }
           }
         }
         result = { cleared: keys.length, archived }

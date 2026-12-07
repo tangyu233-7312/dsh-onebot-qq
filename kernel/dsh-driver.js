@@ -366,10 +366,18 @@ export function createDshDriver(opts) {
     return ctx.sessionController.rename({ sessionId, title })
   }
 
-  function archive(sessionId) {
+  /**
+   * 归档会话。
+   *
+   * DSH 宿主默认拒绝仍有 turn/subagent/job/schedule 的会话；重置或
+   * 清理 QQ 线时旧会话通常正处于当前 /reset 回合，因此调用方应传
+   * `{ stopActivity: true }`，让宿主先持久化归档再请求停止活动。
+   */
+  function archive(sessionId, options = {}) {
     const registry = ctx.get('workspaceRegistry')
     if (!registry) throw new Error('workspaceRegistry 服务不可用，无法归档会话')
-    return registry.archiveSession(sessionId)
+    const stopActivity = options?.stopActivity === true
+    return registry.archiveSession(sessionId, stopActivity ? { stopActivity: true } : {})
   }
 
   /** 被动读取完整日志；固定首屏截点，翻页不激活会话、不调用模型。 */

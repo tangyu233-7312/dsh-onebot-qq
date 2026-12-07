@@ -1760,7 +1760,7 @@ export async function apply(ctx, bundleConfig = {}) {
     for (const key of keys) {
       const sid = dsh.forgetSession(key)
       if (!sid) continue
-      try { await dsh.archive(sid); archived += 1 } catch (e) { log.warn(`归档会话失败 (${sid}): ${e.message}`) }
+      try { await dsh.archive(sid, { stopActivity: true }); archived += 1 } catch (e) { log.warn(`归档会话失败 (${sid}): ${e.message}`) }
     }
     return { cleared: keys.length, archived }
   }

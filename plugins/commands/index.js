@@ -203,7 +203,7 @@ export default {
         let archived = false
         if (oldSid && typeof bot.dsh?.archive === 'function') {
           try {
-            await bot.dsh.archive(oldSid)
+            await bot.dsh.archive(oldSid, { stopActivity: true })
             archived = true
           } catch (e) {
             bot.log.warn(`归档旧会话失败 (${oldSid}): ${e.message}`)
@@ -238,7 +238,7 @@ export default {
         if (typeof bot.dsh?.archive === 'function') {
           for (const sid of sids) {
             try {
-              await bot.dsh.archive(sid)
+              await bot.dsh.archive(sid, { stopActivity: true })
               archived += 1
             } catch (e) {
               bot.log.warn(`归档旧会话失败 (${sid}): ${e.message}`)
