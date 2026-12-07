@@ -24,6 +24,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isInsidePath } from '../../platform/paths.js'
+import { createPersonaRefresh } from './refresh.js'
 
 /** 本地日期 YYYYMMDD */
 const stampOf = (ms = Date.now()) => {
@@ -134,13 +135,18 @@ export default {
       type: 'bool', default: false, group: '人设版本',
       label: '人设全文常驻系统提示词',
       hint: '开：将当前人设正文写入系统模板，输入用量随正文长度、缓存与上下文变化。\n'
-        + '关（默认）：系统模板保留通用骨架；统一自我会在新会话及配置的间隔提醒先用 read_persona 读人设正文，也可按需核对细节。\n'
+        + '关（默认）：系统模板保留通用骨架；新会话及到达重读间隔时提示read_persona读取正文，其他时候按需读取。\n'
         + '改模式后重启 DSH，并核验实际 preset；旧会话全文重读受宿主缓存影响，不保证下一句生效。',
     },
     promptFullMaxBytes: {
       type: 'int', default: 12000, min: 1000, max: 40000, step: 1000, group: '人设版本',
       label: '全文常驻时的字数上限',
       hint: '超过这个字节数的部分会被截断（防一篇巨长人设把系统提示词吃光）。只在上面那个开关打开时有效。',
+    },
+    personaRefreshEveryTurns: {
+      type: 'int', default: 15, min: 2, max: 60, unit: '次', group: '人设版本',
+      label: '同一会话隔几轮重读人设',
+      hint: '每个新会话首次回复前先读人设正文；之后按成功送达的回复计数，默认15轮重读。拆条只计一轮，各会话独立。',
     },
   },
 
@@ -149,7 +155,6 @@ export default {
     const log = (m) => bot.log?.info?.(m)
     const on = () => cfg().enabled !== false
     const dataDir = () => String(bot.core?.dataDir || '.')
-
     /** 人设库目录（和控制台 persona-voice.personaDir 同一个） */
     const personaDir = () => {
       const raw = String(bot.core?.paths?.personaDir || cfg().personaDir || '').trim()
@@ -157,6 +162,9 @@ export default {
     }
     /** 当前生效的名字（内核 personaLabel 已经做了「取最新版」解析） */
     const currentName = () => String(bot.personaLabel || '').trim()
+    const refresh = createPersonaRefresh({ currentName, interval: () => cfg().personaRefreshEveryTurns,
+      prompt: (id, vars) => bot.prompt?.(id, vars) || '' })
+    bot.shared.personaRefresh = refresh
     /** QQ 工作区目录（.persona.json 在那儿）；内核没给就退回 <dataDir>/workspace。 */
     const workspaceDirNow = () => {
       const core = bot.core || {}
@@ -345,9 +353,7 @@ export default {
         const turn = bot.currentTurn ? bot.currentTurn() : null
         // 本轮重复调用直接复用已读内容；跨轮需要时仍可重读。
         const which = ['lines', 'wake'].includes(String(a.which)) ? String(a.which) : 'md'
-        const mustRefresh = which === 'md'
-          && bot.shared.selfContinuity?.personaReadRequired?.(turn?.sessionId) === true
-        if (turn?.personaReadKinds?.has(which) && !mustRefresh) {
+        if (turn?.personaReadKinds?.has(which) && !(which === 'md' && refresh.required(turn.sessionId))) {
           return { ok: true, alreadyRead: true, note: '这一轮已经读过人设了，直接用就行，别重复读' }
         }
         const r = readPersonaFile({
@@ -358,9 +364,8 @@ export default {
           maxBytes: 120000,
         })
         if (!r.ok) return { ok: false, reason: r.reason || '读不到人设' }
-        if (which === 'md' && turn?.sessionId) {
-          bot.shared.selfContinuity?.markPersonaRead?.(turn.sessionId, r.name)
-        }
+        if (which === 'md' && !r.text.trim()) return { ok: false, reason: '当前人设正文为空，请先修复人设文件' }
+        if (which === 'md') refresh.markRead(turn?.sessionId, r.name)
         if (turn) {
           turn.personaReadAt = Date.now()
           ;(turn.personaReadKinds ||= new Set()).add(which)

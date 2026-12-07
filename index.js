@@ -572,8 +572,7 @@ export async function apply(ctx, bundleConfig = {}) {
       if (rec.turnCtx?.wakeKind === 'proactive') pacing.markProactiveSent(rec.target)
       conversation.noteReply(rec)
       archive(rec.target, { dir: 'out', ts: Date.now(), messageId: rec.messageId ?? null, text: rec.text, mode: rec.mode })
-      // 只把实际成功出站交给自我回顾；decorate 阶段还不能算共同经历。
-      kernel.shared.selfContinuity?.onDelivered?.(rec)
+      kernel.shared.personaRefresh?.onDelivered(rec)
     },
   })
   kernel.deliver = deliver
@@ -1153,19 +1152,16 @@ export async function apply(ctx, bundleConfig = {}) {
               throw new Error(`后台任务不能调用 QQ 工具（${toolName}）`)
             }
             const turnCtx = resolveToolTurn(exec)
+            if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId)) {
+              if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
+              throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
+            }
             if (turnCtx?._alarmConflict && !['read_persona', 'list_alarms', 'cancel_alarm'].includes(toolName)) {
               throw new Error('闹钟与其他输入意外混入同一模型轮，已阻止本轮副作用；请等待下一轮用户消息')
             }
             if (turnCtx?.alarmId && !['list_alarms', 'cancel_alarm'].includes(toolName)
               && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, turnCtx.chatKey)) {
               throw new Error('闹钟已取消、修改、关闭、过期或已提醒，停止本次闹钟轮操作')
-            }
-            if (toolName !== 'read_persona'
-              && kernel.shared.selfContinuity?.personaReadRequired?.(turnCtx?.sessionId)) {
-              if (!kernel.toolDefs.has('read_persona')) {
-                throw new Error('当前会话需要重读人设，但 read_persona 工具未启用；请检查人设版本插件')
-              }
-              throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
             }
             // 会话认出来了就以"本轮会话"为准：模型把 target 写错（或从旧上文抄来）时别发错群。
             // **唯一例外：主人的私聊**（2026-11-25「串门」）：那里可以指定别的会话当目标。
@@ -1430,8 +1426,7 @@ export async function apply(ctx, bundleConfig = {}) {
       })).join('\n\n')
       const submit = async (sid) => {
         turnCtx.sessionId = sid
-        kernel.shared.selfContinuity?.prepareSession?.(sid, ev)
-        if (ev.stopped) throw new Error('当前人设不可读取，未提交本轮模型')
+        kernel.shared.personaRefresh?.prepareSession(sid, ev)
         turnCtx.promptText = makePrompt(sid)
         // 2026-10-30：上一轮工具（watch_now）攒下的画面，这一轮挂上。
         // 取空即毁 —— 只给一轮，之后不会每轮都重发同一批帧。

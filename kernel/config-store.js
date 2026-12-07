@@ -389,14 +389,57 @@ export function loadConfig({ dataDir: configuredDataDir = '', configPath = '', e
   const migrated = isLegacyShape(raw)
   const merged = migrated ? migrateLegacyConfig(raw) : deepMerge(defaultConfig(), raw)
   merged.version = CONFIG_VERSION
+  // 统一自我功能已移除；仅把用户保留的人设重读间隔迁入 persona-version，
+  // 其余废弃配置不再加载，并在首次写配置时先备份原文件。
+  let removedSelfContinuity = false
+  const oldContinuity = merged.pluginConfig?.['self-continuity']
+  if (isPlainObject(oldContinuity)) {
+    merged.pluginConfig ||= {}
+    const persona = isPlainObject(merged.pluginConfig['persona-version'])
+      ? merged.pluginConfig['persona-version'] : {}
+    const oldEvery = Number(oldContinuity.personaRefreshEveryTurns)
+    if (persona.personaRefreshEveryTurns == null && Number.isFinite(oldEvery) && oldEvery > 0) {
+      merged.pluginConfig['persona-version'] = {
+        ...persona,
+        personaRefreshEveryTurns: Math.max(2, Math.min(60, Math.round(oldEvery))),
+      }
+    }
+    delete merged.pluginConfig['self-continuity']
+    removedSelfContinuity = true
+  }
+  if (Object.hasOwn(merged.plugins || {}, 'self-continuity')) {
+    delete merged.plugins['self-continuity']
+    removedSelfContinuity = true
+  }
+  if (isPlainObject(merged.promptTexts?.continuity)) {
+    const previous = merged.promptTexts.continuity
+    if (typeof previous.refresh === 'string' && merged.promptTexts.persona?.refresh === undefined) {
+      merged.promptTexts.persona = { ...(merged.promptTexts.persona || {}), refresh: previous.refresh }
+    }
+    delete merged.promptTexts.continuity
+    removedSelfContinuity = true
+  }
   delete merged.pacing?.reply?.continuation
   delete merged.pacing?.reply?.prompts?.privateContinuation
   delete merged.pacing?.reply?.prompts?.groupContinuation
   // 迁移态落盘：否则控制台读的是旧结构、写回后又被迁移逻辑覆盖（用户会误以为"改了不生效"）
-  if (migrated && createIfMissing) {
+  if ((migrated || removedSelfContinuity) && createIfMissing) {
     try {
-      backupFileSync(file, 'bak-legacy')
-      writeJsonFileSync(file, merged, { mode: 0o600 })
+      backupFileSync(file, migrated ? 'bak-legacy' : 'bak-persona-refresh')
+      // v2迁移只写本次涉及的键，不顺带把默认值补进现有配置。
+      const next = migrated ? merged : structuredClone(raw)
+      if (!migrated) {
+        if (next.pluginConfig) {
+          delete next.pluginConfig['self-continuity']
+          if (merged.pluginConfig['persona-version']) next.pluginConfig['persona-version'] = merged.pluginConfig['persona-version']
+        }
+        if (next.plugins) delete next.plugins['self-continuity']
+        if (next.promptTexts?.continuity) {
+          delete next.promptTexts.continuity
+          if (merged.promptTexts.persona) next.promptTexts.persona = merged.promptTexts.persona
+        }
+      }
+      writeJsonFileSync(file, next, { mode: 0o600 })
     } catch { /* 只读目录等：保持内存迁移，不阻塞启动 */ }
   }
   const runtime = applyCredentialEnv(resolveRuntimePaths(merged, dataDir), env)

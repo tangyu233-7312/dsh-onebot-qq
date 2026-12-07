@@ -187,12 +187,9 @@ export function createMockCtx(opts = {}) {
     async dispatchTool(name, args, execution) {
       const readPersona = 'mcp__qq__read_persona'
       const sessionId = String(execution?.agent?.session?.id || '')
-      const kernel = services.get('qqBot')?.kernel
-      const self = kernel?.shared?.selfContinuity
-      if (opts.simulatePersonaRead !== false && name !== readPersona
-        && self?.personaReadRequired?.(sessionId)) {
-        const reader = registeredTools.get(readPersona)
-        const result = reader && await reader.execute({ which: 'md' }, execution)
+      const refresh = services.get('qqBot')?.kernel?.shared?.personaRefresh
+      if (opts.simulatePersonaRead !== false && name !== readPersona && refresh?.required(sessionId)) {
+        const result = await registeredTools.get(readPersona)?.execute({ which: 'md' }, execution)
         if (!result?.ok) throw new Error('测试模型未能成功读取当前人设，保留工具门禁')
       }
       const exec = { callId: 'call-' + Math.random(), token: {}, signal: new AbortController().signal,

@@ -268,6 +268,36 @@ test('loadConfig：正常配置 + UTF-8 BOM 也能读；migrated 标记旧格式
   assert.equal(legacyRes.raw.version, 2)
 })
 
+test('loadConfig：统一自我下线时保留重读间隔并备份、移除其余旧插件配置', () => {
+  const dataDir = tmpDir('persona-refresh-migration')
+  const file = path.join(dataDir, 'config.json')
+  const cfg = deepMerge(defaultConfig(), {
+    adminQq: 10001,
+    pluginConfig: {
+      'persona-version': { promptFull: true },
+      'self-continuity': { personaRefreshEveryTurns: 9, reflectionDailyMax: 4 },
+    },
+    plugins: { 'self-continuity': true },
+    promptTexts: { continuity: { refresh: '重读{turns}次', context: '旧相处注入' } },
+  })
+  fs.writeFileSync(file, JSON.stringify(cfg))
+  const res = loadConfig({ dataDir, env: {} })
+  assert.equal(res.migrated, false)
+  assert.equal(res.raw.pluginConfig['persona-version'].personaRefreshEveryTurns, 9)
+  assert.equal(res.raw.pluginConfig['persona-version'].promptFull, true)
+  assert.equal(res.raw.pluginConfig['self-continuity'], undefined)
+  const live = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(live.pluginConfig['persona-version'].personaRefreshEveryTurns, 9)
+  assert.equal(live.pluginConfig['self-continuity'], undefined)
+  assert.equal(live.plugins['self-continuity'], undefined)
+  assert.equal(live.promptTexts.persona.refresh, '重读{turns}次')
+  assert.equal(live.promptTexts.continuity, undefined)
+  const backupName = fs.readdirSync(dataDir).find(name => name.startsWith('config.json.bak-persona-refresh-'))
+  assert.ok(backupName, '迁移前配置先完整备份')
+  const backup = JSON.parse(fs.readFileSync(path.join(dataDir, backupName), 'utf8'))
+  assert.equal(backup.pluginConfig['self-continuity'].reflectionDailyMax, 4)
+})
+
 test('saveConfig：先备份（ASCII 后缀）再原子写，返回备份名', () => {
   const dataDir = tmpDir('save')
   const file = path.join(dataDir, 'config.json')
