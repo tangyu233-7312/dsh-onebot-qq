@@ -7,6 +7,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { STAGES, createTurnContext, isMasterPrivate } from '../contracts.js'
+import { DeliveryError, isConfirmedMessageId } from './onebot-adapter.js'
 import {
   escapeCq, extractAtMarkers, sanitizeSensitive, toWellFormedText, splitLongText, clipChars,
 } from './format.js'
@@ -210,9 +211,24 @@ export class Pipeline {
 
 /**
  * 超长消息 → 合并转发卡片（需求：超长消息发成一张卡片，不刷屏）。
- * 卡片失败要**降级成普通分段**，话不能吞。独立成函数只是为了让 deliver 读得完。
+ * 只有明确拒绝才能降级分段；未知结果不能靠重发正文赌卡片没送达。
  */
-async function sendLongAsForward({ onebot, log, target, text, longForward, replyMaxLength }) {
+function deliveryError(error, action) {
+  if (error?.code === 'delivery_unknown' || (error?.code === 'delivery_rejected' && error?.deliveryOutcome === 'rejected')) return error
+  return new DeliveryError('发送结果未确认，消息可能已发出；请勿自动重发。',
+    { action, reason: 'unclassified_error', cause: error })
+}
+
+async function confirmedSend(send, action) {
+  try {
+    const messageId = await send()
+    if (!isConfirmedMessageId(messageId)) throw new DeliveryError('协议缺少有效消息ID，发送结果未确认；请勿自动重发。',
+      { action, outcome: 'accepted_without_id', reason: 'missing_message_id' })
+    return messageId
+  } catch (error) { throw deliveryError(error, action) }
+}
+
+async function sendLongAsForward({ onebot, log, target, text, longForward, replyMaxLength, onConfirmedPart }) {
   const lf = longForward || {}
   const chunk = Math.max(200, Number(lf.chunkSize) || 800)
   const name = String(onebot.selfNickname || lf.nodeName || '机器人').slice(0, 24)
@@ -223,21 +239,39 @@ async function sendLongAsForward({ onebot, log, target, text, longForward, reply
   }))
   try {
     // 合并转发同样非幂等：retries:0（同一张卡片发两遍比发失败还糟）
-    const messageId = await onebot.sendForward(target, nodes, {
+    const messageId = await confirmedSend(() => onebot.sendForward(target, nodes, {
       timeoutMs: Number(lf.timeoutMs) > 0 ? Number(lf.timeoutMs) : 180000,
       retries: 0,
-    })
+    }), 'send_forward')
     log.info(`[出站] 超长消息 ${text.length} 字 → 合并转发卡片 ${nodes.length} 节 (${target})`)
     return { messageId, mode: 'forward' }
   } catch (e) {
-    log.warn(`[出站] 合并转发卡片失败 (${target}): ${e.message} → 降级普通分段发送`)
+    const cardError = deliveryError(e, 'send_forward')
+    if (cardError.code !== 'delivery_rejected') throw cardError
+    log.warn(`[出站] 合并转发卡片被明确拒绝 (${target}): ${cardError.message} → 降级普通分段发送`)
     const parts = splitLongText(text, { max: replyMaxLength })
-    let messageId = null
+    const confirmedParts = []
     for (let i = 0; i < parts.length; i++) {
       if (i > 0) await new Promise((r) => setTimeout(r, 500)) // 同一秒灌一堆像刷屏
-      messageId = await onebot.sendMessage(target, escapeCq(parts[i]))
+      const wire = escapeCq(parts[i])
+      let messageId
+      try { messageId = await confirmedSend(() => onebot.sendMessage(target, wire), 'send_message') }
+      catch (cause) {
+        const error = confirmedParts.length ? new DeliveryError('长文已有分段取得回执，后续发送未完成；请勿整段重发。',
+          { outcome: 'partial', reason: 'partial_delivery', action: 'send_message', cause }) : cause
+        error.confirmedMessageIds = confirmedParts.map(part => part.messageId)
+        error.deliveryProgress = { mode: 'forward-fallback', nextPartIndex: i, totalParts: parts.length,
+          failedPartOutcome: cause.code === 'delivery_rejected' ? 'rejected' : 'unknown',
+          unconfirmedOutcome: cause.deliveryOutcome, confirmedParts: confirmedParts.map(part => ({ ...part })) }
+        throw error
+      }
+      confirmedParts.push({ partIndex: i, messageId })
+      // 每段一经确认就留档；后段失败不会抹掉此前回执。留档异常不能反报发送失败。
+      try { await onConfirmedPart?.({ text: parts[i], wire, messageId, partIndex: i, partCount: parts.length }) }
+      catch (error) { log.warn(`[出站] 分段留档失败(忽略): ${error.message}`) }
     }
-    return { messageId, mode: 'forward-fallback' }
+    return { messageId: confirmedParts.at(-1)?.messageId, messageIds: confirmedParts.map(part => part.messageId),
+      mode: 'forward-fallback', partsRecorded: true }
   }
 }
 
@@ -251,14 +285,23 @@ async function sendLongAsForward({ onebot, log, target, text, longForward, reply
  *   标记当场废掉 → @ 静默失效，而且只在非豁免会话里失效，极难发现。
  *
  * @param {{onebot: object, log?: object, adminQq?: number|string|null, longForward?: object, replyMaxLength?: number,
- *          onAfterSend?: Function, outboundHooks?: Function[]}} cfg
+ *          onBeforeSend?: Function, onAfterSend?: Function, onSendFailed?: Function, outboundHooks?: Function[]}} cfg
+ *   onBeforeSend(rec) —— 本地校验后、一次逻辑发送前调用；抛错不发送，也不当成发送未知。
  *   onAfterSend(rec) —— 发送成功后的落点：留档 + ChatState.markSent 都收口在这儿
  *   （deliver 不持有 ChatState，免得同一份状态两处写）
+ *   onSendFailed(rec, error) —— 已开始的逻辑发送失败；观察回调异常不能覆盖原发送错误。
  *   outboundHooks —— 宿主自己的出站钩子数组（与 deliver.onDecorate 同一个池子，便于宿主把
  *   `bot.onOutbound` 直接接进去；不传就内部自建）
  */
-export function createDeliver({ onebot, log = console, adminQq = null, longForward = {}, replyMaxLength = 3000, onAfterSend = null, outboundHooks = [] }) {
+export function createDeliver({ onebot, log = console, adminQq = null, longForward = {}, replyMaxLength = 3000, onBeforeSend = null, onAfterSend = null, onSendFailed = null, outboundHooks = [] }) {
   const hooks = outboundHooks
+  async function notifySendFailed(rec, error) {
+    if (!onSendFailed) return
+    try { await onSendFailed(rec, error) }
+    catch (callbackError) {
+      try { log.warn(`[出站] 失败回调异常(保留原发送错误): ${callbackError?.message || callbackError}`) } catch { /* 日志也不能覆盖原发送错误 */ }
+    }
+  }
 
   async function deliver(target, text, opts = {}) {
     const m = /^(group|private):(\d{1,12})$/.exec(String(target ?? ''))
@@ -321,20 +364,41 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     }
     let wire = ''
     let messageId = null
+    let messageIds
+    let partsRecorded = false
     let mode = out.replyTo != null ? 'reply' : (out.ats.length ? 'at' : 'plain')
-    if (wantForward) {
-      ({ messageId, mode } = await sendLongAsForward({ onebot, log, target: to, text: out.text, longForward: lf, replyMaxLength }))
-    } else {
+    if (!wantForward) {
       wire = (out.replyTo != null ? `[CQ:reply,id=${out.replyTo}] ` : '')
         + (out.ats.length ? out.ats.map((q) => `[CQ:at,qq=${q}]`).join(' ') + ' ' : '')
         + escapeCq(out.text)
-      messageId = await onebot.sendMessage(to, wire)
     }
-    const rec = { target: to, text: out.text, ats: out.ats, replyTo: out.replyTo, mode, messageId, hits: safe.hits, wire, turnCtx: out.turnCtx, conversationReply: out.conversationReply }
+    const sending = { target: to, text: out.text, ats: out.ats, replyTo: out.replyTo,
+      mode: wantForward ? 'forward' : mode, hits: safe.hits, wire, turnCtx: out.turnCtx, conversationReply: out.conversationReply }
+    // 前置占用失败属于本地拒绝，必须留在网络发送catch之外。卡片及其降级段共享一次占用。
+    if (onBeforeSend) await onBeforeSend(sending)
+    try {
+      if (wantForward) {
+        ({ messageId, messageIds, mode, partsRecorded = false } = await sendLongAsForward({
+          onebot, log, target: to, text: out.text, longForward: lf, replyMaxLength,
+          onConfirmedPart: async (part) => {
+            const rec = { target: to, ...part, ats: out.ats, replyTo: out.replyTo, mode: 'forward-fallback',
+              hits: safe.hits, turnCtx: out.turnCtx, conversationReply: out.conversationReply, deliveryOutcome: 'acknowledged' }
+            log.info(`[出站] 发送 ${to} (id=${part.messageId}, ${part.text.length} 字, forward-fallback ${part.partIndex + 1}/${part.partCount})`)
+            if (onAfterSend) await onAfterSend(rec)
+          },
+        }))
+      } else messageId = await confirmedSend(() => onebot.sendMessage(to, wire), 'send_message')
+    } catch (error) {
+      await notifySendFailed(sending, error)
+      throw error
+    }
+    const rec = { target: to, text: out.text, ats: out.ats, replyTo: out.replyTo, mode, messageId,
+      ...(messageIds ? { messageIds } : {}), deliveryOutcome: 'acknowledged',
+      hits: safe.hits, wire, turnCtx: out.turnCtx, conversationReply: out.conversationReply }
     // 每条成功出站都留一行 —— 外部脚本/控制台靠它统计出站量，别改静默
-    log.info(`[出站] 发送 ${to} (id=${messageId ?? '?'}, ${out.text.length} 字, ${mode}${safe.hits.length ? ', 脱敏 ' + safe.hits.join('/') : ''})`)
+    if (!partsRecorded) log.info(`[出站] 发送 ${to} (id=${messageId ?? '?'}, ${out.text.length} 字, ${mode}${safe.hits.length ? ', 脱敏 ' + safe.hits.join('/') : ''})`)
     // 留档 + markSent：留档失败绝不反报"发送失败"（话已经发出去了）
-    if (onAfterSend) {
+    if (onAfterSend && !partsRecorded) {
       try { await onAfterSend(rec) } catch (e) { log.warn(`[出站] 留档失败(忽略): ${e.message}`) }
     }
     return rec
@@ -362,9 +426,16 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     if (!/^\[CQ:/i.test(String(cqBody || ''))) throw new Error('sendMedia 的 cqBody 必须是 CQ 码串（纯文本请用 deliver）')
     // caption 里的 [ ] 会把 CQ 码拆坏，必须转义；cqBody 本身是 CQ 码，不能碰
     const wire = (cap ? escapeCq(cap) + ' ' : '') + cqBody
-    const messageId = await onebot.sendMedia(to, wire)
     // 媒体消息也带上本轮上下文（主动接话统计"已接"、留档排查都要它）；没有上下文时保持 null
-    const rec = { target: to, text: cap, ats: [], replyTo: null, mode: 'media', messageId, hits: safe.hits, wire, turnCtx: turnStore.getStore() ?? null, conversationReply: true }
+    const sending = { target: to, text: cap, ats: [], replyTo: null, mode: 'media', hits: safe.hits, wire, turnCtx: turnStore.getStore() ?? null, conversationReply: true }
+    if (onBeforeSend) await onBeforeSend(sending)
+    let messageId
+    try { messageId = await confirmedSend(() => onebot.sendMedia(to, wire), 'send_media') }
+    catch (error) {
+      await notifySendFailed(sending, error)
+      throw error
+    }
+    const rec = { ...sending, messageId, deliveryOutcome: 'acknowledged' }
     if (onAfterSend) {
       try { await onAfterSend(rec) } catch (e) { log.warn(`[出站] 留档失败(忽略): ${e.message}`) }
     }

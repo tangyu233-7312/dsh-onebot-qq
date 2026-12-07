@@ -16,12 +16,14 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { stripBom, writeJsonFileSync, backupFileSync } from '../../platform/atomic.js'
 import { ensureDir } from '../../platform/paths.js'
 
 const EVENT_FILE = 'memories.jsonl'
 const SNAPSHOT = 'memories.json'
 const REVISIONS = '.revisions'
+const PENDING = '.organize-pending'
 /** 快照最多保留多少份（每次 purge / import 前备份）。 */
 const KEEP_REVISIONS = 10
 const MEMORY_TYPES = new Set(['commitment', 'plan', 'preference', 'event', 'emotion', 'fact'])
@@ -35,6 +37,33 @@ function ymd(ts) {
   return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
 }
 
+const copyJson = (value) => JSON.parse(JSON.stringify(value))
+const normalizedText = (text) => String(text || '').replace(/\s+/g, '').toLowerCase()
+
+/** 保持手动新增与整理批次使用同一条目格式。 */
+function storedMemory(m, fallbackId = '') {
+  const at = Number(m.createdAt) || Date.now()
+  const scope = String(m.scope || m.key || '')
+  if (!scope) throw new Error('记忆缺少作用域 scope')
+  const id = String(m.id || fallbackId || `m_${ymd(at)}_${String(new Date(at).getHours()).padStart(2, '0')}${String(new Date(at).getMinutes()).padStart(2, '0')}${String(new Date(at).getSeconds()).padStart(2, '0')}_${rid()}`)
+  const memory = {
+    id, key: String(m.key || scope), kind: String(m.kind || (scope.startsWith('group:') ? 'group' : 'private')), scope,
+    text: String(m.text || '').trim(), importance: Math.max(0, Math.min(1, Number(m.importance) || 0.5)),
+    memoryType: String(m.memoryType || 'fact'), tags: Array.isArray(m.tags) ? m.tags.slice(0, 12).map(String) : [],
+    entities: Array.isArray(m.entities) ? m.entities.slice(0, 8) : [],
+    sourceMsgIds: Array.isArray(m.sourceMsgIds) ? m.sourceMsgIds.slice(0, 40) : [],
+    createdAt: at, lastRecalledAt: 0, lastReinforcedAt: Number(m.lastReinforcedAt) || 0,
+    recallCount: 0, forgottenAt: 0, forgetReason: '', origin: String(m.origin || 'organize'),
+  }
+  if (['plan', 'commitment'].includes(memory.memoryType)) {
+    memory.state = MEMORY_STATES.has(String(m.state || '')) ? String(m.state) : 'active'
+    if (Number.isFinite(Number(m.dueAt)) && Number(m.dueAt) > 0) memory.dueAt = Number(m.dueAt)
+  }
+  if (Array.isArray(m.relatedIds)) memory.relatedIds = [...new Set(m.relatedIds.map(String))].slice(0, 12)
+  if (!memory.text) throw new Error('记忆正文为空')
+  return memory
+}
+
 /**
  * 建一个 store。**不做任何异步 IO**：全是同步小文件，简单可预测。
  * @param {{dir:string, log?:object, maxEventsBeforeCompact?:number}} opts
@@ -46,18 +75,23 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
   const eventFile = path.join(root, EVENT_FILE)
   const snapFile = path.join(root, SNAPSHOT)
   const revDir = path.join(root, REVISIONS)
+  const pendingDir = path.join(root, PENDING)
 
   /** id → 视图条目 { memory, recallAt, recallCount, forgottenAt, forgetReason } */
   const view = new Map()
   let lastEventTs = 0
   let replayOffset = 0 // 已回放进来的字节数（避开重复回放）
   const watermarks = {} // scope → 上次实际喂给模型的最新一条消息 ts
+  const organizeCommits = {} // 每个 scope 最后一批：供待提交文件未清理/重启时去重
+  const prepared = new Map() // 写准备文件失败时，当前进程仍可复用已提取结果
+  let logId = '' // 旧日志为空；新压缩日志用代号识别，不能沿用上一代快照 offset
   let lastOrganizeAt = 0
   let lastOrganizeResult = null
   let lastError = ''
   let events = 0
   /** 上次回放时发现文件末尾有“写到一半的残行”（下一个 append 要先补换行）。 */
   let tailBroken = false
+  let appendUncertain = false
 
   // ── 回放 ────────────────────────────────────────────────────────────────
   function applyEvent(ev, { count = true } = {}) {
@@ -65,6 +99,43 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     const at = Number(ev.at) || 0
     if (at > lastEventTs) lastEventTs = at
     if (count) events += 1
+    if (ev.op === 'checkpoint') {
+      logId = String(ev.logId || '')
+      Object.assign(watermarks, ev.watermarks || {})
+      Object.assign(organizeCommits, ev.organizeCommits || {})
+      lastOrganizeAt = Number(ev.lastOrganizeAt) || 0
+      lastOrganizeResult = ev.lastOrganizeResult || null
+      lastError = String(ev.lastError || '')
+      return
+    }
+    if (ev.op === 'watermark') {
+      const scope = String(ev.scope || '')
+      if (scope && Number(ev.watermark) > 0) watermarks[scope] = Math.max(Number(watermarks[scope]) || 0, Number(ev.watermark))
+      return
+    }
+    if (ev.op === 'organize_batch') {
+      const scope = String(ev.scope || '')
+      if (!scope || !ev.batchId || !Array.isArray(ev.actions)) throw new Error('整理批次事件无效')
+      if (organizeCommits[scope]?.batchId === ev.batchId) return
+      if ((Number(watermarks[scope]) || 0) >= Number(ev.watermark)) return
+      // 在任何操作生效前校验整个批次，不能有半批跨会话写入。
+      const available = new Map([...view.values()].map((r) => [String(r.memory.id), String(r.memory.scope)]))
+      for (const action of ev.actions) {
+        if (action.op === 'add') {
+          if (String(action.memory?.scope || '') !== scope || !action.memory?.id || !String(action.memory?.text || '').trim()) throw new Error('整理批次记忆来源不匹配')
+          available.set(String(action.memory.id), scope)
+        } else if (['boost', 'state'].includes(action.op)) {
+          if (available.get(String(action.id || '')) !== scope) throw new Error('整理批次更新来源不匹配')
+          if (action.op === 'state' && !MEMORY_STATES.has(String(action.state || ''))) throw new Error('整理批次计划状态无效')
+        } else throw new Error('整理批次操作无效')
+      }
+      for (const action of ev.actions) applyEvent(action, { count: false })
+      watermarks[scope] = Number(ev.watermark)
+      // 去重回执只留ID/计数，不把已硬删的正文永久复制进压缩头与快照。
+      const { items: _items, ...receipt } = ev.result || {}
+      organizeCommits[scope] = { batchId: String(ev.batchId), watermark: Number(ev.watermark), result: receipt }
+      return
+    }
     if (ev.op === 'add' && ev.memory && ev.memory.id) {
       view.set(String(ev.memory.id), {
         memory: { ...ev.memory },
@@ -150,7 +221,14 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
   function load() {
     let snap = null
     try { snap = JSON.parse(stripBom(fs.readFileSync(snapFile, 'utf8'))) } catch { snap = null }
-    if (snap && Array.isArray(snap.memories)) {
+    let fileLogId = ''
+    try {
+      const first = stripBom(fs.readFileSync(eventFile, 'utf8').split('\n', 1)[0])
+      const head = JSON.parse(first)
+      if (head.op === 'checkpoint') fileLogId = String(head.logId || '')
+    } catch { /* 旧日志没有代号；保持旧格式兼容 */ }
+    if (snap && Array.isArray(snap.memories) && String(snap.logId || '') === fileLogId) {
+      logId = fileLogId
       for (const m of snap.memories) {
         if (!m || !m.id) continue
         view.set(String(m.id), {
@@ -162,6 +240,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         })
       }
       for (const [k, v] of Object.entries(snap.watermarks || {})) watermarks[k] = Number(v) || 0
+      Object.assign(organizeCommits, snap.organizeCommits || {})
       lastOrganizeAt = Number(snap.lastOrganizeAt) || 0
       lastOrganizeResult = snap.lastOrganizeResult || null
       lastError = String(snap.lastError || '')
@@ -178,10 +257,12 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     const list = [...view.values()].map((r) => r.memory)
     const payload = {
       version: 1,
+      logId,
       savedAt: Date.now(),
       eventBytes: replayOffset,
       memories: list,
       watermarks,
+      organizeCommits,
       lastOrganizeAt,
       lastOrganizeResult,
       lastError,
@@ -189,22 +270,149 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     writeJsonFileSync(snapFile, payload)
   }
 
-  function append(ev) {
+  function append(ev, { durable = false } = {}) {
+    if (appendUncertain) {
+      syncFile(eventFile)
+      replayFrom(replayOffset)
+      appendUncertain = false
+    }
     const line = `${JSON.stringify(ev)}\n`
     // 上一段是写到一半的残行（没换行结尾）→ 先补换行把它关成一整行坏行，
     // 否则新事件会粘上去、跟着残行一起被判成坏行（静默丢数据）。
-    if (tailBroken) {
-      fs.appendFileSync(eventFile, '\n')
-      replayOffset += 1
-      tailBroken = false
+    try {
+      if (tailBroken) {
+        fs.appendFileSync(eventFile, '\n')
+        replayOffset = fs.statSync(eventFile).size
+        tailBroken = false
+      }
+      fs.appendFileSync(eventFile, line)
+      if (durable) syncFile(eventFile)
+      replayOffset = fs.statSync(eventFile).size
+      events += 1
+      lastEventTs = Math.max(lastEventTs, Number(ev.at) || 0)
+    } catch (e) {
+      appendUncertain = true
+      throw e
     }
-    fs.appendFileSync(eventFile, line)
-    replayOffset += Buffer.byteLength(line, 'utf8')
-    events += 1
-    lastEventTs = Math.max(lastEventTs, Number(ev.at) || 0)
   }
 
   load()
+
+  function syncFile(file) {
+    const fd = fs.openSync(file, 'a')
+    try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+  }
+
+  const preparedFile = (scope) => path.join(pendingDir, `${createHash('sha256').update(String(scope)).digest('hex')}.json`)
+  function validatePrepared(batch) {
+    const scope = String(batch?.scope || '')
+    if (!/^(private|group):\d{1,12}$/.test(scope) || !/^[a-f0-9]{64}$/.test(String(batch?.batchId || '')) || !Number.isFinite(Number(batch.watermark)) || !(Number(batch.watermark) > 0)) throw new Error('整理待提交批次格式无效')
+    if (!Array.isArray(batch.memories) || batch.memories.length > 20 || !Array.isArray(batch.updates) || batch.updates.length > 20) throw new Error('整理待提交批次超出上限')
+    for (const memory of batch.memories) {
+      if (String(memory?.scope || '') !== scope || String(memory?.key || scope) !== scope) throw new Error('整理待提交批次来源不匹配')
+      storedMemory(memory)
+    }
+    for (const change of batch.updates) if (!change?.id || !MEMORY_STATES.has(String(change.state || ''))) throw new Error('整理待提交计划更新无效')
+    return copyJson({ ...batch, version: 1, scope, watermark: Number(batch.watermark) })
+  }
+
+  function pendingBatch(scope) {
+    const key = String(scope || '')
+    if (prepared.has(key)) return copyJson(prepared.get(key))
+    const file = preparedFile(key)
+    let text
+    try { text = fs.readFileSync(file, 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw e }
+    const batch = validatePrepared(JSON.parse(stripBom(text)))
+    if (batch.scope !== key) throw new Error('整理待提交文件作用域不匹配')
+    prepared.set(key, batch)
+    return copyJson(batch)
+  }
+
+  function pendingScopes() {
+    const scopes = new Set(prepared.keys())
+    let names = []
+    try { names = fs.readdirSync(pendingDir) } catch (e) { if (e.code !== 'ENOENT') throw e }
+    for (const name of names.filter((n) => /^[a-f0-9]{64}\.json$/.test(n))) {
+      try {
+        const batch = validatePrepared(JSON.parse(stripBom(fs.readFileSync(path.join(pendingDir, name), 'utf8'))))
+        if (path.basename(preparedFile(batch.scope)) !== name) throw new Error('整理待提交文件作用域不匹配')
+        scopes.add(batch.scope)
+      } catch (e) { log.warn?.(`[long-memory] 待提交批次不可自动恢复: ${e.message}`) }
+    }
+    return [...scopes]
+  }
+
+  function prepareBatch(input) {
+    const batch = validatePrepared(input)
+    const previous = pendingBatch(batch.scope)
+    if (previous && previous.batchId !== batch.batchId) throw new Error('这个会话仍有尚未提交的记忆批次')
+    prepared.set(batch.scope, batch)
+    ensureDir(pendingDir)
+    const file = preparedFile(batch.scope)
+    writeJsonFileSync(file, batch, { mode: 0o600 })
+    syncFile(file)
+    return copyJson(batch)
+  }
+
+  function clearPrepared(scope) {
+    try { fs.unlinkSync(preparedFile(scope)); prepared.delete(scope) }
+    catch (e) { if (e.code === 'ENOENT') prepared.delete(scope); else log.warn?.(`[long-memory] 待提交批次清理失败（已提交，重试不会重复）: ${e.message}`) }
+  }
+
+  function commitBatch(scope) {
+    const key = String(scope || '')
+    const batch = pendingBatch(key)
+    if (!batch) return { ok: false, code: 'no_pending_batch', reason: '没有待提交的记忆批次' }
+    prepareBatch(batch)
+    // 上次写入可能在“完整写完但抛错”之后中断：先同步并重放尾部再判断，不能盲目追加。
+    syncFile(eventFile)
+    replayFrom(replayOffset)
+    appendUncertain = false
+    if (organizeCommits[key]?.batchId === batch.batchId) {
+      const result = copyJson(organizeCommits[key].result)
+      clearPrepared(key)
+      const items = (result.ids || []).map((id) => view.get(String(id))?.memory)
+        .filter((m) => m && m.scope === key && !Number(m.forgottenAt)).map((m) => m.text)
+      return { ...result, items, recovered: true }
+    }
+    if ((Number(watermarks[key]) || 0) >= batch.watermark) throw new Error('待提交批次已过期，未重复写入')
+    const at = Date.now()
+    const actions = []
+    const candidateRows = new Map([...view.values()].map((r) => [r.memory.id, { ...r.memory }]))
+    let updated = 0
+    for (const change of batch.updates) {
+      const memory = candidateRows.get(String(change.id))
+      if (!memory || memory.scope !== key || !['plan', 'commitment'].includes(memory.memoryType)) throw new Error('待提交计划不属于当前会话')
+      actions.push({ op: 'state', id: memory.id, state: change.state, at })
+      memory.state = change.state
+      updated += 1
+    }
+    const ids = []
+    for (let i = 0; i < batch.memories.length; i += 1) {
+      const input = batch.memories[i]
+      const duplicate = [...candidateRows.values()].find((m) => !Number(m.forgottenAt) && m.scope === key && normalizedText(m.text) === normalizedText(input.text))
+      if (duplicate) {
+        const importance = Math.max(Number(duplicate.importance) || 0, Number(input.importance) || 0)
+        const tags = [...new Set([...(duplicate.tags || []), ...(input.tags || [])])].slice(0, 12).map(String)
+        actions.push({ op: 'boost', id: duplicate.id, importance, tags, at })
+        Object.assign(duplicate, { importance, tags })
+        ids.push(duplicate.id)
+      } else {
+        const memory = storedMemory({ ...input, origin: 'organize' }, `m_batch_${batch.batchId.slice(0, 24)}_${i}`)
+        if (candidateRows.has(memory.id)) throw new Error('整理批次记忆 ID 冲突')
+        actions.push({ op: 'add', at, memory })
+        candidateRows.set(memory.id, memory)
+        ids.push(memory.id)
+      }
+    }
+    const result = { ok: true, scope: key, added: ids.length, ids, updated, updates: batch.updates, items: batch.memories.map((m) => m.text), ms: batch.ms, ...(batch.input || {}), batchId: batch.batchId }
+    const ev = { op: 'organize_batch', at, scope: key, batchId: batch.batchId, watermark: batch.watermark, actions, result }
+    append(ev, { durable: true })
+    applyEvent(ev, { count: false })
+    try { snapshot() } catch (e) { log.warn?.(`[long-memory] 批次已写入日志，快照待恢复: ${e.message}`) }
+    clearPrepared(key)
+    return result
+  }
 
   /** 提升重要性并（可选）补标签：一个事件同时记两件事，回放时也一起生效。 */
   function boostEntry(id, importance, tags) {
@@ -229,21 +437,28 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
   function compactImpl() {
     if (events < maxEventsBeforeCompact) return { ok: true, compacted: false }
     try {
+      if (appendUncertain) { syncFile(eventFile); replayFrom(replayOffset); appendUncertain = false }
       backupImpl('compact')
       // 先把当前视图 → 新的 jsonl（一记忆一行 add），再写快照指向它的末尾
       const tmp = path.join(root, `${EVENT_FILE}.tmp-${process.pid}`)
+      const nextLogId = randomUUID()
       let size = 0
       const fd = fs.openSync(tmp, 'w')
       try {
+        const header = `${JSON.stringify({ op: 'checkpoint', at: Date.now(), logId: nextLogId, watermarks, organizeCommits, lastOrganizeAt, lastOrganizeResult, lastError })}\n`
+        fs.writeSync(fd, header)
+        size += Buffer.byteLength(header, 'utf8')
         for (const r of view.values()) {
           const line = `${JSON.stringify({ op: 'add', at: Date.now(), memory: r.memory })}\n`
           fs.writeSync(fd, line)
           size += Buffer.byteLength(line, 'utf8')
         }
+        fs.fsyncSync(fd)
       } finally { fs.closeSync(fd) }
       fs.renameSync(tmp, eventFile)
+      logId = nextLogId
       replayOffset = size
-      events = view.size
+      events = view.size + 1
       snapshot()
       return { ok: true, compacted: true, entries: view.size }
     } catch (e) {
@@ -291,51 +506,24 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
      * @param {object} m 已校验的记忆对象（不含 id 也行，这里补）
      */
     add(m) {
-      const at = Number(m.createdAt) || Date.now()
+      if (appendUncertain) { syncFile(eventFile); replayFrom(replayOffset); appendUncertain = false }
       const scope = String(m.scope || m.key || '')
       if (!scope) throw new Error('记忆缺少作用域 scope')
       // 去重：同作用域、未遗忘、文本归一后相同（先做便宜的相等比较，再交给调用方做相似合并）
-      const norm = (s) => String(s || '').replace(/\s+/g, '').toLowerCase()
       for (const r of view.values()) {
         if (r.forgottenAt) continue
         if (String(r.memory.scope || '') !== scope) continue
-        if (norm(r.memory.text) === norm(m.text)) {
+        if (normalizedText(r.memory.text) === normalizedText(m.text)) {
           const imp = Math.max(Number(r.memory.importance) || 0, Number(m.importance) || 0)
           const tags = [...new Set([...(r.memory.tags || []), ...(Array.isArray(m.tags) ? m.tags : [])])]
           boostEntry(r.memory.id, imp, tags)
           return { ok: true, merged: true, id: r.memory.id }
         }
       }
-      const id = String(m.id || `m_${ymd(at)}_${String(new Date(at).getHours()).padStart(2, '0')}${String(new Date(at).getMinutes()).padStart(2, '0')}${String(new Date(at).getSeconds()).padStart(2, '0')}_${rid()}`)
-      const memory = {
-        id,
-        key: String(m.key || scope),
-        kind: String(m.kind || (scope.startsWith('group:') ? 'group' : 'private')),
-        scope,
-        text: String(m.text || '').trim(),
-        importance: Math.max(0, Math.min(1, Number(m.importance) || 0.5)),
-        memoryType: String(m.memoryType || 'fact'),
-        tags: Array.isArray(m.tags) ? m.tags.slice(0, 12).map(String) : [],
-        entities: Array.isArray(m.entities) ? m.entities.slice(0, 8) : [],
-        sourceMsgIds: Array.isArray(m.sourceMsgIds) ? m.sourceMsgIds.slice(0, 40) : [],
-        createdAt: at,
-        lastRecalledAt: 0,
-        lastReinforcedAt: Number(m.lastReinforcedAt) || 0,
-        recallCount: 0,
-        forgottenAt: 0,
-        forgetReason: '',
-        origin: String(m.origin || 'organize'), // organize（自动整理）| manual（模型 remember）| user（控制台/命令）
-      }
-      if (['plan', 'commitment'].includes(memory.memoryType)) {
-        memory.state = ['active', 'completed', 'cancelled', 'superseded', 'expired', 'stale'].includes(String(m.state || ''))
-          ? String(m.state) : 'active'
-        if (Number.isFinite(Number(m.dueAt)) && Number(m.dueAt) > 0) memory.dueAt = Number(m.dueAt)
-      }
-      if (Array.isArray(m.relatedIds)) memory.relatedIds = [...new Set(m.relatedIds.map(String))].slice(0, 12)
-      if (!memory.text) throw new Error('记忆正文为空')
+      const memory = storedMemory(m)
       append({ op: 'add', at: Date.now(), memory })
       applyEvent({ op: 'add', memory, at: Date.now() })
-      return { ok: true, merged: false, id }
+      return { ok: true, merged: false, id: memory.id }
     },
 
     /** 记录展示次数，保留原来的衰减起点。 */
@@ -523,11 +711,17 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     },
 
     // ── 水位 / 整理账 ──
+    pendingOrganizeBatch: pendingBatch,
+    pendingOrganizeScopes: pendingScopes,
+    prepareOrganizeBatch: prepareBatch,
+    commitOrganizeBatch: commitBatch,
     watermarkOf(scope) { return Number(watermarks[String(scope)]) || 0 },
     setWatermark(scope, ts) {
       const v = Number(ts)
       if (!(v > 0)) return
-      watermarks[String(scope)] = v
+      const ev = { op: 'watermark', at: Date.now(), scope: String(scope), watermark: v }
+      append(ev, { durable: true })
+      applyEvent(ev, { count: false })
       try { snapshot() } catch { /* ignore */ }
     },
     recordOrganize({ at = Date.now(), result = null, error = '' } = {}) {

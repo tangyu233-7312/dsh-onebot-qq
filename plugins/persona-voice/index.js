@@ -321,6 +321,8 @@ export default {
 
       // ── ② 拆条：小概率把一段回复按自然句拆成 2~N 条发（像真人连打几条） ──
       // 只在 mode==='plain'（无 @ / 无引用 / 非卡片）时做：@ 与引用是挂在**单条**上的语义，拆开就散架。
+      // 闹钟首条确认即关闭本轮许可；可信闹钟正文必须完整单条，不能留下稍后被拦的尾句。
+      if (tc?.alarmId) return
       const prob = toRate(cfg.splitReplyProbability)
       if (cfg.splitReplyEnabled === false || prob <= 0) return
       const minLen = Number(cfg.splitReplyMinLen) > 0 ? Number(cfg.splitReplyMinLen) : 12

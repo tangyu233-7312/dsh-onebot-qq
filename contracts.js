@@ -14,6 +14,10 @@
 /** 契约版本：插件 setup 时可用 bot.contractVersion 断言。 */
 export const CONTRACT_VERSION = 1
 
+/** 兼容新增能力：bot.wakeAlarm(record)仅供alarms调度器使用，原会话与版本由持久账本复核；
+ * 工具本身不得调用它。alarm轮通过turnExtras携alarmId/alarmVersion/alarmOwnerQq/alarmDepth，
+ * 出站仍走deliver；不给合成轮主人跨会话特权，也不产生文件读取grant。 */
+
 /**
  * 入站管线阶段（**顺序即执行顺序**，不可跳阶段；同阶段内按注册顺序）。
  *

@@ -6,8 +6,8 @@
  * 复用 video-read 的侧车 /read 接口；ffmpeg 仍由侧车负责。
  */
 import fs from 'node:fs'
-import { createHash } from 'node:crypto'
 import { requestSidecar } from '../../platform/sidecar-client.js'
+import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
 
 /** 遍历 GIF 数据块而非搜索字节标记；单帧 GIF 不必送侧车。 */
 function animatedGif(buf) {
@@ -131,7 +131,8 @@ export default {
       ev._scratch[countKey] = count + 1
       if (history && frameLimit < 2) { tell(ev, '历史画面预算不足，本图仅按静态画面理解'); return }
       const frames = history ? Math.min(history.gifFrames, frameLimit) : Math.max(2, Math.min(24, Number(cfg().frames) || 8))
-      const params = { version: 1, frames, maxSide: Number(cfg().maxSide) || 1024,
+      // v1使用全局去重，已丢失A→B→A的末帧；不能复用为新时序结果。
+      const params = { version: 2, frames, maxSide: Number(cfg().maxSide) || 1024,
         maxSeconds: Number(cfg().maxSeconds) || 120, sidecar: sidecarUrl() }
       const cached = hash && cache?.getFrames?.(ev.chatKey, hash, params)
       if (cached?.length) return finish(cached)
@@ -160,14 +161,10 @@ export default {
       }
 
       const parts = []
-      const seenFrames = new Set()
       for (const frame of (Array.isArray(data.frames) ? data.frames : []).slice(0, frames)) {
         try {
           const buf = await fs.promises.readFile(String(frame.path || ''))
           if (!buf.length) continue
-          const fingerprint = createHash('sha256').update(buf).digest('hex')
-          if (seenFrames.has(fingerprint)) continue
-          seenFrames.add(fingerprint)
           parts.push({
             mediaType: mediaTypeOf(buf),
             data: buf.toString('base64'),
@@ -181,24 +178,27 @@ export default {
         tell(ev, '这张动图的画面没读出来')
         return
       }
-      if (parts.length === 1) {
-        ev.hint.push(bot.prompt('gif.singleFrame'))
-        bot.log.info?.('[看动图] ' + ev.chatKey + ' → 仅一个不同画面，按静态图处理')
-        return
-      }
-      if (hash) cache?.saveFrames?.(ev.chatKey, hash, params, parts)
-      return finish(parts)
+      const pictures = mergeAdjacentFrames(parts)
+      if (hash) cache?.saveFrames?.(ev.chatKey, hash, params, pictures)
+      return finish(pictures)
 
-      function finish(pictures) {
+      function finish(parts) {
+        const pictures = mergeAdjacentFrames(parts)
+        if (!pictures.length) { tell(ev, '这张动图的画面没读出来'); return }
+        if (pictures.length === 1) {
+          ev.hint.push(bot.prompt('gif.singleFrame') + '（已读取采样时刻：' + frameTimeLabel(pictures[0]) + '；这些采样不能证明完整动画没有变化）')
+          bot.log.info?.('[看动图] ' + ev.chatKey + ' → 仅一种采样画面，按静态图处理' + (cached ? '（缓存）' : ''))
+          return
+        }
         const prefix = /^(qq-forward:|qq-history:)/.test(name || '') ? name + '/' : ''
         ev.hint.push(bot.prompt('gif.frames', {
           index: count + 1,
           count: pictures.length,
-          times: pictures.map((p) => p.sec + 's').join('/'),
+          times: frameTimelineText(pictures),
         }))
         bot.log.info?.('[看动图] ' + ev.chatKey + ' 消息=' + ev.messageId + ' → ' + pictures.length + ' 帧' + (cached ? '（缓存）' : ''))
         return pictures.map((p, i) => ({ mediaType: p.mediaType, data: p.data,
-          name: prefix + 'gif-' + (count + 1) + '-frame-' + (i + 1) + '@' + p.sec + 's' }))
+          name: prefix + 'gif-' + (count + 1) + '-frame-' + (i + 1) + '@' + frameTimeLabel(p) }))
       }
     }
 

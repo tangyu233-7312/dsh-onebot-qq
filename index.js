@@ -26,6 +26,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import crypto from 'node:crypto'
 import { createConversationWindow } from './kernel/conversation-window.js'
+import { createQQWebLookupPolicy, webLookupHint } from './kernel/web-lookup-policy.js'
 
 import { CONTRACT_VERSION, STAGES, withDefaults, createEvent, createTurnContext, isMasterPrivate } from './contracts.js'
 import {
@@ -551,7 +552,20 @@ export async function apply(ctx, bundleConfig = {}) {
     },
     replyMaxLength: runtime.outbound?.replyMaxLength ?? 3000,
     outboundHooks,
+    onBeforeSend: rec => {
+      const turn = rec.turnCtx
+      if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
+      if (turn?.alarmId && !kernel.shared.alarms?.beginDelivery(turn.alarmId, turn.alarmVersion, rec.target)) {
+        throw new Error('闹钟已取消、修改、关闭、过期或已有投递，停止本次提醒')
+      }
+    },
+    onSendFailed: (rec, error) => {
+      const turn = rec.turnCtx
+      if (turn?.alarmId) kernel.shared.alarms?.deliveryFailed(turn.alarmId, turn.alarmVersion, error)
+    },
     onAfterSend: (rec) => {
+      // 协议确认先入闹钟账本；其它留档钩子异常不能抹掉已确认的提醒。
+      if (rec.turnCtx?.alarmId) kernel.shared.alarms?.delivered(rec.turnCtx.alarmId, rec.turnCtx.alarmVersion, rec.messageId)
       state.markSent(rec.target)
       pacing.noteOutbound(rec.target)
       // 主动接话的统计只认"这一轮真的发了"（普通回话不参合）
@@ -565,6 +579,12 @@ export async function apply(ctx, bundleConfig = {}) {
   kernel.deliver = deliver
   // 媒体发送同样走 deliver.media（强制 caption 脱敏 + toWellFormedText + 留档）
   kernel.sendMedia = (target, cqBody, caption = '') => deliver.media(target, cqBody, caption)
+  deliver.onDecorate(out => {
+    if (out.turnCtx?._alarmConflict) {
+      out.blocked = true
+      out.blockReason = '闹钟与其他输入意外混合，已停止本轮发送'
+    }
+  })
 
   // ── 内置出站钩子①：主动接话轮的硬约束（代码强制，不靠提示词）──
   //   · 不 @、不引用：主动接话不指人、不挂"我在回你"的语义
@@ -702,6 +722,7 @@ export async function apply(ctx, bundleConfig = {}) {
   }
   /** 工具入口只认宿主给出的 session id；缺失或未知时不继承其它调用的上下文。 */
   const resolveToolTurn = (exec) => turnOfSession(exec?.agent?.session?.id)
+  const qqWebLookup = createQQWebLookupPolicy({ resolveTurn: resolveToolTurn })
 
   // ── 内核自带的 2 个核心工具：send_message 与 recall ───────────
   kernel.toolDefs.set('send_message', {
@@ -883,8 +904,18 @@ export async function apply(ctx, bundleConfig = {}) {
      */
     prompt: (id, vars = {}) => promptText(id, vars),
     deliver: (target, text, opts = {}) => deliver(target, text, { turnCtx: resolveCurrentTurn(), ...opts }),
-    sendMedia: (target, cqBody, caption = '') => deliver.media(target, cqBody, caption),
+    sendMedia: (target, cqBody, caption = '') => {
+      const turn = resolveCurrentTurn()
+      if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮媒体发送')
+      if (turn?.alarmId && !kernel.shared.alarms?.valid(turn.alarmId, turn.alarmVersion, target)) throw new Error('闹钟已失效，不能继续发送媒体')
+      if (turn?.alarmId && kernel.shared.alarms.settings().mention && target.startsWith('group:') && Number(turn.alarmOwnerQq) > 0) {
+        cqBody = '[CQ:at,qq=' + Number(turn.alarmOwnerQq) + '] ' + cqBody
+      }
+      return deliver.media(target, cqBody, caption)
+    },
     currentTurn: () => resolveCurrentTurn(),
+    /** 仅调度插件调用；版本/会话由闹钟账本核对，不接受模型任意target。 */
+    wakeAlarm: alarm => runAlarmTurn(alarm),
   }
 
   // `bot.linesPool` / `bot.readWakeWords` / `bot.linesSource` / `bot.wakeSource` 是插件之间共享的能力，落到 kernel.shared 上
@@ -1065,11 +1096,18 @@ export async function apply(ctx, bundleConfig = {}) {
     await appendHistory(ev)
   }, { order: 50, pluginId: 'kernel:context' })
 
+  pipeline.use('before-turn', ev => {
+    if (ev.stopped || !ev.wake) return
+    const hint = webLookupHint(ev.rawText || ev.text || '')
+    if (hint) ev.hint.push(hint)
+  }, { order: 25, pluginId: 'kernel:web-lookup' })
+
   // ── 原生工具注册：必须 inject 后再注册（受限 ctx 的坑，见文件头纪律 3） ──
   // runIsolatedTask 创建的一次性维护会话只产出文字，所有 QQ 工具在入口统一拒绝。
   const prefix = String(runtime.toolPrefix || 'mcp__qq__')
   ctx.inject(['tools'], (child) => {
     const tools = child.tools
+    child.on('tools/execute', (exec, next) => qqWebLookup.execute(exec, next))
     // 仅显式登记补查预算的观看会话限制外部工具，普通聊天不受影响。
     tools.guard((exec) => {
       const scope = kernel.scopedSessions.get(String(exec.agent?.session?.id || ''))
@@ -1115,6 +1153,13 @@ export async function apply(ctx, bundleConfig = {}) {
               throw new Error(`后台任务不能调用 QQ 工具（${toolName}）`)
             }
             const turnCtx = resolveToolTurn(exec)
+            if (turnCtx?._alarmConflict && !['read_persona', 'list_alarms', 'cancel_alarm'].includes(toolName)) {
+              throw new Error('闹钟与其他输入意外混入同一模型轮，已阻止本轮副作用；请等待下一轮用户消息')
+            }
+            if (turnCtx?.alarmId && !['list_alarms', 'cancel_alarm'].includes(toolName)
+              && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, turnCtx.chatKey)) {
+              throw new Error('闹钟已取消、修改、关闭、过期或已提醒，停止本次闹钟轮操作')
+            }
             if (toolName !== 'read_persona'
               && kernel.shared.selfContinuity?.personaReadRequired?.(turnCtx?.sessionId)) {
               if (!kernel.toolDefs.has('read_persona')) {
@@ -1130,7 +1175,7 @@ export async function apply(ctx, bundleConfig = {}) {
             let callArgs = args
             const wanted = args && typeof args === 'object' && typeof args.target === 'string' ? args.target : ''
             if (turnCtx?.chatKey && wanted && wanted !== turnCtx.chatKey) {
-              const ownMaster = isMasterPrivate(turnCtx.chatKey, kernel.adminQq)
+              const ownMaster = turnCtx.wakeKind !== 'alarm' && isMasterPrivate(turnCtx.chatKey, kernel.adminQq)
               const visitGroup = /^group:\d{1,12}$/.test(wanted)
               const visitPrivate = /^private:\d{1,12}$/.test(wanted) && runtime.outbound?.visitPrivateAllowed === true
               if (ownMaster && (visitGroup || visitPrivate)) {
@@ -1308,14 +1353,25 @@ export async function apply(ctx, bundleConfig = {}) {
       return
     }
     const inputs = [...(previous?._inputs || (previous ? [previous] : [])), input]
+    // 正式准入把闹钟与其它输入分轮；若宿主/人工控制台仍强行合并，宁可停止副作用，
+    // 也不能丢掉alarmId后把已取消提醒冒充普通回复发出去。
+    const alarmInputs = inputs.filter(t => t.alarmId)
+    const alarmConflict = alarmInputs.length > 0 && inputs.some(t =>
+      !t.alarmId || t.alarmId !== alarmInputs[0].alarmId || t.alarmVersion !== alarmInputs[0].alarmVersion)
+    if (alarmConflict || previous._alarmConflict) {
+      previous._alarmConflict = true
+      for (const t of inputs) t._alarmConflict = true
+    }
     // A consumed steer is part of the current turn, not another pending turn.
     // Use a fresh snapshot so an already executing send keeps its original attribution.
     const combined = { ...input, _inputs: inputs, _steered: true,
+      _alarmConflict: previous._alarmConflict || alarmConflict,
       // Renew only the newest consumed input, not everybody in this turn.
       participants: input.participants,
       _triggeredBy: inputs.every((t) => t._triggeredBy === 'master') ? 'master' : 'other',
     }
     bindTurnEffects(combined, previous)
+    if (combined._alarmConflict) log.error('[闹钟] 宿主混合消费了独立提醒与其它输入，已拦截本轮副作用')
     if (inputs.some((t) => ['at', 'quote', 'keyword', 'private'].includes(t.wakeKind))) {
       combined.wakeKind = inputs.findLast((t) => t.wakeKind !== 'followup')?.wakeKind || input.wakeKind
     }
@@ -1340,7 +1396,7 @@ export async function apply(ctx, bundleConfig = {}) {
     const turnCtx = ev.turnCtx
     turnCtx.quoteAfterMsgs = Number(runtime.outbound?.quoteAfterMsgs ?? 3)
     // 引用锚：入站事件自带 message_id，记下来；活到这一轮的 DSH turn/end
-    turnCtx._hasAnchor = ev.wake.kind !== 'proactive' && ev.wake.kind !== 'welcome'
+    turnCtx._hasAnchor = !['proactive', 'welcome', 'alarm'].includes(ev.wake.kind)
     turnCtx.isGroup = ev.isGroup
     // 本轮参与者（谁说的话进了这一轮）。顺序有意义：**被它回复/被引用的那个人排最前**。
     // 2026-11-25：原来只按合批顺序去重，于是"合批里混进别人"时，conversation-window 可能先给别人开窗。
@@ -1386,7 +1442,15 @@ export async function apply(ctx, bundleConfig = {}) {
         }
         bindTurnHooks(sid)
         turnCtx.requestId = crypto.randomUUID()
-        turnCtx.deliveryMode = runningSessions.has(String(sid)) && ev.wake.kind !== 'proactive' ? 'steer' : 'queue'
+        // 到点提醒排队，不向正在处理用户输入的模型强行插话。
+        const alarmBoundary = kernel.turnBySession.get(String(sid))?.alarmId
+          || kernel.turnBySession.get(String(sid))?._alarmConflict
+          || kernel.pendingTurns.get(String(sid))?.some(t => t.alarmId)
+        turnCtx.deliveryMode = runningSessions.has(String(sid)) && !alarmBoundary
+          && !['proactive', 'alarm'].includes(ev.wake.kind) ? 'steer' : 'queue'
+        if (turnCtx.alarmId && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, ev.chatKey)) {
+          throw Object.assign(new Error('闹钟已取消或修改，未提交本次唤醒'), { code: 'alarm_cancelled' })
+        }
         pushPendingTurn(sid, turnCtx)
         await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, { requestId: turnCtx.requestId, mode: turnCtx.deliveryMode })
       }
@@ -1447,6 +1511,40 @@ export async function apply(ctx, bundleConfig = {}) {
     }
     base.turnCtx = createTurnContext(base)
     await runTurn(base)
+  })
+
+  // ── 闹钟：内部事件而非伪造人类入站，不运行旁路采集或命令解析。 ──
+  const runAlarmTurn = async (alarm) => state.serialize(alarm.chatKey, async () => {
+    const valid = () => kernel.shared.alarms?.valid(alarm.id, alarm.version, alarm.chatKey)
+    if (!valid()) return { ok: false, blocked: true, reason: '闹钟已取消、修改或暂停' }
+    const sid = dsh.sessions.get(alarm.chatKey)
+    if (sid && (runningSessions.has(String(sid)) || hasPendingTurn(alarm.chatKey))) {
+      return { ok: false, deferred: true, reason: '当前会话正在处理或等待用户消息，稍后再唤醒' }
+    }
+    const group = alarm.chatKey.startsWith('group:')
+    const ev = createEvent({ chatKey: alarm.chatKey, isGroup: group,
+      groupId: group ? Number(alarm.chatKey.slice(6)) : null, messageId: null,
+      sender: { qq: group ? Number(alarm.ownerQq) : Number(alarm.chatKey.slice(8)), name: '', card: null, isMaster: false },
+      text: '', time: Date.now(), subType: group ? 'normal' : 'friend' })
+    ev.wake = { kind: 'alarm', reason: '持久闹钟到点' }
+    ev._scratch.silentFailure = true
+    ev._scratch.turnExtras = { alarmId: alarm.id, alarmVersion: alarm.version,
+      alarmOwnerQq: alarm.ownerQq, alarmDepth: Number(alarm.depth || 0) + 1 }
+    for (const guard of pipeline.stages.get('pre-gate') || []) {
+      try { await guard.fn(ev) } catch (e) { log.warn('[闹钟] 门禁失败：' + e.message); return { ok: false, blocked: true, reason: '门禁校验失败' } }
+      if (ev.stopped) return { ok: false, blocked: true, reason: ev.stopReason || '当前门禁拦截' }
+    }
+    ev.sender.isMaster = false
+    const hint = promptText('alarm.wake', { id: alarm.id, due: new Date(alarm.dueAt).toISOString(),
+      now: new Date().toISOString(), note: JSON.stringify(alarm.note), owner: alarm.ownerQq })
+    if (!hint) return { ok: false, blocked: true, reason: '闹钟唤醒提示词为空' }
+    ev.hint.push(hint)
+    await pipeline.prepare(ev)
+    if (ev.stopped || !valid()) return { ok: false, blocked: true, reason: '准备期间闹钟已失效或门禁拦截' }
+    ev.turnCtx = createTurnContext(ev)
+    await runTurn(ev)
+    return { ok: !ev.turnCtx._submissionFailed, requestId: ev.turnCtx.requestId,
+      reason: ev.turnCtx._submissionFailed ? '模型提交未确认，不自动重复唤醒' : '' }
   })
 
   // ── 主动接话：没入站也能起一轮候选（走正规管线语义，出站不 @ 不引用由 decorate 钩子硬挡） ──

@@ -9,6 +9,27 @@ import { createMediaCache } from '../kernel/media-cache.js'
 const quiet = { warn() {} }
 const sample = Buffer.from('原件完整内容，不按扩展名或首帧判断')
 
+test('合并帧的全部采样时刻重启后保留，旧变体不能命中新时序版本', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-cache-timeline-'))
+  let cache = createMediaCache({ dir, log: quiet })
+  t.after(() => { cache.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  const ev = { chatKey: 'private:10001', messageId: 99, time: Date.now() }
+  const original = await cache.load(ev, { file: 'timeline.gif' }, 0, async () => sample)
+  const params = { version: 2, frames: 4 }
+  const parts = [
+    { mediaType: 'image/jpeg', data: Buffer.from('A').toString('base64'), sec: 0, sampleSecs: [0, 0.25] },
+    { mediaType: 'image/jpeg', data: Buffer.from('B').toString('base64'), sec: 0.5, sampleSecs: [0.5] },
+    { mediaType: 'image/jpeg', data: Buffer.from('A').toString('base64'), sec: 0.75, sampleSecs: [0.75] },
+  ]
+  cache.saveFrames(ev.chatKey, original.hash, { ...params, version: 1 }, parts.slice(0, 2))
+  assert.equal(cache.getFrames(ev.chatKey, original.hash, params), null, '旧全局去重结果不恢复不出已丢时序')
+  cache.saveFrames(ev.chatKey, original.hash, params, parts)
+  cache.close(); cache = createMediaCache({ dir, log: quiet })
+  const saved = cache.getFrames(ev.chatKey, original.hash, params)
+  assert.deepEqual(saved.map(({ mediaType, data, sec, sampleSecs }) => ({ mediaType, data, sec, sampleSecs })), parts)
+  assert.equal(cache.getFrames('group:20001', original.hash, params), null, '时序元数据不能放宽缓存来源授权')
+})
+
 test('原件按会话关联，合并并发下载，重启后仍命中，帧缓存按处理参数区分', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-cache-'))
   let requests = 0

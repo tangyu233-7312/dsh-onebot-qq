@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { startSidecar } from './sidecar-fixture.mjs'
 import { renderPromptText } from '../kernel/prompt-texts.js'
+import videoRead from '../plugins/video-read/index.js'
 
 test('HTTP /read 根据实际时长选帧数，遵守阈值和硬上限', async t => {
   const s = await startSidecar(t)
@@ -68,3 +72,34 @@ test('两个视频插件把配置传至侧车，秒/旧毫秒超时均能用于�
     }
   }
 })
+
+for (const [pattern, expected] of [['AAB', 'AB'], ['ABA', 'ABA'], ['AAA', 'A'], ['A', 'A'], ['A?B', 'AB']]) {
+  test('QQ视频采样' + pattern + '保留时序与成功采样时刻，合并相邻重复', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-video-timeline-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const files = Object.fromEntries(['A', 'B'].map((key, index) => {
+      const file = path.join(dir, key + '.jpg')
+      fs.writeFileSync(file, Buffer.from([255, 216, 255, index + 1])); return [key, file]
+    }))
+    const frames = [...pattern].map((key, i) => ({ path: files[key] || path.join(dir, 'missing.jpg'), sec: i / 4 }))
+    t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ ok: true, frames, durationSec: 2 })))
+    const hooks = {}
+    const config = Object.fromEntries(Object.entries(videoRead.configSchema).map(([key, item]) => [key, item.default]))
+    Object.assign(config, { perUserHour: 0, perGroupHour: 0 })
+    videoRead.setup({ cfg: config, shared: {}, log: { info() {}, warn() {} }, prompt: renderPromptText,
+      state: { get: () => ({}) }, onebot: {}, on: (stage, handler) => { hooks[stage] = handler } })
+    const ev = { chatKey: 'private:10001', isGroup: false, wake: { kind: 'private' }, sender: { qq: 10001 },
+      rawSegments: [{ type: 'video', data: { url: 'https://multimedia.nt.qq.com.cn/timeline.mp4' } }],
+      hint: [], imageParts: [], _scratch: {} }
+    await hooks['passive-tap'](ev)
+    await hooks['before-turn'](ev)
+    assert.deepEqual(ev.imageParts.map((p) => Buffer.from(p.data, 'base64').at(-1)),
+      [...expected].map((key) => key === 'A' ? 1 : 2))
+    const text = ev.hint.join('\n')
+    for (const [i, key] of [...pattern].entries()) {
+      if (key === '?') assert.equal(text.includes(i / 4 + 's'), false, '未读到的帧不能写成已经看到')
+      else assert.ok(text.includes(i / 4 + 's'), '保留成功采样时刻')
+    }
+    if (expected.length === 1) assert.match(text, /不能.*(?:静止|没有变化)/)
+  })
+}

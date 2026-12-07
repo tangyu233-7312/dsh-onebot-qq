@@ -552,7 +552,7 @@ export function buildPromptText(ev, opts = {}) {
   //   · 私聊更要带：人设「认号认主人」靠的就是 `[名字(QQ:号)]` 这个形状，不给号码它只能按
   //     「私聊 = 主人」猜 —— 2026-11-29 陌生人的群临时会话被叫「主人」就是这么来的。
   // 主动接话轮/入群欢迎轮的"触发"不是某个人发的消息 → 不挂说话人前缀，避免凭空出现一个空名字
-  const synth = ev.wake?.kind === 'proactive' || ev.wake?.kind === 'welcome'
+  const synth = ['proactive', 'welcome', 'alarm'].includes(ev.wake?.kind)
   const speakerName = senderNameOf(ev.sender, ev.sender?.qq)
   const speakerQq = Number(ev.sender?.qq)
   const speakerTag = speakerQq > 0 ? `${speakerName}(QQ:${speakerQq})` : speakerName

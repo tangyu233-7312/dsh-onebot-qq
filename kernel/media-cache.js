@@ -171,7 +171,8 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
         const file = hash + '-' + key + '-' + i + '.bin', data = Buffer.from(part.data, 'base64')
         fs.writeFileSync(fileOf(file), data, { mode: 0o600 })
         written.push(file)
-        return { file, mediaType: part.mediaType, sec: part.sec, bytes: data.length }
+        return { file, mediaType: part.mediaType, sec: part.sec, bytes: data.length,
+          ...(Array.isArray(part.sampleSecs) ? { sampleSecs: [...part.sampleSecs] } : {}) }
       })
       item.variants[key] = frames; persist()
     } catch {

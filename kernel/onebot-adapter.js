@@ -19,7 +19,7 @@ import { atomicWriteFileSync } from '../platform/atomic.js'
 import { sanitizeSensitive } from './format.js'
 
 const SEND_TIMEOUT_MS = 12000   // 单条发送超时：协议端 HTTP 半死时不能让一条消息把整轮对话拖死
-const SEND_MAX_RETRY = 2        // 超时/网络错误/5xx 才重试，4xx 直接放弃（请求本身有问题，重试无意义）
+const SEND_MAX_RETRY = 2        // 仅明确协议拒绝可有限重试；未知结果与4xx均不盲重发
 const MEDIA_TIMEOUT_MS = 180000 // 媒体要长超时：大文件/视频正常上传就要几十秒
 const API_TIMEOUT_MS = 10000
 const RECONNECT_MS = 3000
@@ -40,6 +40,54 @@ function chatTarget(chatKey) {
   const m = /^(group|private):(\d{1,12})$/.exec(String(chatKey ?? ''))
   if (!m) throw new Error(`chatKey 格式错误: "${chatKey}"，应为 group:<群号> 或 private:<QQ号>`)
   return { type: m[1], id: Number(m[2]) }
+}
+
+/** 这里只确认协议回执，不代表QQ客户端已显示或用户已读。0是空ID，负ID合法。 */
+export function isConfirmedMessageId(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value !== 0
+  return typeof value === 'string' && /^-?\d{1,20}$/.test(value.trim()) && /[1-9]/.test(value)
+}
+
+/** 发送错误的稳定契约；调用方只能对明确rejected制定安全重试策略。 */
+export class DeliveryError extends Error {
+  constructor(message, { outcome = 'unknown', reason = '', action = '', httpStatus, retcode, cause } = {}) {
+    super(message, cause ? { cause } : undefined)
+    this.name = 'DeliveryError'
+    this.code = outcome === 'rejected' ? 'delivery_rejected' : 'delivery_unknown'
+    this.deliveryOutcome = outcome
+    this.reason = reason
+    this.action = action
+    if (httpStatus != null) this.httpStatus = httpStatus
+    if (retcode != null) this.retcode = retcode
+  }
+}
+
+const AMBIGUOUS_SEND_ERROR = /time(?:d)?[ -]?out|ETIMEDOUT|超时|结果.{0,6}(?:未知|不明|未确认)|连接.{0,8}(?:断开|中断|关闭|重置|丢失)|响应.{0,8}(?:丢失|异常|无效)|网络.{0,8}(?:错误|异常|中断)|ECONN|connection.{0,12}(?:reset|closed|lost)|socket.{0,12}(?:hang|closed)|network error|aborted/i
+
+function deliveryResponse(action, response) {
+  const { status, data, bodyError } = response || {}
+  const details = { action, httpStatus: status, retcode: data?.retcode }
+  const badBody = bodyError || !data || typeof data !== 'object' || Array.isArray(data)
+  if (!badBody && status >= 200 && status < 300 && data.status === 'ok'
+    && (data.retcode == null || data.retcode === 0 || data.retcode === '0')) {
+    if (isConfirmedMessageId(data.data?.message_id)) return { messageId: data.data.message_id }
+    return { error: new DeliveryError('协议已应答但缺少有效消息ID，发送结果未确认；请勿自动重发。',
+      { ...details, outcome: 'accepted_without_id', reason: 'missing_message_id' }) }
+  }
+  const wording = String(data?.wording || data?.message || '')
+  const retcode = Number(data?.retcode)
+  const validFailureCode = (typeof data?.retcode === 'number' || typeof data?.retcode === 'string')
+    && Number.isSafeInteger(retcode) && retcode !== 0
+  const failureFields = [data?.wording, data?.message, data?.msg, data?.error]
+  const validFailureFields = failureFields.every(value => value == null || typeof value === 'string')
+  const errorText = failureFields.filter(value => typeof value === 'string').join(' ')
+  // failed若同时带回执、超时语义或不完整状态，仍不能断言协议端没有发送。
+  const rejected = !badBody && data.status === 'failed' && validFailureCode && validFailureFields
+    && !isConfirmedMessageId(data.data?.message_id) && !AMBIGUOUS_SEND_ERROR.test(errorText)
+  if (rejected) return { error: new DeliveryError(`OneBot明确拒绝 ${action}：${wording.slice(0, 200) || data.retcode}`,
+    { ...details, outcome: 'rejected', reason: 'protocol_rejected' }) }
+  return { error: new DeliveryError('协议响应无法确认发送结果，消息可能已发出；请勿自动重发。',
+    { ...details, reason: badBody ? 'invalid_response' : 'ambiguous_response', cause: bodyError }) }
 }
 
 /**
@@ -311,38 +359,44 @@ export class OneBotAdapter {
       body: JSON.stringify(params),
       signal: AbortSignal.timeout(timeoutMs),
     })
-    return { status: res.status, data: await res.json().catch(() => ({})) }
+    let bodyError
+    const data = await res.json().catch(error => { bodyError = error; return {} })
+    return { status: res.status, data, ...(bodyError ? { bodyError } : {}) }
   }
 
-  /** 发一条普通文本/CQ 串。默认 12s 超时 + 重试 2 次（间隔 0.5s/1s）。返回 message_id。 */
+  /** 发送非幂等动作：仅明确拒绝可重试；网络/超时/坏回包一律保留未知。 */
+  async _sendAction(action, params, chatKey, opts = {}) {
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : SEND_TIMEOUT_MS
+    const requestedRetries = Number(opts.retries)
+    const retries = opts.retries == null ? SEND_MAX_RETRY
+      : Number.isFinite(requestedRetries) ? Math.min(SEND_MAX_RETRY, Math.max(0, Math.floor(requestedRetries))) : 0
+    const requestedAttempt = Number(opts.attempt)
+    let attempt = Number.isFinite(requestedAttempt) ? Math.max(0, Math.floor(requestedAttempt)) : 0
+    for (;;) {
+      let response
+      try { response = await this._post(action, params, timeoutMs) }
+      catch (cause) {
+        const reason = cause?.name === 'TimeoutError' || cause?.name === 'AbortError' ? 'request_timeout' : 'transport_error'
+        throw new DeliveryError('发送结果未确认：请求连接或响应异常，消息可能已发出；请勿自动重发。',
+          { action, reason, cause })
+      }
+      const result = deliveryResponse(action, response)
+      if (!result.error) return result.messageId
+      const error = result.error
+      const clientRejected = response?.status >= 400 && response.status < 500
+      if (error.code !== 'delivery_rejected' || clientRejected || attempt >= retries) throw error
+      attempt += 1
+      this.log.warn(`协议明确拒绝，有限重试(${attempt}/${retries}) ${chatKey} — ${error.message}`)
+      await new Promise(resolve => setTimeout(resolve, 500 * attempt))
+    }
+  }
+
+  /** 发普通文本/CQ串：默认12s，只对明确拒绝最多重试2次；成功返回非零message_id。 */
   async sendMessage(chatKey, text, opts = {}) {
     const { type, id } = chatTarget(chatKey)
     const action = type === 'group' ? 'send_group_msg' : 'send_private_msg'
     const params = type === 'group' ? { group_id: id, message: text } : { user_id: id, message: text }
-    const attempt = Number(opts.attempt) || 0
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : SEND_TIMEOUT_MS
-    const maxRetry = opts.retries == null ? SEND_MAX_RETRY : Math.max(0, Number(opts.retries) || 0)
-    let status
-    let data = {}
-    try {
-      ({ status, data } = await this._post(action, params, timeoutMs))
-    } catch (e) {
-      const reason = e.name === 'TimeoutError' ? `发送超时(${Math.round(timeoutMs / 1000)}s)` : `发送请求失败: ${e.message}`
-      if (attempt < maxRetry) {
-        this.log.warn(`发送失败将重试(${attempt + 1}/${maxRetry}) ${chatKey} — ${reason}`)
-        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
-        return this.sendMessage(chatKey, text, { ...opts, attempt: attempt + 1 })
-      }
-      throw new Error(reason)
-    }
-    if (data.status === 'ok') return data.data?.message_id ?? null
-    const msg = `send ${action} 失败: ${data?.wording || status}`
-    if (!(status >= 400 && status < 500) && attempt < maxRetry) {
-      this.log.warn(`发送失败将重试(${attempt + 1}/${maxRetry}) ${chatKey} — ${msg}`)
-      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
-      return this.sendMessage(chatKey, text, { ...opts, attempt: attempt + 1 })
-    }
-    throw new Error(msg)
+    return this._sendAction(action, params, chatKey, opts)
   }
 
   /** 发合并转发卡片（nodes = OneBot node 数组）。**非幂等**：长文场景调用方传 retries:0。 */
@@ -350,30 +404,7 @@ export class OneBotAdapter {
     const { type, id } = chatTarget(chatKey)
     const action = type === 'group' ? 'send_group_forward_msg' : 'send_private_forward_msg'
     const params = type === 'group' ? { group_id: id, messages: nodes } : { user_id: id, messages: nodes }
-    const attempt = Number(opts.attempt) || 0
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : SEND_TIMEOUT_MS
-    const maxRetry = opts.retries == null ? SEND_MAX_RETRY : Math.max(0, Number(opts.retries) || 0)
-    let status
-    let data = {}
-    try {
-      ({ status, data } = await this._post(action, params, timeoutMs))
-    } catch (e) {
-      const reason = e.name === 'TimeoutError' ? `转发卡片超时(${Math.round(timeoutMs / 1000)}s)` : `转发卡片请求失败: ${e.message}`
-      if (attempt < maxRetry) {
-        this.log.warn(`转发卡片失败将重试(${attempt + 1}/${maxRetry}) ${chatKey} — ${reason}`)
-        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
-        return this.sendForward(chatKey, nodes, { ...opts, attempt: attempt + 1 })
-      }
-      throw new Error(reason)
-    }
-    if (data.status === 'ok') return data.data?.message_id ?? null
-    const msg = `转发卡片失败: ${data?.wording || status}`
-    if (!(status >= 400 && status < 500) && attempt < maxRetry) {
-      this.log.warn(`转发卡片失败将重试(${attempt + 1}/${maxRetry}) ${chatKey} — ${msg}`)
-      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
-      return this.sendForward(chatKey, nodes, { ...opts, attempt: attempt + 1 })
-    }
-    throw new Error(msg)
+    return this._sendAction(action, params, chatKey, opts)
   }
 
   /**

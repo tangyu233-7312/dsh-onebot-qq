@@ -86,7 +86,9 @@ test('带token的真实视频/链接/漫游入口及诊断可用；错误配置�
   direct.rawSegments = [{ type: 'video', data: { url: 'https://multimedia.nt.qq.com.cn/fixture.mp4' } }]
   await file.hooks['passive-tap'](direct)
   await file.hooks['before-turn'](direct)
-  assert.equal(direct.imageParts.length, 2, '群文件/直链/read同样带token')
+  assert.equal(direct.imageParts.length, 1, '直链/read同样带token；两张字节相同的相邻采样合并为一张')
+  assert.equal(direct.imageParts[0].name, 'video-frame@15s,45s', '合并画面保留两个原采样时点')
+  assert.match(direct.hint.join('\n'), /15s,45s（相邻相同画面合并）/)
 
   await parse.hooks.intercept(event('看看 https://www.bilibili.com/video/BV1xx411c7mD'))
   assert.ok(h.delivered.length > 0, '真实/parse结果应到达插件发送能力，未访问QQ')

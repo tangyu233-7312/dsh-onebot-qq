@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 
 import { bootKernel, emitRaw, groupAtEvent, tapInbound, waitFor } from './helpers.mjs'
 
@@ -82,7 +83,7 @@ test('GIF 抽帧按控制台帧数送入 DSH，并保留同消息的普通图片
     'gif-1-frame-1@0s', 'gif-1-frame-2@1s', 'gif-1-frame-3@2s',
   ])
   assert.equal(ev.imageParts[3].mediaType, 'image/png')
-  assert.match(ev.hint.join('\n'), /按时间顺序抽取 3 个不同画面/)
+  assert.match(ev.hint.join('\n'), /按时间顺序附上 3 张采样画面/)
   assert.equal(h.ctx._prompts[0].content.filter((part) => part.type === 'image').length, 4)
 
   // CDN URL 没有扩展名也能识别，且一次下载即可提供原图和抽帧。
@@ -164,5 +165,54 @@ test('静态图片不抽帧；静态 GIF 的重复抽样会退回单张原图', 
   assert.equal(sidecar.requests.length, 1)
   assert.equal(tap.last().imageParts.length, 1, '相同抽样帧不能重复送入模型')
   assert.equal(tap.last().imageParts[0].mediaType, 'image/gif', '静态 GIF 保留原始图片')
-  assert.match(tap.last().hint.join('\n'), /只发现一个不同画面/)
+  assert.match(tap.last().hint.join('\n'), /只取得一种采样画面/)
 })
+
+for (const [pattern, expected] of [['AAB', 'AB'], ['ABA', 'ABA'], ['AAA', 'A'], ['A', 'A']]) {
+  test('GIF采样' + pattern + '仅合并相邻重复，当前/缓存/历史保留同一时序', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-gif-timeline-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const gif = writeBytes(dir, 'timeline.gif', ANIMATED_GIF)
+    const files = Object.fromEntries(['A', 'B'].map((key, i) => [key, writeBytes(dir, key + '.jpg', [255, 216, 255, i + 1])]))
+    const frames = [...pattern].map((key, i) => ({ path: files[key], sec: i / 4 }))
+    const sidecar = await startSidecar({ ok: true, frames })
+    t.after(() => sidecar.close())
+    const limit = Math.max(2, frames.length)
+    const h = await bootKernel({ config: { ...mergeOff, pluginConfig: {
+      'gif-read': { sidecarUrl: sidecar.url, frames: limit },
+    } } })
+    t.after(() => h.dispose())
+    const tap = tapInbound(h.kernel)
+    const observations = []
+    for (const id of [6401, 6402]) {
+      const raw = imageEvent([gif], '核对采样时序' + id); raw.message_id = id
+      await emitRaw(h.kernel, raw)
+      await waitFor(() => h.ctx._prompts.length === observations.length + 1)
+      const ev = tap.last()
+      const gifHints = ev.hint.filter((hint) => hint.startsWith('[GIF ') || hint.startsWith('[系统提示: 这张 GIF'))
+      observations.push({ pictures: ev.imageParts.map((p) => ({ data: p.data, name: p.name })), hints: gifHints })
+      if (expected.length > 1) {
+        assert.deepEqual(ev.imageParts.map((p) => Buffer.from(p.data, 'base64').at(-1)),
+          [...expected].map((key) => key === 'A' ? 1 : 2), '返回原画面时不能被全局去重')
+      } else {
+        assert.equal(ev.imageParts.length, 1)
+        assert.equal(ev.imageParts[0].mediaType, 'image/gif', '单种采样画面继续使用原图静态降级')
+        assert.match(ev.hint.join('\n'), /不能|不要推断/)
+      }
+      for (const frame of frames) assert.ok(ev.hint.join('\n').includes(frame.sec + 's'), '保留成功采样时刻：' + frame.sec)
+    }
+    assert.deepEqual(observations[1], observations[0], '缓存命中不改变模型所见画面及采样说明')
+    assert.equal(sidecar.requests.length, 1, '单种画面也缓存，避免反复抽样或缓存误判')
+
+    const historyEvent = { chatKey: tap.last().chatKey, messageId: 6403, hint: [], _scratch: {} }
+    const historical = await h.kernel.shared.readIncomingGif(historyEvent, {
+      file: gif, bytes: ANIMATED_GIF, name: 'qq-history:6401',
+      cache: h.kernel.shared.mediaCache, hash: createHash('sha256').update(ANIMATED_GIF).digest('hex'),
+      history: { gifFrames: limit, maxMedia: 2, timeoutMs: 1000 }, frameLimit: limit,
+    })
+    assert.equal(sidecar.requests.length, 1, '历史同参数复用缓存')
+    assert.equal(historical?.length || 1, expected.length)
+    if (historical) assert.ok(historical.every((p) => p.name.startsWith('qq-history:6401/')))
+    assert.deepEqual(historyEvent.hint, observations[0].hints, '历史与当前保持相同的采样时序说明')
+  })
+}

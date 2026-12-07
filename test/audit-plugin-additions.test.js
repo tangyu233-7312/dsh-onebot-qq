@@ -141,11 +141,12 @@ test('VIDEO-READ 侧车返回帧 → 塞进 imageParts 和 hint', async (t) => {
   await waitFor(() => h.ctx._prompts.length === 1, { label: '视频进模型' })
 
   const ev = tap.last()
-  assert.equal(ev.imageParts.length, 2, '两帧都应塞进 imageParts')
+  assert.equal(ev.imageParts.length, 1, '相邻字节相同的两帧只附一张图片')
   assert.equal(ev.imageParts[0].mediaType, 'image/jpeg')
-  assert.ok(ev.hint.join('\n').includes('已抽 2 帧'), 'hint 应告诉模型抽了几帧')
+  assert.equal(ev.imageParts[0].name, 'video-frame@0s,6s')
+  assert.match(ev.hint.join('\n'), /0s,6s/, 'hint保留两次采样时刻，不把去重后的图片当作只有一次采样')
   const prompt = h.ctx._prompts[0]
-  assert.equal(prompt.content.filter((c) => c.type === 'image').length, 2, 'prompt 里应有两个图片块')
+  assert.equal(prompt.content.filter((c) => c.type === 'image').length, 1, 'prompt只附去重后的图片块，原时序留在名称与提示里')
   assert.equal(sidecar.requests.length, 1, '只应请求一次侧车')
 })
 

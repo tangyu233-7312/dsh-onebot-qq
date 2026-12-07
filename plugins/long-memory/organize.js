@@ -13,6 +13,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { stripBom } from '../../platform/atomic.js'
 import { chatComplete, parseMemoryJson } from './relay.js'
 
@@ -78,26 +79,33 @@ export function archiveFileOf(archiveDir, scope) {
 }
 
 /** 把消息转成模型能读的对话文本。机器人自己的话标成「我」。 */
-function toTranscript(rows, { maxChars = 6000 } = {}) {
-  const lines = []
+function transcriptOf(rows, { maxChars = 6000 } = {}) {
+  const entries = []
+  let offset = 0
   for (const r of rows) {
     const text = String(r.text || '').replace(/\s+/g, ' ').trim()
     if (!text) continue
     const who = r.dir === 'out'
       ? '我'
       : `对方${r.sender?.name ? `(${r.sender.name}${r.sender?.qq ? `,${r.sender.qq}` : ''})` : ''}`
-    lines.push(`${who}: ${text}`)
+    const line = `${who}: ${text}`
+    entries.push({ row: r, line, end: offset + line.length })
+    offset += line.length + 1
   }
-  let out = lines.join('\n')
+  let out = entries.map((entry) => entry.line).join('\n')
+  let start = 0
   if (out.length > maxChars) {
     // 超长从最早开始丢（保留最新的对话）
     let cut = out.length - maxChars
     const nl = out.indexOf('\n', cut)
-    out = nl >= 0 ? out.slice(nl + 1) : out.slice(cut)
+    start = nl >= 0 ? nl + 1 : cut
+    out = out.slice(start)
     out = `（更早的消息已省略）\n${out}`
   }
-  return out
+  return { text: out, rows: entries.filter((entry) => entry.end > start).map((entry) => entry.row) }
 }
+
+const toTranscript = (rows, opts) => transcriptOf(rows, opts).text
 
 /** 挑出「水位之后、且来自人的」消息。 */
 function pendingRows(rows, watermark) {
@@ -185,6 +193,7 @@ export function createOrganizer({
 }) {
   let running = null
   let lastRun = null
+  const scopeRuns = new Map()
 
   const num = (v, d, min, max) => {
     const n = Number(v)
@@ -234,8 +243,16 @@ export function createOrganizer({
     const maxMsgs = num(cfg.maxMessagesPerRound, 120, 10, 2000)
     const maxChars = num(cfg.maxCharsPerRound, 6000, 500, 60000)
     const due = []
+    const seen = new Set()
+    // 已付出模型调用的结果优先恢复，不受本轮新消息门槛或原留档是否仍在窗口里影响。
+    for (const scope of store.pendingOrganizeScopes()) {
+      if (!inScope(scope) || !scopeAllowed(scope)) continue
+      seen.add(scope)
+      due.push({ scope, rows: [], chars: 0, pending: true })
+    }
     for (const tag of scopesOf(cfg)) {
       for (const scope of expandScope(tag)) {
+        if (seen.has(scope)) continue
         if (!inScope(scope)) continue
         const file = archiveFileOf(archiveDirOf(), scope)
         if (!file) continue
@@ -253,20 +270,39 @@ export function createOrganizer({
   }
 
   /** 只跑一个作用域（控制台“预览/手动整理指定会话”用）。 */
-  async function organizeOne({ scope, rows = null, dryRun = false, promptOverride = '', ignoreWatermark = false } = {}) {
+  async function organizeOneImpl({ scope, rows = null, dryRun = false, promptOverride = '', ignoreWatermark = false } = {}) {
     const cfg = cfgOf() || {}
     if (!scopeAllowed(scope)) return { ok: false, scope, code: 'out_of_scope', reason: '这个会话不在「存储范围」里' }
+    const commitPrepared = (batch, recovered = false) => {
+      if (dryRun) return { ok: true, scope, dryRun: true, recovered, wouldAdd: batch.memories.length, updates: batch.updates, items: batch.memories.map((m) => ({ text: m.text, importance: m.importance, tags: m.tags, type: m.memoryType })), ms: batch.ms, ...(batch.input || {}) }
+      try {
+        store.prepareOrganizeBatch(batch)
+        return { ...store.commitOrganizeBatch(scope), ...(recovered ? { recovered: true } : {}) }
+      } catch (e) {
+        log(`[long-memory] 整理结果待提交 ${scope}: ${String(e?.message || e).slice(0, 160)}`)
+        return { ok: false, scope, code: 'commit_pending', reason: '整理结果已保留，尚未可靠提交；下次先恢复此批，不重复请求模型', batchId: batch.batchId, ms: batch.ms }
+      }
+    }
+    try {
+      const pending = store.pendingOrganizeBatch(scope)
+      if (pending) return commitPrepared(pending, true)
+    } catch (e) {
+      return { ok: false, scope, code: 'pending_unreadable', reason: `待提交批次无法读取，未重复请求模型：${String(e?.message || e).slice(0, 120)}` }
+    }
     const file = archiveFileOf(archiveDirOf(), scope)
     const wm = ignoreWatermark ? 0 : store.watermarkOf(scope)
     const maxMsgs = num(cfg.maxMessagesPerRound, 120, 10, 2000)
     const maxChars = num(cfg.maxCharsPerRound, 6000, 500, 60000)
     const all = Array.isArray(rows) ? rows : readArchiveLines(file, { limit: maxMsgs + 50 })
-    const fresh = pendingRows(all, wm).slice(-maxMsgs)
+    const waiting = pendingRows(all, wm)
+    const fresh = waiting.slice(-maxMsgs)
     if (!fresh.length) return { ok: true, scope, added: 0, reason: '没有新消息' }
-    const transcript = toTranscript(fresh, { maxChars })
+    const input = transcriptOf(fresh, { maxChars })
+    const transcript = input.text
     if (!transcript.trim()) return { ok: true, scope, added: 0, reason: '新消息里没有可读文本' }
     // 水位候选：本轮**实际喂给模型**的最新一条消息（不是现在的时间 —— 整理期间新来的消息必须留到下一轮）
-    const newestTs = fresh.reduce((a, r2) => Math.max(a, Number(r2.ts) || 0), 0)
+    const newestTs = input.rows.reduce((a, r2) => Math.max(a, Number(r2.ts) || 0), 0)
+    const inputInfo = { inputMessages: input.rows.length, omittedMessages: waiting.length - input.rows.length, inputChars: transcript.length }
     const activePlans = store.all().filter((m) => String(m.scope || '') === String(scope)
       && ['plan', 'commitment'].includes(String(m.memoryType || ''))
       && !['completed', 'cancelled', 'superseded', 'expired'].includes(String(m.state || '')))
@@ -350,9 +386,9 @@ export function createOrganizer({
     }
     const maxPer = num(cfg.maxMemoriesPerRound, 5, 1, 20)
     const maxCharsMem = num(cfg.maxCharsPerMemory, 240, 40, 800)
-    const srcIds = fresh.map((x) => Number(x.messageId)).filter((n) => Number.isFinite(n))
+    const srcIds = [...new Set(input.rows.filter((x) => x.messageId != null && String(x.messageId).trim() !== '').map((x) => Number(x.messageId)).filter((n) => Number.isFinite(n)))]
     const picked = []
-    const activePlanById = new Map(activePlans.map((m) => [String(m.id), m]))
+    const activePlanById = new Map(activePlans.slice(-20).map((m) => [String(m.id), m]))
     const planUpdates = []
     const updateCandidates = [...parsed.updates]
     for (const item of parsed.list) {
@@ -375,25 +411,20 @@ export function createOrganizer({
       picked.push(m)
     }
     if (dryRun) {
-      return { ok: true, scope, dryRun: true, wouldAdd: picked.length, updates: uniqueUpdates, items: picked.map((m) => ({ text: m.text, importance: m.importance, tags: m.tags, type: m.memoryType })), ms: r.ms }
+      return { ok: true, scope, dryRun: true, wouldAdd: picked.length, updates: uniqueUpdates, items: picked.map((m) => ({ text: m.text, importance: m.importance, tags: m.tags, type: m.memoryType })), ms: r.ms, ...inputInfo }
     }
-    let updated = 0
-    for (const change of uniqueUpdates) {
-      try { if (store.setState(change.id, change.state, { scope })) updated += 1 } catch (e) { log('[long-memory] 计划状态更新失败 ' + scope + ': ' + e.message) }
-    }
-    const ids = []
-    for (const m of picked) {
-      try {
-        const res = store.add({ ...m, origin: 'organize' })
-        if (res.id) ids.push(res.id)
-      } catch (e) {
-        log(`[long-memory] 落库失败 ${scope}: ${e.message}`)
-      }
-    }
-    // 水位：模型给了能解析的数组/对象（哪怕是空结果）就推进到“实际喂进去的最新一条”，
-    // 这样同一批消息不会每轮重复烧 token；接口报错/坏 JSON 则不推进，下次重试。
-    if (parsed.ok) store.setWatermark(scope, newestTs)
-    return { ok: true, scope, added: ids.length, ids, updated, updates: uniqueUpdates, items: picked.map((m) => m.text), ms: r.ms }
+    // 先保存已提取结果，再以单条日志事件提交记忆变更和水位；空成功结果同样可靠确认。
+    const batch = { scope, watermark: newestTs, memories: picked, updates: uniqueUpdates, ms: r.ms, input: inputInfo }
+    batch.batchId = createHash('sha256').update(JSON.stringify(batch)).digest('hex')
+    return commitPrepared(batch)
+  }
+
+  async function organizeOne(args = {}) {
+    const scope = String(args.scope || '')
+    if (scopeRuns.has(scope)) return { ok: false, scope, code: 'busy', reason: '这个会话的上一批整理仍在进行' }
+    const work = organizeOneImpl({ ...args, scope })
+    scopeRuns.set(scope, work)
+    try { return await work } finally { if (scopeRuns.get(scope) === work) scopeRuns.delete(scope) }
   }
 
   /** 跑一轮（定时器/手动）。force=true 忽略「新消息门槛」。 */

@@ -222,7 +222,7 @@ test('材料准备期间重置，候选不得在准备结束后交模型', async
   assert.equal(h.ctx._prompts.length, 0)
 })
 
-test('候选真正回复后仍可追问；不发没有额外出站；发送失败不打开窗口', async (t) => {
+test('候选真正回复后仍可追问；不发没有额外出站；发送未确认不打开窗口', async (t) => {
   const h = await boot(t)
   h.kernel.conversation.open(chat, ADMIN_QQ)
   await emitRaw(h.kernel, groupAtEvent({ text: '第二种呢', at: false, messageId: 711 }))
@@ -235,8 +235,8 @@ test('候选真正回复后仍可追问；不发没有额外出站；发送失�
   await h.kernel.conversation.flush(chat, ADMIN_QQ)
   const b = h.ctx._prompts[1]; start(h, b)
   h.kernel.conversation.clear(chat)
-  h.kernel.onebot.sendMessage = async () => { throw new Error('发送失败') }
-  await assert.rejects(() => send(h, b, '这条未送达'), /发送失败/)
+  h.kernel.onebot.sendMessage = async () => { throw new Error('连接结果不明') }
+  await assert.rejects(() => send(h, b, '这条未确认'), error => error.code === 'delivery_unknown')
   assert.equal(h.kernel.conversation.hasOpen(chat), false); end(h, b)
 })
 

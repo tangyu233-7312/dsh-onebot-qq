@@ -28,6 +28,7 @@
 import fs from 'node:fs'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
+import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
 
 const VIDEO_EXTENSION = /\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)$/i
 
@@ -426,22 +427,26 @@ export default {
       }
 
       // 读帧 → base64 → imageParts（内核只在 imageParts 为空时才自己填图，所以我们要早于它）
-      let pushed = 0
+      const samples = []
       for (const f of Array.isArray(data.frames) ? data.frames : []) {
         try {
           const buf = await fs.promises.readFile(String(f.path || ''))
           if (!buf.length) continue
-          ev.imageParts.push({
+          samples.push({
             mediaType: mediaTypeOf(buf),
             data: buf.toString('base64'),
-            name: `video-frame@${Number(f.sec) || 0}s`,
+            sec: Number(f.sec) || 0,
           })
-          pushed += 1
         } catch (e) {
           bot.log.warn(`[看视频] 读帧失败 ${f.path}: ${e.message}`)
         }
       }
+      const pictures = mergeAdjacentFrames(samples)
+      const pushed = pictures.length
       if (!pushed) return tell(ev, '这视频的画面我没抽出来，看不了…')
+      ev.imageParts.push(...pictures.map((frame) => ({
+        mediaType: frame.mediaType, data: frame.data, name: 'video-frame@' + frameTimeLabel(frame),
+      })))
 
       q.commit()
       const dur = Number(data.durationSec) || 0
@@ -451,8 +456,9 @@ export default {
         title: title ? `「${title.slice(0, 40)}」` : '',
         duration: mmss,
         frames: pushed,
-        times: (data.frames || []).map((f) => `${f.sec}s`).join('/'),
+        times: frameTimelineText(pictures),
       }))
+      if (pushed === 1) ev.hint.push('[视频采样限制：目前只取得一种采样画面，不能据此断言完整视频静止或没有变化。]')
 
       // 字幕（2026-11-10）：B 站有 AI 自动字幕/UP 字幕时把它当文字线索；没有就跳过。
       const subText = String(data.subtitle && data.subtitle.text || '').trim()

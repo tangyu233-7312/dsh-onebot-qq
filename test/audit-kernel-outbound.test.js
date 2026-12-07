@@ -419,7 +419,7 @@ test('deliver：target/空正文校验；@ 名字反查；显式 replyTo 与 0 �
   assert.ok(sent.at(-1).wire.startsWith('[CQ:reply,id=-123456]'))
 })
 
-test('deliver：超长且无 @/引用 → 合并转发卡片；卡片失败自动降级普通发送，不吞话', async () => {
+test('deliver：超长且无 @/引用 → 合并转发卡片；卡片明确拒绝才降级普通发送', async () => {
   const { deliver, sent } = makeDeliver()
   const long = '这是一段测试长文，用来验证超过阈值时自动打包为合并转发卡片。'.repeat(10)
   const r1 = await deliver(`group:${GROUP_ID}`, long)
@@ -428,7 +428,7 @@ test('deliver：超长且无 @/引用 → 合并转发卡片；卡片失败自�
 
   const { deliver: d2, sent: s2, onebot } = makeDeliver()
   onebot.sendForward = async () => {
-    throw new Error('forward fail')
+    throw Object.assign(new Error('forward rejected'), { code: 'delivery_rejected', deliveryOutcome: 'rejected' })
   }
   const r2 = await d2(`group:${GROUP_ID}`, long)
   assert.equal(r2.mode, 'forward-fallback')

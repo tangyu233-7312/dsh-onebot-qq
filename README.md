@@ -31,7 +31,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.11.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.12.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -58,6 +58,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | **看视频 / B 站链接与 BV 号** | 视频理解功能默认开启；定时自己找视频看默认关闭 | 解析侧车、ffmpeg/ffprobe、按需安装 yt-dlp，以及能处理图片的模型；当前链接平台以 B 站为主，抖音支持已下线 |
 | **GIF 与群历史看图** | GIF识别、普通群聊及主动接话历史附图默认开启，均可调整 | 支持图片的聊天模型；GIF抽帧复用视频侧车，普通静图不抽帧；见[用法](docs/使用说明书.md#513-gif与历史图片) |
 | **图片缓存 / 设备时间** | 群与私聊图片保存到独立磁盘目录，按每日计划清理；设备时间工具默认开启 | 可写数据目录；设备系统时钟，不需联网校时 |
+| **自主闹钟** | 默认开启，模型可设置、查看、修改和取消一次性提醒 | 可写数据目录；到点在原群聊或私聊唤醒模型再提醒，控制台可配置，见[自主闹钟](docs/自主闹钟.md) |
 | **链接媒体搬运** | `link-parser.enabled` 默认关闭 | 同一套解析侧车，将下载的媒体发送到 QQ |
 | **侧车自动启动** | `sidecar-control.autoStart` 默认关闭 | 配好侧车目录后，可用控制台或主人命令 `/sidecar start` 手动启动，也可开启自动拉起 |
 | **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过聊天模型**的直达命令（群聊默认须在同一条消息 @，可附图/引用图做图生图） |
@@ -82,6 +83,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | 人设与表达 | `persona-voice`、`persona-version` | 固定句池、回复拆条、人设读取与版本管理 |
 | 媒体与图片 | `file-transfer`、`file-read`、`gif-read`、`media-context`、`imagegen`、`stickers` | 收件箱、GIF抽帧、带来源的历史图片、磁盘缓存、生图/改图、头像和表情库 |
 | 设备时间 | `device-time` | 只读当前设备系统时间，供日期、问候和时间间隔判断 |
+| 提醒与调度 | `alarms` | 持久一次性闹钟、原会话到点唤醒、修改与取消 |
 | 视频理解 | `video-read`、`video-link-read`、`video-wander` | 看视频附件、B 站链接/BV 号、按需或定时观看 |
 | 侧车与解析 | `sidecar-control`、`link-parser` | 侧车状态与启动管理、下载链接媒体 |
 | 语音与唱歌 | `voice` | 语音输出、曲库管理、RVC 翻唱、本机或 PC 网关计算 |
@@ -123,7 +125,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **2.0.11**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.0.12**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

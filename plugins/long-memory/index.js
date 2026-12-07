@@ -220,7 +220,7 @@ export default {
     maxMessagesPerRound: {
       type: 'int', default: 120, min: 10, max: 2000, step: 10, unit: '条', group: '记忆', section: '节奏',
       label: '单次最多喂几条',
-      hint: '一次整理最多把多少条聊天交给模型；多了拆到下一轮。',
+      hint: '一次整理最多选择最近多少条新聊天；超出消息数或正文预算的更早内容可能省略，不承诺后续逐批补齐。实际纳入范围和省略数量见整理结果。',
     },
     maxCharsPerRound: {
       type: 'int', default: 6000, min: 500, max: 60000, step: 500, unit: '字', group: '记忆', section: '节奏',

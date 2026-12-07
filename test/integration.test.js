@@ -80,7 +80,7 @@ test('1. 全量装配：子插件 / 原生工具 / 命令全部注册 + 单例�
   assert.equal(h.ctx.get('qqBot')?.kernel, h.kernel, '重复 apply 复用同一 kernel（单例）')
 })
 
-test('2. 唯一出站口 deliver：先抽 [AT:] 再六项脱敏；主人私聊豁免；长文卡片失败降级', async (t) => {
+test('2. 唯一出站口 deliver：先抽 [AT:] 再六项脱敏；主人私聊豁免；长文卡片明确拒绝降级', async (t) => {
   const h = await bootKernel({ config: { pacing: { merge: { enabled: false } } } })
   t.after(() => h.dispose())
   h.kernel.onebot.resolveMemberByName = async (_gid, name) => (name === '奶茶' ? 123456789 : null)
@@ -102,10 +102,10 @@ test('2. 唯一出站口 deliver：先抽 [AT:] 再六项脱敏；主人私聊�
   const r3 = await h.kernel.deliver(`group:${GROUP_ID}`, longText)
   assert.equal(r3.mode, 'forward', '超阈值走合并转发卡片')
   h.kernel.onebot.sendForward = async () => {
-    throw new Error('mock forward error')
+    throw Object.assign(new Error('mock forward rejected'), { code: 'delivery_rejected', deliveryOutcome: 'rejected' })
   }
   const r4 = await h.kernel.deliver(`group:${GROUP_ID}`, longText)
-  assert.equal(r4.mode, 'forward-fallback', '卡片失败降级普通分段')
+  assert.equal(r4.mode, 'forward-fallback', '卡片明确拒绝才降级普通分段')
 })
 
 test('3. 入站协调：黑名单拦截不写留档；纯 @ callAck + 接续窗口；/help 零 token', async (t) => {
