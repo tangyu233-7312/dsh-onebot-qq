@@ -165,22 +165,36 @@ export function createSelfLog({ dataDir, log = console, keepDays = 7, now = () =
    * 「我今天的经历」一行（给每轮提示词用）。
    * 只挑**有信息量**的几种，避免把主会话自己的一问一答也塞进去。
    *
-   * 打戳：`看` = 有感想原文（私聊里可以说出具体内容）；
-   *       `看·无感想` = 当次没交感想，**只记了标题** —— 别拿它当真看过。
+   * 同一视频只列一次标题，重复观看在原条目追加时间；详细状态通过工具查。
    */
   const INTERESTING = new Set(['watch', 'qzone', 'browse', 'persona'])
   function todayLine({ max = 6, rows: source = readDay() } = {}) {
     const rows = source.filter((r) => INTERESTING.has(String(r.kind)))
     if (!rows.length) return ''
-    const parts = rows.slice(-Math.max(1, Number(max) || 6)).map((r) => {
+    const entries = []
+    for (const r of rows) {
       const w = String(r.where || '')
-      const at = r.at + (w && w !== '私聊' && w !== '家' ? ' ' + w : '')
-      if (String(r.kind) === 'watch' && !String(r.thought || '').trim()) {
-        return at + ' 看·无感想（只记了标题）' + String(r.what || '')
+      const where = w && w !== '私聊' && w !== '家' ? w : ''
+      const what = String(r.what || '')
+      const title = r.kind === 'watch' ? what.match(/「(.+)」/)?.[1] : ''
+      const rawId = String(r.bvid || '')
+      const bv = rawId.match(/BV[0-9A-Za-z]+/)?.[0]
+      const av = rawId.match(/av\d+/i)?.[0]
+      const idKind = bv ? 'bv' : av ? 'av' : 'other'
+      const id = bv || av || rawId
+      // 旧记录可能只存AV链接；同标题合并这类别名，两个明确不同BV仍分别保留。
+      const entry = title && entries.find(e => e.title === title && e.where === where
+        && (!id || !e.ids[idKind] || e.ids[idKind] === id))
+      if (entry) {
+        if (!entry.times.includes(r.at)) entry.times.push(r.at)
+        if (id) entry.ids[idKind] = id
+        if (what.startsWith('看完了')) entry.what = what
+      } else {
+        entries.push({ title, where, what, times: [r.at], ids: id ? { [idKind]: id } : {} })
       }
-      return at + ' ' + String(r.what || '')
-    })
-    return parts.join('；')
+    }
+    return entries.slice(-Math.max(1, Number(max) || 6))
+      .map(e => e.times.join('、') + (e.where ? ' ' + e.where : '') + ' ' + e.what).join('；')
   }
 
   return { append, readDay, countToday, recent, readSinceDays, todayLine, fileOf, rootOf }

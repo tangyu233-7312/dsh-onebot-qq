@@ -1168,7 +1168,7 @@ export default {
       description: '翻你自己看过哪些 B 站视频：完整感想原文、什么时候看的、链接、保存的平台字幕及当时抽的画面帧（返回可直接看图）。'
         + '想回答「我前几天看的那个视频说了什么」「那天画面是什么样的」就调它；'
         + '字幕状态 not_recorded 表示旧记录当时没保存字幕，不能据此认定视频没有字幕轨。'
-        + '流水账里标了「看·无感想」的那次是真的没交感想，别拿它编内容。',
+        + '经历时间线只列观看时间和标题；感想为空不代表没抽帧，是否能看画面以本次图片回执为准。',
       parameters: {
         bvid: { type: 'string', description: '想查某一条就填 BV 号；留空 = 看最近的几条' },
         query: { type: 'string', description: '可选：标题关键词' },
@@ -1207,7 +1207,7 @@ export default {
             title: String(r.title || ''),
             bvid: String(r.bvid || ''),
             url: biliTargetOf(r.bvid)?.url || '',
-            thought: String(r.thought || '') || '（这次没交感想，只记了标题）',
+            thought: String(r.thought || '') || '（这次没交感想）',
             channel: String(r.channel || ''),
             sessionId: r.sessionId || '',
             status: r.status,
@@ -1218,7 +1218,15 @@ export default {
             if (fd) {
               item.framesDir = fd.dir
               item.frames = fd.files.map((f, i) => ({ n: i + 1, path: f }))
-              images.push(...fd.files.slice(0, 6).map((f, i) => ({ path: f, name: String(r.bvid) + '#' + (i + 1) })))
+              for (const [i, file] of fd.files.entries()) {
+                if (images.length >= 6) break
+                try {
+                  const buf = await fs.promises.readFile(file)
+                  if (!buf.length) continue
+                  images.push({ path: file, name: String(r.bvid) + '#' + (i + 1),
+                    mediaType: mediaTypeOf(buf), data: buf.toString('base64') })
+                } catch (e) { log.warn('[看视频的地方] 历史帧读取失败 ' + file + ': ' + e.message) }
+              }
             } else {
               item.frames = []
               item.framesGone = '未找到当次保存画面；可能此前已过期清理或当时未留存，不能据标题编画面'
@@ -1230,7 +1238,7 @@ export default {
           ok: true,
           count: rows.length,
           items,
-          // 帧文件路径也给出来：想看画面就直接读这些图（模型侧按路径看图）
+          // 内核将字节存为宿主附件，路径仅用于定位原始留帧。
           images: images.slice(0, 6),
           nextOffset: offset + picked.length < rows.length ? offset + picked.length : null,
           historyWarning: history.warning(),
@@ -1310,8 +1318,7 @@ export default {
     // ── 工具：在当前对话里真的看（2026-10-30 重做）──────────────
     // 为什么不再开「看视频的地方」那个会话：用户的原话是
     //  「真的它自己干了什么，而不是点了一个按钮，然后就不是在做了，最后只是得到一个消息」。
-    // 现在的做法：工具调用时**当场下载 + 抽帧**，把帧挂进**当前这一轮**的 imageParts，
-    // 它就在同一个会话里看到画面、写出感想、自己说出那句「我刚看了个视频」。
+    // 工具调用时当场下载、抽帧，回执直接带画面，不等待下一次用户输入。
     const pickAndRead = async (reason, wantedUrl = '') => {
       const st = state()
       // 指定了链接（2026-11-29）：直接看这条，不参与"挑热门"。
@@ -1341,7 +1348,7 @@ export default {
 
     bot.registerTool('watch_now', {
       description: '**真的在这个对话里看一个 B 站视频**：工具会当场下载并抽几帧，'
-        + '下一轮你会直接看到那些画面（按时间顺序），然后你自己说看到了什么、想到什么 —— '
+        + '工具回执直接带上那些画面（按时间顺序），然后你自己说看到了什么、想到什么 —— '
         + '就在这个对话里说，没有人替你转述。'
         + '不传 url = 看你这条消息里贴的那个（或它刚分享的）；'
         + '传 url（B 站链接或 BV 号）= 看那条——比如先搜到几个候选、看过标题和简介，'
@@ -1409,8 +1416,6 @@ export default {
           log.info('[看视频的地方] 字幕状态=' + subtitles.subtitleStatus + ' 字数=' + (subtitles.subtitle?.chars || 0))
           history.put({ id, ts: now(), bvid: video.bvid, title: video.title, sessionId: sid,
             channel, status: 'inline', thought: '', frames: kept?.frames || [], ...subtitles })
-          // **关键**：帧挂进当前这一轮，下一轮它自己能看见
-          if (Array.isArray(turn.nextImageParts)) turn.nextImageParts.push(...imageParts)
           // 记账（跨会话台账 + 本插件的 runs）
           const st = state()
           st.seen = { ...(st.seen || {}), [video.bvid]: now() }
@@ -1436,6 +1441,7 @@ export default {
             title: video.title,
             url: biliTargetOf(video.bvid)?.url || '',
             frames: imageParts.length,
+            images: imageParts,
             ...subtitles,
             info: meta.join(' ｜ '),
             message: '画面已经给你了（' + imageParts.length + ' 帧，按时间顺序）。'

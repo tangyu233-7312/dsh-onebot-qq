@@ -643,7 +643,7 @@ test('WATCH-READ 只看到保留期内；按 bvid 查单条；没交感想要如
 
     const r = await s.tools.watch_read.execute({ days: '3' })
     assert.equal(r.count, 1, '缩短查询窗口不应返回 20 天前的记录')
-    assert.match(r.items[0].thought, /没交感想，只记了标题/, '没感想要说没有，别让它编')
+    assert.match(r.items[0].thought, /没交感想/, '没感想要说没有，别让它编')
 
     const one = await s.tools.watch_read.execute({ bvid: 'BVold', days: '30' })
     assert.equal(one.items.length, 1, '按 bvid + 放宽天数能查到')
@@ -769,7 +769,7 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
     const recordsDir = path.join(s.dir, 'state', 'video-wander', 'history', 'records')
     assert.equal(fs.readdirSync(recordsDir).length, 2)
     s.shared.videoWanderReload()
-    s.bot.currentTurn = () => ({ _wakeKind: 'at', nextImageParts: [] })
+    s.bot.currentTurn = () => ({ _wakeKind: 'at' })
     assert.equal((await s.tools.watch_now.execute({}, { agent: { session: { id: 'private-test' } } })).ok, true)
     assert.ok(fs.existsSync(oldFrame), '重载、查询和观看均不清理过期帧')
     const status = s.shared.videoWanderStatus()
@@ -816,15 +816,16 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
 })
 
 // ── 2026-10-30：watch_now（在当前对话里真的看）───────────────────
-test('watch_now：抽到的帧挂到当前这一轮（它自己看得见），不换会话', async () => {
+test('watch_now：抽到的帧随当前工具回执返回，不换会话', async () => {
   const s = setup({ cfg: { autoEnabled: true } })
   try {
-    const turnCtx = { _wakeKind: 'at', nextImageParts: [] }
+    const turnCtx = { _wakeKind: 'at' }
     s.bot.currentTurn = () => turnCtx
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, true)
     assert.equal(r.frames, 1, '示例侧车只回一帧')
-    assert.equal(turnCtx.nextImageParts.length, 1, '帧要进这一轮，下一轮它才看得见')
+    assert.equal(r.images.length, 1, '帧必须跟随当前工具回执')
+    assert.ok(r.images[0].data)
     assert.ok(r.frames > 0)
     assert.ok(r.url.includes('bilibili'))
     assert.match(r.message, /你现在就把看到的说出来/, '要明确让它自己开口，而不是等转述')
@@ -834,7 +835,7 @@ test('watch_now：抽到的帧挂到当前这一轮（它自己看得见），�
 test('watch_now：主人在对话里叫它看 → 不占它自己的额度', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatMaxPerDay: 1 } })
   try {
-    const turnCtx = { _wakeKind: 'at', nextImageParts: [] }
+    const turnCtx = { _wakeKind: 'at' }
     s.bot.currentTurn = () => turnCtx
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, true)
@@ -858,7 +859,7 @@ test('watch_now：不在任何一轮对话里 → 明确拒绝（它只能聊天
 test('watch_now：自己起的念头受 chatMaxPerDay 限制', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatMaxPerDay: 0 } })
   try {
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive', nextImageParts: [] })
+    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, false)
     assert.match(r.reason, /每天最多/)
@@ -870,13 +871,13 @@ test('回归：主人说话触发的普通轮 → master 通道，不吃自己�
   const s = setup({ cfg: { autoEnabled: true, chatCooldownMin: 30, chatMaxPerDay: 1 } })
   try {
     // 普通轮：_wakeKind 为空（只有合成轮才有），_triggeredBy = master
-    const turnCtx = { _triggeredBy: 'master', nextImageParts: [] }
+    const turnCtx = { _triggeredBy: 'master' }
     s.bot.currentTurn = () => turnCtx
     const r1 = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r1.ok, true)
     assert.equal(r1.channel, 'master')
     // 立刻再叫它看一次：同类上限 20 很宽，冷却不该拦
-    const turnCtx2 = { _triggeredBy: 'master', nextImageParts: [] }
+    const turnCtx2 = { _triggeredBy: 'master' }
     s.bot.currentTurn = () => turnCtx2
     const r2 = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r2.ok, true, '主人叫的第二次不该被"刚看过一个"挡住')
@@ -889,7 +890,7 @@ test('回归：主人说话触发的普通轮 → master 通道，不吃自己�
 test('回归：主动接话起的轮才是 self（这条才占额度）', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatMaxPerDay: 1 } })
   try {
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive', nextImageParts: [] })
+    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, true)
     assert.equal(r.channel, 'self')
@@ -902,10 +903,10 @@ test('重置额度：只清「自己起的念头」的次数与冷却，不动�
   const s = setup({ cfg: { autoEnabled: true, chatCooldownMin: 30, chatMaxPerDay: 1 } })
   try {
     // 自己看一次（占额度）
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive', nextImageParts: [] })
+    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
     await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     // 主人叫看一次（不占额度）
-    s.bot.currentTurn = () => ({ _triggeredBy: 'master', nextImageParts: [] })
+    s.bot.currentTurn = () => ({ _triggeredBy: 'master' })
     await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     let st = s.shared.videoWanderStatus()
     assert.equal(st.self.todayCount, 1)
@@ -923,7 +924,7 @@ test('重置额度：只清「自己起的念头」的次数与冷却，不动�
 test('重置后：本来被冷却挡住的自看又能看了', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatCooldownMin: 30 } })
   try {
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive', nextImageParts: [] })
+    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
     await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     // 冷却中：再自看会被挡
     const blocked = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
@@ -937,7 +938,7 @@ test('重置后：本来被冷却挡住的自看又能看了', async () => {
 })
 
 test('watch_now 传 url：直接看这条，不挑热门；非 B 站链接如实拒绝', async () => {
-  const s = setup({ turnCtx: { nextImageParts: [], _wakeKind: 'master' } })
+  const s = setup({ turnCtx: { _wakeKind: 'master' } })
   try {
     const exec = { agent: { session: { id: 'sess-test' } } }
     const r = await s.tools.watch_now.execute({ url: 'https://www.bilibili.com/video/BV1GJ411x7h7?spm_id_from=333' }, exec)
@@ -973,7 +974,7 @@ test('字幕贯通：当前观看和独立观看都同步设置、提供字幕�
         syncs += 1
       },
     }
-    s = setup({ shared, turnCtx: { nextImageParts: [] }, sidecarData: {
+    s = setup({ shared, turnCtx: {}, sidecarData: {
       subtitleStatus: 'available', subtitle: { text: '字幕内容'.repeat(200), lines: 80, truncated: false },
     } })
     try {
@@ -1007,7 +1008,7 @@ test('字幕贯通：当前观看和独立观看都同步设置、提供字幕�
 test('字幕降级：统一开关、无轨和下载失败如实返回，旧档案不冒充没有字幕轨', async (t) => {
   for (const status of ['disabled', 'unavailable', 'login_required', 'download_failed']) await t.test(status, async () => {
     const settings = { subtitle: status !== 'disabled', subtitleMaxChars: 6000 }
-    const s = setup({ turnCtx: { nextImageParts: [] },
+    const s = setup({ turnCtx: {},
       shared: { videoSubtitleSettings: () => settings },
       sidecarData: status === 'disabled' ? { subtitleStatus: 'available', subtitle: { text: '不应显示' } }
         : { subtitleStatus: status, subtitle: null },

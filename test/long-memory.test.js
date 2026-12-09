@@ -35,39 +35,6 @@ import { parseMemoryJson, completionsUrl, normalizeLlmConfig, extractText, chatC
 const DAY = 86400 * 1000
 const tmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `lm-${tag}-`))
 
-test('文本补全按后端会话投影读取当前模型及思考强度', async () => {
-  const calls = []
-  const session = { id: 'session-for-qq' }
-  const ctx = {
-    get(name) {
-      if (name === 'llm') return {
-        stream: async function* (opts) {
-          calls.push(opts)
-          yield { type: 'text-delta', text: '[{"text":"ok"}]' }
-          yield { type: 'finish', reason: { kind: 'stop' } }
-        },
-      }
-      if (name === 'sessions') return { get: (id) => id === session.id ? session : undefined }
-      if (name === 'sessionProjections') return {
-        snapshot(asked, keys) {
-          assert.equal(asked, session)
-          assert.deepEqual(keys, ['modelSelection'])
-          return { values: { modelSelection: { next: { provider: 'qq-provider', model: 'qq-model', reasoningEffort: 'high' } } } }
-        },
-      }
-      return null
-    },
-  }
-  const text = createTextCompletion({ ctx, env: {} })
-  const route = await text.route({ sessionId: 'session-for-qq' })
-  assert.deepEqual(route, { provider: 'qq-provider', model: 'qq-model', reasoningEffort: 'high', source: '当前会话模型' })
-  const result = await text.complete({ sessionId: 'session-for-qq', prompt: '整理' })
-  assert.equal(result.ok, true)
-  assert.equal(calls[0].provider, 'qq-provider')
-  assert.equal(calls[0].model, 'qq-model')
-  assert.equal(calls[0].reasoningEffort, 'high')
-})
-
 // ── 纯函数：衰减 ───────────────────────────────────────────────────────────
 test('衰减：宽限期内不掉，宽限后按半衰期掉，重要的事掉得更慢', () => {
   const now = Date.now()

@@ -3,16 +3,24 @@ import assert from 'node:assert/strict'
 import { createTextCompletion } from '../kernel/llm-text.js'
 
 test('文本路由：热会话读取 next，未选择时沿用 lastUsed', async (t) => {
-  const current = { provider: 'chosen-provider', model: 'chosen-model' }
+  const current = { provider: 'chosen-provider', model: 'chosen-model', reasoningEffort: 'high' }
   for (const selection of [{ next: current, lastUsed: { provider: 'old', model: 'old' } }, { next: null, lastUsed: current }]) {
     await t.test(selection.next ? 'next' : 'lastUsed', async () => {
       const session = { id: 'warm-session' }
+      const calls = []
       const text = createTextCompletion({ env: {}, ctx: {
         sessions: { get: () => session },
-        sessionProjections: { snapshot: () => ({ values: { modelSelection: selection } }) },
+        sessionProjections: { snapshot(asked, keys) {
+          assert.equal(asked, session)
+          assert.deepEqual(keys, ['modelSelection'])
+          return { values: { modelSelection: selection } }
+        } },
         sessionController: { projections() { throw new Error('热会话无需读取冷会话') } },
+        llm: { async *stream(opts) { calls.push(opts); yield { type: 'text-delta', text: '[]' } } },
       } })
       assert.deepEqual(await text.route({ sessionId: session.id, sessionOnly: true }), { ...current, source: '当前会话模型' })
+      assert.equal((await text.complete({ sessionId: session.id, prompt: '合成整理' })).ok, true)
+      assert.deepEqual(Object.fromEntries(Object.keys(current).map(k => [k, calls[0][k]])), current)
     })
   }
 })

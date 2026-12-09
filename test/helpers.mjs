@@ -135,6 +135,12 @@ export function createMockCtx(opts = {}) {
   }
 
   const services = new Map() // 模拟 Cordis 服务表（ctx.plugin 注册、ctx.get 取用）
+  services.set('attachments', {
+    async saveImages(inputs) {
+      return inputs.map((image, index) => ({ attachmentId: `mock-image-${index}`,
+        mediaType: image.mediaType, bytes: image.data.byteLength, width: 1, height: 1, name: image.name }))
+    },
+  })
 
   const ctx = {
     tools: toolsService,

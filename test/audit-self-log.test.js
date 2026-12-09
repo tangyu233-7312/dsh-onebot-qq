@@ -81,6 +81,24 @@ test('没有任何记录时 todayLine 返回空串（别让提示词里出现空
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test('重复观看在原条目合并时间，标题与长状态只显示一次，max按合并条目算', () => {
+  const log = createSelfLog({ log: quiet })
+  const rows = [
+    { at: '07:20', kind: 'watch', what: '看完了「视频甲」', bvid: 'BV1xx411c7mD', thought: '感想' },
+    { at: '09:05', kind: 'watch', what: '看完了（3:40）「视频乙」', bvid: 'BV1W3CGziEyk', thought: '感想' },
+    { at: '09:07', kind: 'watch', what: '看了 B 站视频「视频乙」', bvid: 'http://www.bilibili.com/video/av12345', thought: '' },
+    { at: '09:09', kind: 'watch', what: '看了 B 站视频「视频乙」', bvid: 'http://www.bilibili.com/video/av12345', thought: '' },
+  ]
+  const original = structuredClone(rows)
+  const line = log.todayLine({ rows, max: 2 })
+  assert.equal(line, '07:20 看完了「视频甲」；09:05、09:07、09:09 看完了（3:40）「视频乙」')
+  assert.deepEqual(rows, original, '摘要合并不改写原始记录')
+  assert.doesNotMatch(line, /看·无感想|只记了标题/)
+  assert.equal(log.todayLine({ rows: [rows[2]] }), '09:07 看了 B 站视频「视频乙」')
+  const distinct = log.todayLine({ rows: [rows[1], { ...rows[1], at: '10:00', bvid: 'BV1GJ411x7h7' }] })
+  assert.equal(distinct.split('；').length, 2, '同标题的两个明确不同BV不混并')
+})
+
 test('坏行跳过、不抛（用户可能手改过日志）', () => {
   const dir = tmp()
   const log = createSelfLog({ dataDir: dir, log: quiet })

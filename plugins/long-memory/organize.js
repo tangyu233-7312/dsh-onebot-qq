@@ -318,21 +318,15 @@ export function createOrganizer({
     // 不读取 DSH 默认路由，避免调用用户未为机器人选择的模型。
     const llm = llmOf()
     const candidates = []
-    const seenRoutes = new Set()
-    const addRoute = (route, label) => {
-      const provider = String(route?.provider || '').trim()
-      const model = String(route?.model || '').trim()
-      if (!provider || !model) return
-      const key = `${provider}\0${model}`
-      if (seenRoutes.has(key)) return
-      seenRoutes.add(key)
-      const reasoningEffort = String(route?.reasoningEffort || '').trim()
-      candidates.push({ kind: 'host', provider, model, label, ...(reasoningEffort ? { reasoningEffort } : {}) })
-    }
     if (cfg.useSessionModel !== false && llm && typeof llm.route === 'function') {
       try {
         const sessionId = String(sessionIdOf(scope) || '').trim()
-        if (sessionId) addRoute(await llm.route({ sessionId, sessionOnly: true }), '会话模型')
+        const route = sessionId ? await llm.route({ sessionId, sessionOnly: true }) : null
+        const provider = String(route?.provider || '').trim()
+        const model = String(route?.model || '').trim()
+        const reasoningEffort = String(route?.reasoningEffort || '').trim()
+        if (provider && model) candidates.push({ kind: 'host', provider, model, label: '会话模型',
+          ...(reasoningEffort ? { reasoningEffort } : {}) })
       } catch (e) {
         log(`[long-memory] 读取会话模型失败 ${scope}: ${String(e?.message || e).slice(0, 120)}`)
       }

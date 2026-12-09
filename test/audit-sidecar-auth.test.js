@@ -20,7 +20,7 @@ const TOKEN = 'EXAMPLE_SIDECAR_TOKEN'
 function plugins(t, s, initialToken = TOKEN) {
   const shared = {}, chats = new Map(), logs = [], delivered = []
   const state = { get(key) { if (!chats.has(key)) chats.set(key, { _scratch: {} }); return chats.get(key) } }
-  const turn = { chatKey: 'private:10001', isMaster: true, nextImageParts: [] }
+  const turn = { chatKey: 'private:10001', isMaster: true }
   const log = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(k => [k, (...values) => logs.push(values.join(' '))]))
   const setup = (plugin, overrides = {}) => {
     const cfg = Object.fromEntries(Object.entries(plugin.configSchema).map(([key, def]) => [key, def.default]))
@@ -96,7 +96,7 @@ test('带token的真实视频/链接/漫游入口及诊断可用；错误配置�
   const w = h.setup(wander, { sidecarUrl: s.baseUrl, autoEnabled: false, frames: 2 })
   const watched = await w.tools.watch_now.execute({ url: 'BV1xx411c7mD' }, { agent: { session: { id: 'fixture-session' } } })
   assert.equal(watched.ok, true, JSON.stringify(watched))
-  assert.equal(h.turn.nextImageParts.length, 2, '漫游/read帧到达当前工具轮')
+  assert.equal(watched.images.length, 2, '漫游/read帧跟随当前工具回执')
 
   const raw = { ...defaultConfig(), adminQq: 10001, pluginConfig: {
     'sidecar-control': { token: TOKEN, sidecarUrl: s.baseUrl }, 'link-parser': parse.cfg,

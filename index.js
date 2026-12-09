@@ -9,7 +9,7 @@
  * 三条架构纪律（改本文件前先读）：
  *   1. **出站只有 deliver() / deliver.media()**。插件拿到的 `bot` 上没有任何裸 send —— 这是结构性的，不是纪律性的。
  *   2. **插件不自带状态**。所有跨轮状态进 ChatState / TurnContext，禁止插件自己开全局 Map。
- *   3. **工具 execute 跑在受限 ctx 上**：必须 `ctx.inject(['tools'], child => ...)` 里注册并用闭包
+ *   3. **工具 execute 跑在受限 ctx 上**：必须在 `ctx.inject(...)` 里显式声明依赖并用闭包
  *      捕获服务（直接在 apply 的 ctx 上取服务会报 `cannot get property "xxx" without inject`）。
  *
  * 配置唯一真源是 `kernel/config-store.js` 的实例配置；本文件只放 bundle 引导项（dataDir / configPath /
@@ -27,6 +27,7 @@ import { createRequire } from 'node:module'
 import crypto from 'node:crypto'
 import { createConversationWindow } from './kernel/conversation-window.js'
 import { createQQWebLookupPolicy, webLookupHint } from './kernel/web-lookup-policy.js'
+import { admitVideoToolImages, renderVideoToolOutput } from './kernel/video-tool-output.js'
 
 import { CONTRACT_VERSION, STAGES, withDefaults, createEvent, createTurnContext, isMasterPrivate } from './contracts.js'
 import {
@@ -1104,7 +1105,7 @@ export async function apply(ctx, bundleConfig = {}) {
   // ── 原生工具注册：必须 inject 后再注册（受限 ctx 的坑，见文件头纪律 3） ──
   // runIsolatedTask 创建的一次性维护会话只产出文字，所有 QQ 工具在入口统一拒绝。
   const prefix = String(runtime.toolPrefix || 'mcp__qq__')
-  ctx.inject(['tools'], (child) => {
+  ctx.inject(['tools', 'attachments'], (child) => {
     const tools = child.tools
     child.on('tools/execute', (exec, next) => qqWebLookup.execute(exec, next))
     // 仅显式登记补查预算的观看会话限制外部工具，普通聊天不受影响。
@@ -1129,6 +1130,7 @@ export async function apply(ctx, bundleConfig = {}) {
     })
     for (const [toolName, def] of kernel.toolDefs) {
       try {
+        const videoImages = def.pluginId === 'video-wander' && ['watch_now', 'watch_read'].includes(toolName)
         tools.register(defineTool({
           name: `${prefix}${toolName}`,
           description: def.description,
@@ -1136,7 +1138,8 @@ export async function apply(ctx, bundleConfig = {}) {
           output: {
             // DSH JSON Schema 子集要求 object 根必须显式声明 additionalProperties: true/false
             schema: { type: 'object', additionalProperties: true },
-            render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+            render: (_args, value) => videoImages ? renderVideoToolOutput(value)
+              : [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
           },
           async execute(args, exec) {
             // 一次性维护任务不允许调用 QQ 工具；观看、空间会话另外按各自白名单限制。
@@ -1184,7 +1187,8 @@ export async function apply(ctx, bundleConfig = {}) {
                 callArgs = { ...args, target: turnCtx.chatKey }
               }
             }
-            return turnStore.run(turnCtx, () => def.execute(callArgs, exec))
+            const value = await turnStore.run(turnCtx, () => def.execute(callArgs, exec))
+            return videoImages ? admitVideoToolImages(value, child.get('attachments'), log) : value
           },
         }))
       } catch (e) {
@@ -1327,7 +1331,6 @@ export async function apply(ctx, bundleConfig = {}) {
       stickersSent: turn.stickersSent || 0,
       imagegenUsed: turn.imagegenUsed || 0,
       stickerNudged: turn.stickerNudged || 0,
-      nextImageParts: turn.nextImageParts || [],
     }
     turn._effects = effects
     for (const key of Object.keys(effects)) Object.defineProperty(turn, key, {
@@ -1428,13 +1431,6 @@ export async function apply(ctx, bundleConfig = {}) {
         turnCtx.sessionId = sid
         kernel.shared.personaRefresh?.prepareSession(sid, ev)
         turnCtx.promptText = makePrompt(sid)
-        // 2026-10-30：上一轮工具（watch_now）攒下的画面，这一轮挂上。
-        // 取空即毁 —— 只给一轮，之后不会每轮都重发同一批帧。
-        if (Array.isArray(turnCtx.nextImageParts) && turnCtx.nextImageParts.length) {
-          const pending = turnCtx.nextImageParts.splice(0, turnCtx.nextImageParts.length)
-          ev.imageParts.push(...pending)
-          log.info(`[看视频] 本轮挂上 ${pending.length} 帧（上一轮自己看的）`)
-        }
         bindTurnHooks(sid)
         turnCtx.requestId = crypto.randomUUID()
         // 到点提醒排队，不向正在处理用户输入的模型强行插话。
@@ -1587,10 +1583,6 @@ export async function apply(ctx, bundleConfig = {}) {
     // 不给这个标记，工具只能一律当"对话里自己看"，就会出现
     // 「自己看了 2 个、主人叫了 1 个，可额度显示 3/7」的矛盾。
     ev.turnCtx._wakeKind = ev.wake?.kind || 'proactive'
-    // 2026-10-30：「在当前对话里真的看视频」用。
-    // 工具（watch_now）在调用时把抽好的帧 push 到这里，下一轮 prompt 时由内核取走挂上 ——
-    // 这样它是在**自己的会话**里看到画面，而不是被另一个会话代看、再转述给它。
-    ev.turnCtx.nextImageParts = []
     log.info('[主动接话] 候选入站 → 交模型判断接不接')
     return state.serialize(ev.chatKey, () => runTurn(ev))
   }

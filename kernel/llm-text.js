@@ -132,7 +132,7 @@ async function resolveRoute(llm, preferred, env = process.env, ctx = llm?.ctx) {
  *   available: () => boolean,
  *   route: (preferred?:{provider?:string,model?:string,reasoningEffort?:string,sessionId?:string,sessionOnly?:boolean}) => Promise<{provider:string,model:string,source:string,reasoningEffort?:string}|null>,
  *   complete: (opts:{system?:string, prompt:string, maxTokens?:number, timeoutMs?:number,
- *     purpose?:string, provider?:string, model?:string, reasoningEffort?:string, sessionId?:string, sessionOnly?:boolean}) =>
+ *     provider?:string, model?:string, reasoningEffort?:string, sessionId?:string, sessionOnly?:boolean}) =>
  *     Promise<{ok:boolean, text:string, reason:string, provider?:string, model?:string, ms?:number}>
  * }}
  */

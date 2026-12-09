@@ -16,7 +16,7 @@
  *   ③ **隐私按作用域硬隔离**：群聊只查本群、私聊只查本人。跨作用域检索**不可能**发生（先过滤再打分）。
  *   ④ **任何失败都不许影响聊天**：检索/整理/记账全部 try/catch，失败只写一行日志。
  *
- * 它不依赖：dcp、向量库、宿主 llm 服务、group-memory 的任何共享槽或工具名。
+ * 读取与存储不依赖 dcp、向量库或旧 group-memory；整理按配置使用宿主会话模型或独立 API。
  */
 import path from 'node:path'
 import { resolveDataPath } from '../../platform/paths.js'
