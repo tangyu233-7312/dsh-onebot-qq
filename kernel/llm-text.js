@@ -46,28 +46,53 @@ function finishOfChunk(chunk) {
   return null
 }
 
+function sessionRoute(selection) {
+  for (const current of [selection?.next, selection?.lastUsed]) {
+    const provider = String(current?.provider || '').trim()
+    const model = String(current?.model || '').trim()
+    const reasoningEffort = String(current?.reasoningEffort || '').trim()
+    if (provider && model) return {
+      provider, model, source: '当前会话模型',
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    }
+  }
+  return null
+}
+
+async function readSessionRoute(ctx, sessionId) {
+  try {
+    const session = serviceOf(ctx, 'sessions')?.get?.(sessionId)
+    const snapshot = session && serviceOf(ctx, 'sessionProjections')?.snapshot?.(session, ['modelSelection'])
+    const route = sessionRoute(snapshot?.values?.modelSelection)
+    if (route) return route
+  } catch { /* 热投影不可读时，继续使用宿主的非激活读取。 */ }
+
+  try {
+    // 后台整理也会遇到未加载的会话；只读投影不会恢复 Agent 或开启聊天轮。
+    const snapshot = await serviceOf(ctx, 'sessionController')?.projections?.(
+      { sessionId }, AbortSignal.timeout(5000),
+    )
+    if (snapshot?.kind === 'sequenced') return sessionRoute(snapshot.values?.modelSelection)
+  } catch { /* 缺失、迁移或读取失败时，由调用方决定是否使用备用接口。 */ }
+  return null
+}
+
 /**
  * 解析一次调用要用的路由。**拿不到就返回 null**（不抛）。
- * @returns {{provider:string, model:string, source:string}|null}
+ * @returns {{provider:string, model:string, source:string, reasoningEffort?:string}|null}
  */
 async function resolveRoute(llm, preferred, env = process.env, ctx = llm?.ctx) {
   const p = String(preferred?.provider || '').trim()
   const m = String(preferred?.model || '').trim()
-  if (p && m) return { provider: p, model: m, source: '显式指定' }
+  if (p && m) return {
+    provider: p, model: m, source: '显式指定',
+    ...(String(preferred?.reasoningEffort || '').trim() ? { reasoningEffort: String(preferred.reasoningEffort).trim() } : {}),
+  }
 
   const sessionId = String(preferred?.sessionId || '').trim()
   if (sessionId) {
-    const sessions = serviceOf(ctx, 'sessions')
-    try {
-      const session = sessions?.binding?.(sessionId)?.session
-      const projection = session?.projections?.faceOf?.('modelSelection')
-      const selection = projection?.getSnapshot?.()
-      for (const current of [selection?.next, selection?.lastUsed]) {
-        const provider = String(current?.provider || '').trim()
-        const model = String(current?.model || '').trim()
-        if (provider && model) return { provider, model, source: '当前会话模型' }
-      }
-    } catch { /* 会话未加载或旧宿主没有此投影 → 回退到宿主默认路由 */ }
+    const route = await readSessionRoute(ctx, sessionId)
+    if (route) return route
   }
   if (preferred?.sessionOnly === true) return null
 
@@ -105,9 +130,9 @@ async function resolveRoute(llm, preferred, env = process.env, ctx = llm?.ctx) {
  * @param {{ctx:object, log?:object, env?:object}} opts
  * @returns {{
  *   available: () => boolean,
- *   route: (preferred?:{provider?:string,model?:string}) => Promise<{provider:string,model:string,source:string}|null>,
+ *   route: (preferred?:{provider?:string,model?:string,reasoningEffort?:string,sessionId?:string,sessionOnly?:boolean}) => Promise<{provider:string,model:string,source:string,reasoningEffort?:string}|null>,
  *   complete: (opts:{system?:string, prompt:string, maxTokens?:number, timeoutMs?:number,
- *     purpose?:string, provider?:string, model?:string}) =>
+ *     purpose?:string, provider?:string, model?:string, reasoningEffort?:string, sessionId?:string, sessionOnly?:boolean}) =>
  *     Promise<{ok:boolean, text:string, reason:string, provider?:string, model?:string, ms?:number}>
  * }}
  */
@@ -126,10 +151,12 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
         return { ok: false, text: '', reason: '宿主没有提供 llm 服务（DSH 版本过低或 profile 未加载 dsh-llm）' }
       }
       const route = await resolveRoute(llm, {
-        provider: opts.provider, model: opts.model, sessionId: opts.sessionId, sessionOnly: opts.sessionOnly,
+        provider: opts.provider, model: opts.model, reasoningEffort: opts.reasoningEffort,
+        sessionId: opts.sessionId, sessionOnly: opts.sessionOnly,
       }, env, ctx)
       if (!route) {
-        return { ok: false, text: '', reason: '找不到可用的模型路由（宿主未配置默认模型）' }
+        return { ok: false, text: '', reason: opts.sessionOnly === true
+          ? '未找到该会话当前选择的模型' : '找不到可用的模型路由（宿主未配置默认模型）' }
       }
 
       const timeoutMs = Math.max(5000, Number(opts.timeoutMs) || defaultTimeoutMs)
@@ -144,6 +171,7 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
         const stream = llm.stream({
           provider: route.provider,
           model: route.model,
+          ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
           ...(String(opts.system || '').trim() ? { system: String(opts.system) } : {}),
           ...(Number(opts.maxTokens) > 0 ? { maxTokens: Math.round(Number(opts.maxTokens)) } : {}),
           messages,

@@ -35,16 +35,9 @@ import { parseMemoryJson, completionsUrl, normalizeLlmConfig, extractText, chatC
 const DAY = 86400 * 1000
 const tmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `lm-${tag}-`))
 
-test('文本补全按传入的 DSH 会话读取当前模型选择', async () => {
+test('文本补全按后端会话投影读取当前模型及思考强度', async () => {
   const calls = []
-  const session = {
-    projections: {
-      faceOf(name) {
-        assert.equal(name, 'modelSelection')
-        return { getSnapshot: () => ({ next: { provider: 'qq-provider', model: 'qq-model' } }) }
-      },
-    },
-  }
+  const session = { id: 'session-for-qq' }
   const ctx = {
     get(name) {
       if (name === 'llm') return {
@@ -54,17 +47,25 @@ test('文本补全按传入的 DSH 会话读取当前模型选择', async () => 
           yield { type: 'finish', reason: { kind: 'stop' } }
         },
       }
-      if (name === 'sessions') return { binding: (id) => id === 'session-for-qq' ? { session } : null }
+      if (name === 'sessions') return { get: (id) => id === session.id ? session : undefined }
+      if (name === 'sessionProjections') return {
+        snapshot(asked, keys) {
+          assert.equal(asked, session)
+          assert.deepEqual(keys, ['modelSelection'])
+          return { values: { modelSelection: { next: { provider: 'qq-provider', model: 'qq-model', reasoningEffort: 'high' } } } }
+        },
+      }
       return null
     },
   }
   const text = createTextCompletion({ ctx, env: {} })
   const route = await text.route({ sessionId: 'session-for-qq' })
-  assert.deepEqual(route, { provider: 'qq-provider', model: 'qq-model', source: '当前会话模型' })
+  assert.deepEqual(route, { provider: 'qq-provider', model: 'qq-model', reasoningEffort: 'high', source: '当前会话模型' })
   const result = await text.complete({ sessionId: 'session-for-qq', prompt: '整理' })
   assert.equal(result.ok, true)
   assert.equal(calls[0].provider, 'qq-provider')
   assert.equal(calls[0].model, 'qq-model')
+  assert.equal(calls[0].reasoningEffort, 'high')
 })
 
 // ── 纯函数：衰减 ───────────────────────────────────────────────────────────
@@ -551,55 +552,63 @@ test('集成：接口没配置时只降级（不抛、不写）', async (t) => {
   assert.equal(lm.store.size(), 0)
 })
 
-test('集成：按 QQ 作用域优先走对应会话模型，失败后直接降级到通用独立 API', async (t) => {
-  const { h, lm } = await boot(t)
-  const archiveDir = String(h.kernel.archive?.dir || path.join(h.dataDir, 'logs', 'qq_chat'))
-  fs.mkdirSync(archiveDir, { recursive: true })
-  const scope = `private:${ADMIN_QQ}`
-  const file = archiveFileOf(archiveDir, scope)
-  fs.writeFileSync(file, `${JSON.stringify({
-    dir: 'in', ts: Date.now(), sender: { qq: ADMIN_QQ }, messageId: 1, text: '我准备搬家',
-  })}\n`)
+test('集成：真实后端会话路线成功不调独立 API，失败后才回退且不读宿主默认', async (t) => {
+  for (const mode of ['success', 'bad_output', 'call_failed', 'missing_route']) await t.test(mode, async (t) => {
+    const { h, lm } = await boot(t)
+    const archiveDir = String(h.kernel.archive?.dir || path.join(h.dataDir, 'logs', 'qq_chat'))
+    fs.mkdirSync(archiveDir, { recursive: true })
+    const scope = `private:${ADMIN_QQ}`
+    const file = archiveFileOf(archiveDir, scope)
+    fs.writeFileSync(file, `${JSON.stringify({
+      dir: 'in', ts: Date.now(), sender: { qq: ADMIN_QQ }, messageId: 1, text: '我准备搬家',
+    })}\n`)
 
-  const calls = []
-  const llm = {
-    async route(preferred = {}) {
-      calls.push(['route', preferred.sessionId || 'default'])
-      return preferred.sessionId
-        ? { provider: 'session-provider', model: 'session-model' }
-        : { provider: 'default-provider', model: 'default-model' }
-    },
-    async complete(route) {
-      calls.push(['complete', route.provider, route.model])
-      if (route.provider === 'session-provider') return { ok: true, text: '不是 JSON' }
-      return { ok: false, reason: '不应调用 DSH 默认模型' }
-    },
-  }
-  const org = createOrganizer({
-    store: lm.store,
-    cfgOf: () => ({ minNewMessages: 0, useSessionModel: true, llmBaseUrl: 'https://example.invalid/v1', llmApiKey: 'k', llmModel: 'backup' }),
-    archiveDirOf: () => archiveDir,
-    sessionIdOf: (askedScope) => {
-      assert.equal(askedScope, scope)
-      return 'dsh-session-for-qq'
-    },
-    llmOf: () => llm,
-    fetchImpl: async (_url, init) => {
-      const body = JSON.parse(init.body)
-      assert.equal(body.model, 'backup', '独立整理 API 保持全局通用')
-      return new Response(JSON.stringify({
-        choices: [{ message: { content: '[{"text":"我准备搬家","importance":0.8}]' } }],
-      }), { status: 200 })
-    },
+    const calls = []
+    let standaloneCalls = 0
+    let defaultReads = 0
+    const logs = []
+    const session = { id: 'dsh-session-for-qq' }
+    const llm = createTextCompletion({ env: {}, ctx: {
+      sessions: { get: (id) => id === session.id && mode !== 'missing_route' ? session : undefined },
+      sessionProjections: { snapshot: () => ({ values: { modelSelection: {
+        next: { provider: 'session-provider', model: 'session-model', reasoningEffort: 'low' },
+      } } }) },
+      agentDefaultModel: { currentSelection: () => { defaultReads += 1; return { provider: 'default-provider', model: 'default-model' } } },
+      llm: { async *stream(opts) {
+        calls.push([opts.provider, opts.model, opts.reasoningEffort])
+        if (mode === 'call_failed') throw new Error('合成会话模型失败')
+        yield { type: 'text-delta', text: mode === 'bad_output' ? '不是 JSON' : '[{"text":"我准备搬家","importance":0.8}]' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } },
+    } })
+    const org = createOrganizer({
+      store: lm.store,
+      cfgOf: () => ({ minNewMessages: 0, useSessionModel: true, llmBaseUrl: 'https://example.invalid/v1', llmApiKey: 'k', llmModel: 'backup' }),
+      archiveDirOf: () => archiveDir,
+      sessionIdOf: (askedScope) => {
+        assert.equal(askedScope, scope)
+        return 'dsh-session-for-qq'
+      },
+      llmOf: () => llm,
+      log: (line) => logs.push(line),
+      fetchImpl: async (_url, init) => {
+        standaloneCalls += 1
+        const body = JSON.parse(init.body)
+        assert.equal(body.model, 'backup', '独立整理 API 保持全局通用')
+        return new Response(JSON.stringify({
+          choices: [{ message: { content: '[{"text":"我准备搬家","importance":0.8}]' } }],
+        }), { status: 200 })
+      },
+    })
+    const result = await org.organizeOne({ scope })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.added, 1)
+    assert.deepEqual(calls, mode === 'missing_route' ? [] : [['session-provider', 'session-model', 'low']])
+    assert.equal(standaloneCalls, mode === 'success' ? 0 : 1)
+    assert.equal(defaultReads, 0)
+    assert.ok(logs.some((line) => line.includes(mode === 'success' ? '会话模型' : '独立整理 API')))
+    assert.equal(lm.store.get(result.ids[0]).scope, scope, '整理结果仍写入原 QQ 的记忆作用域')
   })
-  const result = await org.organizeOne({ scope })
-  assert.equal(result.ok, true, JSON.stringify(result))
-  assert.equal(result.added, 1)
-  assert.deepEqual(calls, [
-    ['route', 'dsh-session-for-qq'],
-    ['complete', 'session-provider', 'session-model'],
-  ])
-  assert.equal(lm.store.get(result.ids[0]).scope, scope, '整理结果仍写入原 QQ 的记忆作用域')
 })
 
 test('集成：关闭会话模型时只调用通用独立整理 API', async (t) => {

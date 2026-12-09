@@ -326,7 +326,8 @@ export function createOrganizer({
       const key = `${provider}\0${model}`
       if (seenRoutes.has(key)) return
       seenRoutes.add(key)
-      candidates.push({ kind: 'host', provider, model, label })
+      const reasoningEffort = String(route?.reasoningEffort || '').trim()
+      candidates.push({ kind: 'host', provider, model, label, ...(reasoningEffort ? { reasoningEffort } : {}) })
     }
     if (cfg.useSessionModel !== false && llm && typeof llm.route === 'function') {
       try {
@@ -348,14 +349,20 @@ export function createOrganizer({
             failures.push({ label: candidate.label, code: 'unavailable', reason: '宿主文本模型服务不可用' })
             continue
           }
+          log(`[long-memory] ${scope}: 使用会话模型 ${candidate.provider}/${candidate.model}`)
           r = await llm.complete({
             provider: candidate.provider,
             model: candidate.model,
+            ...(candidate.reasoningEffort ? { reasoningEffort: candidate.reasoningEffort } : {}),
             prompt,
             ...(cfg.llmTimeoutMs ? { timeoutMs: Number(cfg.llmTimeoutMs) } : {}),
           })
         } else {
           // 独立接口配置仍是全局通用的，不按 QQ/群拆分。
+          const causes = { unavailable: '服务不可用', call_failed: '调用失败', bad_output: '输出格式不正确', exception: '调用异常' }
+          const fallback = failures.map((f) => `${f.label}${causes[f.code] || '不可用'}`).join('；')
+          log(`[long-memory] ${scope}: 使用独立整理 API（${cfg.useSessionModel === false
+            ? '优先会话模型已关闭' : fallback || '未读到对应会话的模型选择'}）`)
           r = await chatComplete({
             protocol: cfg.llmProtocol || 'openai-chat',
             baseUrl: cfg.llmBaseUrl || '',
