@@ -1,0 +1,277 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { bootKernel, emitRaw, groupAtEvent, privateEvent, waitFor, tmpDir, ADMIN_QQ, GROUP_ID, MEMBER_QQ } from './helpers.mjs'
+import { writeJsonFileSync } from '../platform/atomic.js'
+import { deepMerge } from '../kernel/config-store.js'
+import { fileReadIdentity } from '../plugins/file-transfer/read-consent.js'
+import { createSourceAccess } from '../plugins/file-transfer/sources.js'
+import fs from 'node:fs'
+import path from 'node:path'
+
+async function boot(t, options = {}) {
+  const h = await bootKernel({ ...options, config: deepMerge({ pacing: { merge: { enabled: false } },
+    pluginConfig: { 'persona-voice': { splitReplyEnabled: false }, 'link-parser': { enabled: false } } }, options.config || {}) })
+  t.after(() => h.dispose())
+  await emitRaw(h.kernel, groupAtEvent({ text: '下午好', messageId: 901 }))
+  await waitFor(() => h.ctx._prompts.length)
+  const req = h.ctx._prompts[0]
+  const agent = { session: { id: req.sessionId } }
+  consume(h, req, true)
+  h.agent = agent
+  h.req = req
+  h.call = (name, args = {}, extra = {}) => h.ctx.dispatchTool('mcp__qq__' + name, args, { agent, ...extra })
+  return h
+}
+function consume(h, req, start = false) {
+  if (start) h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/start', data: { turn: 1 } })
+  h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+}
+function step(h, number) {
+  h.ctx.emit('session/event', h.agent.session, { type: 'step/start', data: { turn: 1, step: number } })
+}
+async function post(h, extra = {}) {
+  const hook = h.ctx._listeners.get('tools/post-execute')[0]
+  return hook({ agent: h.agent, name: 'web_fetch', callId: 'root', rootCallId: 'root',
+    signal: new AbortController().signal, ...extra }, { isError: false }, async () => ({ kind: 'accept' }))
+}
+async function stop(h, text = '', extra = {}) {
+  h.ctx.emit('session/event', h.agent.session, { type: 'assistant/message',
+    data: { turn: 1, step: 2, message: { content: text ? [{ type: 'text', text }] : [] }, ...extra } })
+  await h.ctx._listeners.get('agent/turn-stopping')[0]({ agent: h.agent, signal: new AbortController().signal })
+}
+
+test('开启后一直收当前会话，在工具收尾通过steer交付，身份只在消费时生效', async t => {
+  const h = await boot(t)
+  assert.equal((await h.call('start_awake')).ok, true)
+  step(h, 1)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: 'A的环境聊天', messageId: 902, userId: MEMBER_QQ }))
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: 'B接着说话', messageId: 903 }))
+  assert.equal(h.ctx._prompts.length, 1)
+  await emitRaw(h.kernel, privateEvent({ text: '其他会话正常工作', messageId: 904 }))
+  assert.equal(h.ctx._prompts.length, 2)
+  await post(h)
+  const delta = h.ctx._prompts.at(-1)
+  assert.equal(delta.sessionId, h.req.sessionId)
+  assert.equal(delta.mode, 'steer')
+  assert.match(delta.content[0].text, /A的环境聊天/)
+  assert.match(delta.content[0].text, /B接着说话/)
+  assert.doesNotMatch(delta.content[0].text, /群聊上文|提醒:只写正文/)
+  await assert.rejects(h.call('send_message', { target: 'group:' + GROUP_ID, text: '过早借用身份', request_id: '902' }), /已消费/)
+  consume(h, delta)
+  const base = h.kernel.turnBySession.get(h.req.sessionId)
+  assert.equal(base.isMaster, false)
+  assert.deepEqual(base.participants, [])
+  const result = await h.call('send_message', { target: 'group:' + GROUP_ID, text: '这是回复', request_id: '902' })
+  assert.equal(result.ok, true)
+  assert.match(h.sent.at(-1).wire, /CQ:reply,id=902/)
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
+})
+
+test('空闲等待不调用模型，收到消息后才提交一次；取消能释放无限等待', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 1)
+  const waiting = h.call('wait_for_events')
+  await waitFor(() => h.kernel.awake.isWaiting(h.req.sessionId))
+  assert.equal(h.ctx._prompts.length, 1)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '等待时的新消息', messageId: 905 }))
+  assert.equal((await waiting).count, 1)
+  consume(h, h.ctx._prompts.at(-1))
+  step(h, 2)
+  const again = h.call('wait_for_events')
+  await waitFor(() => h.kernel.awake.isWaiting(h.req.sessionId))
+  const rejected = assert.rejects(again, /取消/)
+  await h.kernel.dsh.cancel(h.req.sessionId)
+  await rejected
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), false)
+})
+
+test('最终正文立即关持续接收；末批普通观察不续醒，明确请求按正常下一轮转交', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 2)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '普通旁观', messageId: 906, userId: MEMBER_QQ }))
+  await emitRaw(h.kernel, groupAtEvent({ text: '请回答下一件事', messageId: 907 }))
+  await stop(h, '这段自由时间结束了。')
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), false)
+  assert.equal(h.ctx._prompts.length, 1)
+  h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
+  await waitFor(() => h.ctx._prompts.length === 2)
+  const next = h.ctx._prompts.at(-1)
+  assert.equal(next.mode, 'queue')
+  assert.match(next.content[0].text, /请回答下一件事/)
+  assert.doesNotMatch(next.content[0].text, /普通旁观/)
+})
+
+test('空正文停轮兜底等待，不另开模型回合', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 2)
+  const stopped = stop(h)
+  await waitFor(() => h.kernel.awake.isWaiting(h.req.sessionId))
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '继续观察这一条', messageId: 908 }))
+  await stopped
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
+  assert.equal(h.ctx._prompts.at(-1).mode, 'steer')
+})
+
+test('开启会等待已在途的普通准入完成，后来消息进入持续缓冲', async t => {
+  const h = await boot(t)
+  let release, preparing = false, activated = false
+  h.kernel.pipeline.use('before-turn', async event => {
+    if (event.messageId !== 917) return
+    preparing = true
+    await new Promise(resolve => { release = resolve })
+  }, { order: 999, pluginId: 'test:slow-prepare' })
+  const oldInput = emitRaw(h.kernel, groupAtEvent({ text: '开启前已在准备', messageId: 917 }))
+  await waitFor(() => preparing)
+  const activation = h.call('start_awake').then(result => { activated = true; return result })
+  await waitFor(() => h.kernel.awake.isActive(h.req.sessionId))
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '开启后进入缓冲', messageId: 918 }))
+  assert.equal(activated, false)
+  assert.equal(h.ctx._prompts.length, 1)
+  release()
+  await oldInput
+  assert.equal((await activation).ok, true)
+  assert.equal(h.ctx._prompts.length, 2)
+  step(h, 1)
+  await post(h)
+  assert.equal(h.ctx._prompts.length, 3)
+  assert.match(h.ctx._prompts.at(-1).content[0].text, /开启后进入缓冲/)
+})
+
+test('取消精确移除已准入未消费批次，不清理其他宿主队列', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 1)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '尚未消费', messageId: 909 }))
+  await post(h)
+  const delta = h.ctx._prompts.at(-1), removed = []
+  h.ctx.sessionController.state = async () => ({ queue: [
+    { id: 'ours', rpcId: delta.requestId }, { id: 'other', rpcId: 'unrelated-request' },
+  ] })
+  h.ctx.sessionController.updateQueue = async req => { removed.push(req.itemId); return { accepted: true } }
+  await h.kernel.dsh.cancel(h.req.sessionId)
+  assert.deepEqual(removed, ['ours'])
+  assert.equal(h.kernel.pendingTurns.get(h.req.sessionId), undefined)
+  await assert.rejects(h.call('send_message', { target: 'group:' + GROUP_ID, text: '取消后不能发' }), /已结束/)
+})
+
+test('取消在队列清理结束前通知宿主，等待工具不会单独放行下一模型步骤', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 1)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '已准入等待清理', messageId: 919 }))
+  await post(h)
+  const delta = h.ctx._prompts.at(-1)
+  let releaseQueue, hostCancelled = false
+  h.ctx.sessionController.state = () => new Promise(resolve => {
+    releaseQueue = () => resolve({ queue: [{ id: 'ours', rpcId: delta.requestId }] })
+  })
+  h.ctx.sessionController.updateQueue = async () => ({ accepted: true })
+  h.ctx.sessionController.cancel = async () => { hostCancelled = true; return { cancelled: true } }
+  const cancelled = h.kernel.dsh.cancel(h.req.sessionId)
+  await waitFor(() => releaseQueue)
+  assert.equal(hostCancelled, true)
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), false)
+  releaseQueue()
+  await cancelled
+})
+
+test('开启前合批的文件授权按原消息归属，自主行动和同批其他人不能借用', async t => {
+  const h = await boot(t, { config: { pacing: { merge: { enabled: true, windowMs: 20, windowActiveMs: 20,
+    maxWaitMs: 40, skipIfSlowMs: 30000 } } } })
+  h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
+  const file = path.join(h.dataDir, 'qq_uploads', 'request.txt')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, 'only authorized request can read')
+  createSourceAccess(h.dataDir).remember(file, 'group:' + GROUP_ID)
+  h.kernel.pipeline.use('before-turn', ev => {
+    if (ev.messageId !== 920) return
+    ev._scratch.turnExtras = { fileReadGrants: [{ chatKey: ev.chatKey, messageId: 920, replyToId: 900,
+      files: [fileReadIdentity(file)] }] }
+  }, { order: 999, pluginId: 'test:request-grant' })
+  await emitRaw(h.kernel, groupAtEvent({ text: '请读取我引用的文件', messageId: 920 }))
+  await emitRaw(h.kernel, groupAtEvent({ text: '我没有引用文件', messageId: 921, userId: MEMBER_QQ }))
+  await waitFor(() => h.ctx._prompts.length === 2)
+  consume(h, h.ctx._prompts.at(-1), true)
+  await h.call('start_awake')
+  const read = args => h.call('read_file', { path: file, ...args })
+  await assert.rejects(read({}), /读取许可/)
+  await assert.rejects(read({ request_id: '921' }), /读取许可/)
+  const allowed = await read({ request_id: '920' })
+  assert.equal(allowed.ok, true)
+  assert.match(JSON.stringify(allowed), /only authorized request can read/)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  t.mock.timers.tick(10 * 60000 + 1)
+  await assert.rejects(read({ request_id: '920' }), /读取许可/)
+})
+
+test('自由等待超过普通五分钟TTL仍能继续调用工具，收工后绑定失效', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 1)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '并行长工具期间已经准入', messageId: 922 }))
+  await post(h)
+  const pending = h.ctx._prompts.at(-1)
+  t.mock.timers.tick(6 * 60000)
+  h.kernel.pacing.apply({ merge: { enabled: true } })
+  await emitRaw(h.kernel, { ...groupAtEvent({ text: '其他群的消息触发过期检查', messageId: 923 }), group_id: 20002 })
+  assert.ok(h.kernel.pendingTurns.get(h.req.sessionId)?.some(input => input.requestId === pending.requestId))
+  consume(h, pending)
+  assert.equal(h.kernel.turnBySession.get(h.req.sessionId)._finished, undefined)
+  const sent = await h.call('send_message', { target: 'group:' + GROUP_ID, text: '六分钟后仍能活动' })
+  assert.equal(sent.ok, true)
+  await stop(h, '休息了')
+  h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
+  await assert.rejects(h.call('send_message', { target: 'group:' + GROUP_ID, text: '已结束的旧调用' }), /可信当前会话/)
+})
+
+test('卸载同时停止宿主自由回合并释放无限等待', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 1)
+  const waiting = h.call('wait_for_events')
+  const rejected = assert.rejects(waiting, /取消/)
+  await waitFor(() => h.kernel.awake.isWaiting(h.req.sessionId))
+  const stopped = []
+  h.ctx.sessionController.cancel = async ({ sessionId }) => { stopped.push(sessionId); return { cancelled: true } }
+  h.dispose()
+  await rejected
+  assert.deepEqual(stopped, [h.req.sessionId])
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), false)
+})
+
+test('持续会话到期闹钟使用受限独立任务并保留原目标和取消门禁', async t => {
+  const dataDir = tmpDir('awake-alarm')
+  writeJsonFileSync(path.join(dataDir, 'state', 'alarms.json'), { version: 1, alarms: [
+    { id: 'due', chatKey: 'group:' + GROUP_ID, ownerQq: String(ADMIN_QQ), note: '喝水',
+      dueAt: Date.now() - 10, status: 'scheduled', version: 1, depth: 0, createdAt: Date.now(), updatedAt: Date.now() },
+  ] })
+  const h = await boot(t, { dataDir })
+  h.kernel.onebot.health = () => ({ linked: true, qqLoggedIn: true })
+  await h.call('start_awake')
+  await h.kernel.shared.alarms.tick()
+  const req = h.ctx._prompts.at(-1)
+  assert.notEqual(req.sessionId, h.req.sessionId)
+  consume(h, req, true)
+  const alarmTurn = h.kernel.turnBySession.get(req.sessionId)
+  assert.equal(alarmTurn.alarmId, 'due')
+  assert.equal(alarmTurn.awakeEpoch, undefined)
+  const execute = (name, args) => h.ctx.dispatchTool('mcp__qq__' + name, args,
+    { agent: { session: { id: req.sessionId } } })
+  await assert.rejects(execute('start_awake', {}), /只允许/)
+  await assert.rejects(execute('browse_groups', {}), /只允许/)
+  await execute('send_message', { target: 'private:' + ADMIN_QQ, text: '喝水时间到了' })
+  assert.equal(h.sent.at(-1).target, 'group:' + GROUP_ID)
+  assert.match(h.sent.at(-1).wire, /CQ:at,qq=10001/)
+  assert.equal(h.kernel.shared.alarms.snapshot().find(alarm => alarm.id === 'due').status, 'fired')
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
+  h.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end', data: { turn: 1 } })
+  assert.equal(h.kernel.awake.snapshot(h.req.sessionId).queued, 1)
+})
+
+test('中途文字和工具同一步不关闭；输出被截断则异常结束而不被当成主动收工', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 2)
+  h.ctx.emit('session/event', h.agent.session, { type: 'assistant/message', data: { turn: 1, step: 2,
+    message: { content: [{ type: 'text', text: '我去看看' }, { type: 'tool-call', name: 'web_fetch' }] } } })
+  assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
+  h.ctx.emit('agent/assistant-stream', { agent: h.agent, frame: { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'max-tokens' } } } })
+  await stop(h, '被截断的输出')
+  assert.equal(h.kernel.awake.snapshot(h.req.sessionId).reason, 'error')
+})

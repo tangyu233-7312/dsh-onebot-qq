@@ -20,6 +20,7 @@ export function hasCurrentFileGrant(file, turn) {
   const now = fileReadIdentity(file)
   return Array.isArray(turn.fileReadGrants) && turn.fileReadGrants.some(grant =>
     grant.chatKey === turn.chatKey && grant.messageId != null && grant.replyToId != null
+    && (grant.expiresAt == null || grant.expiresAt > Date.now())
     && grant.files?.some(row => row.path === now.path && row.bytes === now.bytes
       && row.mtime === now.mtime && row.ctime === now.ctime))
 }

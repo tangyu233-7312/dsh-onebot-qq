@@ -197,10 +197,22 @@ export class Pipeline {
     return terminal(ev)
   }
 
-  async prepare(ev) {
+  async prepare(ev, { filter, deltaState, dedupeProviders = [] } = {}) {
+    const dedupe = dedupeProviders instanceof Set ? dedupeProviders : new Set(dedupeProviders)
     for (const s of [...this.stages.get('before-turn')]) {
       if (ev.stopped) break
-      try { await s.fn(ev) } catch (e) { this._fail(e, 'before-turn', s.pluginId, ev) }
+      if (typeof filter === 'function' && filter(s.pluginId, ev, s) === false) continue
+      const start = ev.hint?.length || 0
+      try {
+        await s.fn(ev)
+        if (deltaState?.hints instanceof Map && dedupe.has(s.pluginId) && Array.isArray(ev.hint)) {
+          const added = ev.hint.slice(start)
+          if (!added.length) continue
+          const signature = JSON.stringify(added)
+          if (deltaState.hints.get(s.pluginId) === signature) ev.hint.splice(start)
+          else deltaState.hints.set(s.pluginId, signature)
+        }
+      } catch (e) { this._fail(e, 'before-turn', s.pluginId, ev) }
     }
   }
 }

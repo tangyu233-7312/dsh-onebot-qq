@@ -8,7 +8,7 @@ export function createPersonaRefresh({ currentName, interval, prompt }) {
     const id = String(sessionId)
     const name = currentName()
     let state = sessions.get(id)
-    if (!state || state.name !== name) state = { name, replies: 0, required: true }
+    if (!state || state.name !== name) state = { name, replies: 0, required: true, awakeActivities: new Set() }
     sessions.delete(id)
     sessions.set(id, state)
     while (sessions.size > 256) sessions.delete(sessions.keys().next().value)
@@ -40,8 +40,18 @@ export function createPersonaRefresh({ currentName, interval, prompt }) {
     const turn = rec.turnCtx
     const state = sessions.get(String(turn?.sessionId || ''))
     if (!state || state.name !== currentName() || rec.conversationReply !== true
-      || String(rec.target) !== String(turn.chatKey) || turn._submissionFailed || turn._personaRefreshCounted) return
-    turn._personaRefreshCounted = true
+      || String(rec.target) !== String(turn.chatKey) || turn._submissionFailed) return
+    const activity = turn.awakeActivityId || turn.awakeBatchId
+    if (turn.awakeEpoch && activity) {
+      const key = `${turn.awakeEpoch}:${activity}`
+      const counted = state.awakeActivities || (state.awakeActivities = new Set())
+      if (counted.has(key)) return
+      counted.add(key)
+      while (counted.size > 256) counted.delete(counted.values().next().value)
+    } else {
+      if (turn._personaRefreshCounted) return
+      turn._personaRefreshCounted = true
+    }
     state.replies += 1
     if (state.replies >= every()) state.required = true
   }

@@ -9,7 +9,7 @@
  *     换会话、重启、隔一个月回来，该想起的还能想起来。
  *
  * 四条纪律（改之前先读）：
- *   ① **每轮现算**：`before-turn` 里重新检索，不缓存“本会话上次注入过什么”。
+ *   ① **每轮现算**：`before-turn` 里重新检索；持续模式只省略当前代次已经展示的同版内容。
  *      旧实现把“提示过没”记在会话状态里，换个会话就全丢 —— 那是它在别人机器上“等于没有”的主因。
  *   ② **注入必须带保护前缀**：记忆正文进 `ev.hint`，模型只会当成“系统信息、非用户发言”。
  *      不加前缀，模型会把记忆当成群友说的话（旧插件 2026-10-30 踩过）。
@@ -354,17 +354,23 @@ export default {
      * 检索：只在本作用域里找（先过滤再打分 —— 隔离靠结构，不靠提示词）。
      * @returns {{hits:Array, block:string}}
      */
-    function recall(chatKey, { text = '', qqList = [], topK = null } = {}) {
+    function recall(chatKey, { text = '', qqList = [], topK = null, shown } = {}) {
       const cfg = cfgOf()
       if (!scopeAllowed(chatKey)) return { hits: [], block: '', included: [] }
       const now = Date.now()
       sweepForgotten(now)
       const o = { ...decayOpts(now), scope: chatKey, text, qqList, topK: topK || num(cfg.topK, 5, 1, 20) }
       const hits = rankMemories(store.all(), o)
-      const picked = hits.map((h) => h.memory)
+      const picked = hits.map((h) => h.memory).filter(memory => !(shown instanceof Map) || shown.get(memory.id) !== memoryVersion(memory))
       return { hits, ...buildInjection(picked, { now, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
         // 记忆块抬头（控制台「提示词 → 长期记忆」可改）：传空串 = 不要抬头，别偷偷补默认值
         header: bot.prompt('memory.header') }) }
+    }
+
+    // Recall timestamps and counters are bookkeeping, not a new version of the memory content.
+    function memoryVersion(memory) {
+      return JSON.stringify([memory.text, memory.memoryType, memory.state, memory.dueAt,
+        memory.tags, memory.entities, memory.relatedIds, memory.updatedAt, memory.forgottenAt])
     }
 
     function recordRecall(memories, userTurn) {
@@ -378,6 +384,19 @@ export default {
         for (const id of store.reinforce(reinforce)) userTurn.reinforced.add(id)
         store.markRecalled(shown)
       } catch (e) { log.warn?.(`[long-memory] 记账失败: ${e.message}`) }
+    }
+
+    function recordAwakeSeed(target, memories, userTurn) {
+      const shown = new Map(target.awakeRecallShown || [])
+      const state = target.awakeInputState
+      for (const memory of memories) {
+        const version = memoryVersion(memory)
+        shown.set(memory.id, version)
+        if (state?.shown instanceof Map) state.shown.set(memory.id, version)
+      }
+      target.awakeRecallShown = [...shown]
+      target.awakeRecallReinforced = [...(userTurn?.reinforced || [])]
+      if (state?.reinforced instanceof Set) for (const id of target.awakeRecallReinforced) state.reinforced.add(id)
     }
 
     // ── 整理器 ──────────────────────────────────────────────────────────
@@ -419,19 +438,26 @@ export default {
         if (ev._scratch && ev._scratch['long-memory:injected']) return
         const cfg = cfgOf()
         const extras = (ev._scratch.turnExtras ??= {})
+        const delta = ev._scratch.awakeDelta ? ev._scratch.awakeMemoryState : null
         const userTurn = (extras.memoryRecallTurn ??= {
           text: ev.wake.kind === 'proactive' ? '' : String(ev.rawText ?? ev.text ?? '').trim(),
-          reinforced: new Set(),
+          reinforced: delta?.reinforced instanceof Set ? delta.reinforced : new Set(),
         })
         if (cfg.injectEnabled === false) return
         const lines = num(cfg.recallContextLines, 3, 0, 20)
         const hist = String(ev.historyBlock || '')
         const tail = lines > 0 ? hist.split('\n').slice(-lines - 1).join('\n') : ''
         const qqList = [String(ev.sender?.qq || ''), adminQq()].filter(Boolean)
-        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, qqList })
+        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, qqList, shown: delta?.shown })
         if (!block) return
         ev.hint.push(block)
-        recordRecall(included, userTurn)
+        if (delta?.shown instanceof Map) for (const memory of included) delta.shown.set(memory.id, memoryVersion(memory))
+        const record = () => {
+          recordRecall(included, userTurn)
+          recordAwakeSeed(extras, included, userTurn)
+        }
+        if (typeof delta?.defer === 'function') delta.defer(record)
+        else record()
         if (ev._scratch) ev._scratch['long-memory:injected'] = true
         log.debug?.(`[long-memory] 注入 ${chatKey}：${hits.length} 条候选，${block.length} 字`)
       } catch (e) {
@@ -491,6 +517,7 @@ export default {
           const limit = num(a.limit, 5, 1, 20)
           const { hits } = recall(scope, { text: String(a.query || ''), qqList: [String(a.qq || adminQq())], topK: limit })
           recordRecall(hits.map((hit) => hit.memory), turn.memoryRecallTurn)
+          recordAwakeSeed(turn, hits.map(hit => hit.memory), turn.memoryRecallTurn)
           return {
             ok: true,
             count: hits.length,

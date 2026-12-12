@@ -516,6 +516,17 @@ export default {
       // （曾经漏了这条：点赞通知没有 user_id/group_id → 被下面"私聊永远算被叫"放行，造出空对话）
       if (ev._scratch?.notice) return
 
+      if (bot.shared.awake?.isActive(ev.chatKey)) {
+        const keyword = ev.isGroup ? matchKeyword(bot, ev) : null
+        ev._scratch.awakeNormalWake = !ev.isGroup ? { kind: 'private' }
+          : ev.mentionedSelf ? { kind: 'at' }
+            : await isQuotingSelf(bot, ev) ? { kind: 'quote' }
+              : keyword ? { kind: 'keyword', keyword }
+                : bot.cfg.groupAtRequired === false ? { kind: 'at' } : null
+        ev.wake = { kind: 'awake', reason: '自由时间持续接收' }
+        return
+      }
+
       // 私聊永远算被叫
       if (!ev.isGroup) {
         ev.wake = { kind: 'private' }

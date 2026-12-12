@@ -550,6 +550,7 @@ export default {
     /** 只有 pacing 主动轮占自主观看额度；被叫或无法识别来源时按 master 处理。 */
     const turnChannelOf = () => {
       const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
+      if (bot.shared?.freeTime?.active(turn) === true) return 'leisure'
       return String(turn?._wakeKind || '') === 'proactive' ? 'self' : 'master'
     }
 
@@ -1258,9 +1259,15 @@ export default {
         + '想知道今天看过几个、还剩多少额度，看上面「我今天的经历」那一行，或者调 watch_status。'
         + '**在对话里想真的当场看，用 watch_now**（画面会直接给你，你自己说看到什么）；'
         + 'watch_video 是"点一下，看完另外发给你"，你自己不会亲眼看到画面。'
+        + '自由时间调用会改为直接在当前对话提供画面，不自动给主人汇报；是否分享由你决定。'
         + '想用的时候：对方让你随便看看、你自己想找点话题、或者闲着没事想翻点新东西。',
       parameters: {},
       async execute(args = {}, exec) {
+        const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
+        if (exec?.signal?.aborted || turn?._finished
+          || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
+          return { ok: false, cancelled: true, reason: '本次观看已取消' }
+        }
         const sid = String(exec?.agent?.session?.id || '')
         // 防递归：在「看视频的地方」会话里不能再触发一次。
         // ⚠️ 这里**不能**写成裸的 bot.core?.scopeOf?.(sid) —— 内核要是没暴露 scopeOf，
@@ -1274,6 +1281,7 @@ export default {
         }
         if (!pluginOn()) return { ok: false, reason: '看视频功能没启用' }
         if (!String(cfg().sidecarUrl || '').trim()) return { ok: false, reason: '侧车没配，看不了' }
+        if (turnChannelOf() === 'leisure') return inlineWatch.execute(args, exec)
         if (running) return { ok: false, reason: '正在看别的，等这次看完' }
         // ── 这一轮是谁起的念？（2026-10-30）──────────────────────
         // 三条通道必须分开算账，否则会出现「自己看了 2 个、主人叫了 1 个，可额度显示 3/7」的矛盾：
@@ -1346,14 +1354,14 @@ export default {
       return { ok: false, code: 'all_failed', error: '试了几个都没抽到画面' }
     }
 
-    bot.registerTool('watch_now', {
+    const inlineWatch = {
       description: '**真的在这个对话里看一个 B 站视频**：工具会当场下载并抽几帧，'
         + '工具回执直接带上那些画面（按时间顺序），然后你自己说看到了什么、想到什么 —— '
         + '就在这个对话里说，没有人替你转述。'
         + '不传 url = 看你这条消息里贴的那个（或它刚分享的）；'
         + '传 url（B 站链接或 BV 号）= 看那条——比如先搜到几个候选、看过标题和简介，'
         + '觉得值得再花时间看画面，就把链接传进来。'
-        + '主人叫你看的不占额度；只有你自己起的念头才占「每天自己看几次」。',
+        + '主人叫你看的不占自主额度；自由时间采用共享的宽松预算，不要求每看一次都发感想。',
       parameters: {
         url: { type: 'string', description: '可选：要看的 B 站视频链接或 BV 号。不传就看你这条消息里贴的那个。' },
       },
@@ -1363,13 +1371,20 @@ export default {
         if (running) return { ok: false, reason: '正在看别的，等这次看完' }
         const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
         if (!turn) return { ok: false, reason: '不在任何一轮对话里，看不了（这条只能聊天里用）' }
+        const cancelled = () => exec?.signal?.aborted || turn._finished
+          || (turn.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)
+        if (cancelled()) return { ok: false, cancelled: true, reason: '本次观看已取消' }
         const sid = String(exec?.agent?.session?.id || '')
         if (!sid) return { ok: false, reason: '认不出当前会话' }
 
         // 通道与配额：和 watch_video 同一套
         const channel = turnChannelOf()
         const st0 = state()
-        if (channel === 'self') {
+        if (channel === 'leisure') {
+          if (Math.max(0, num(cfg().chatMaxPerDay, 6)) <= 0) return { ok: false, reason: '配置里禁止了自主看视频' }
+          const budget = bot.shared.freeTime.claim(turn, 'video')
+          if (!budget.ok) return budget
+        } else if (channel === 'self') {
           const cap = Math.max(0, num(cfg().chatMaxPerDay, 6))
           if (cap <= 0) return { ok: false, reason: '配置里把「它自己起的念头每天最多」设成 0 了' }
           if (runsToday(st0, 'chat') >= cap) return { ok: false, reason: '今天自己看的已经够了，明天再翻' }
@@ -1385,18 +1400,19 @@ export default {
         try {
           // url 可选：模型先搜一遍、看过标题简介后自己决定要看哪条时传进来
           const got0 = await pickAndRead(
-            channel === 'self' ? '它自己起的念头' : '主人叫它看',
+            channel === 'leisure' ? '自由时间自己想看' : channel === 'self' ? '它自己起的念头' : '主人叫它看',
             String(args?.url || ''),
           )
           if (!got0.ok) {
             // 只有"从热门里挑"才需要退避；指定的某条链接失败不该影响自动漫游的节奏
-            if (got0.code !== 'bad_url') backoff(state())
+            if (channel !== 'leisure' && got0.code !== 'bad_url') backoff(state())
             const why = got0.code === 'no_candidate' ? '这会儿没什么可看的'
               : got0.code === 'bad_url' ? '这个链接不是 B 站视频，看不了'
                 : '这段视频抽不到画面，换个时间吧'
             return { ok: false, code: got0.code, reason: why }
           }
           const { video, data } = got0
+          if (cancelled()) return { ok: false, cancelled: true, reason: '本次观看已取消' }
           await history.importLegacy()
           const imageParts = []
           for (const fr of Array.isArray(data.frames) ? data.frames : []) {
@@ -1407,7 +1423,7 @@ export default {
             } catch (e) { log.warn('[看视频的地方] 读帧失败 ' + fr.path + ': ' + e.message) }
           }
           if (!imageParts.length) {
-            backoff(state())
+            if (channel !== 'leisure') backoff(state())
             return { ok: false, reason: '一帧都没读出来，这次不看了' }
           }
           const id = crypto.randomUUID()
@@ -1420,12 +1436,12 @@ export default {
           const st = state()
           st.seen = { ...(st.seen || {}), [video.bvid]: now() }
           if (channel === 'self') st.chatLastAt = now()
-          st.runs.push({ at: now(), trigger: channel, quota: channel === 'self' ? 'self' : 'free', bvid: video.bvid, title: String(video.title || '').slice(0, 60), ok: true, reason: 'inline' })
+          st.runs.push({ at: now(), trigger: channel, quota: channel === 'self' ? 'self' : channel === 'leisure' ? 'leisure' : 'free', bvid: video.bvid, title: String(video.title || '').slice(0, 60), ok: true, reason: 'inline' })
           save(st)
           logSelf({
             what: '看了 B 站视频「' + String(video.title || video.bvid).slice(0, 40) + '」',
-            why: channel === 'self' ? '我自己想看的' : '主人让我看的',
-            where: '私聊',
+            why: channel === 'leisure' ? '自由时间里我自己想看的' : channel === 'self' ? '我自己想看的' : '主人让我看的',
+            where: turn.chatKey?.startsWith('group:') ? '群聊' : '私聊',
             channel,
             bvid: video.bvid,
           })
@@ -1447,14 +1463,16 @@ export default {
             message: '画面已经给你了（' + imageParts.length + ' 帧，按时间顺序）。'
               + (subtitles.subtitle ? '同时提供了平台字幕' + (subtitles.subtitle.truncated ? '的取段' : '') + '，可能有自动识别误差。'
                 : '本次未取得可读字幕（状态：' + subtitles.subtitleStatus + '）。')
-              + '你现在就把看到的说出来 —— 像平时那样跟对方说，别写成影评、别说"收到画面"这种话。'
+              + (channel === 'leisure' ? '可以自己看完继续探索、等待，或者自愿分享，不要求汇报。'
+                : '你现在就把看到的说出来 —— 像平时那样跟对方说，别写成影评、别说"收到画面"这种话。')
               + '只说你看得见的；看不清就说看不清。',
           }
         } finally {
           running = false
         }
       },
-    })
+    }
+    bot.registerTool('watch_now', inlineWatch)
 
     // ── 定时器 ──────────────────────────────────────────────
     /** 插件是否启用（控制台「启用插件」那个开关；关掉内核就当它不存在） */

@@ -4,10 +4,13 @@ const OMITTED_SECTIONS = new Set([
   'harness:source', 'app:web-surface', 'ui:deliverable-file-references',
   'free-search:engines', 'tool:web_search', 'tool:web_fetch',
   'qq:lookup-policy', 'qq:delivery-policy', 'qq:tool-catalog', 'qq:call-policy',
+  'qq:free-time-state',
 ])
 
 const TOOL_GUIDE = [
   ['qq:send_message', '向获准的 QQ 群或私聊发送文字'],
+  ['qq:start_awake', '开启当前会话的自由时间，自主行动并持续接收消息'],
+  ['qq:wait_for_events', '等待新消息或指定时刻，不结束自由时间'],
   ['qq:send_image', '把有来源权限的本地图片发送到 QQ'],
   ['qq:recall', '撤回本账号权限和时限内的一条消息'],
   ['qq:read_file', '读取本轮获准的被引用文件，支持文本和 ZIP 内容'],
@@ -25,7 +28,7 @@ const TOOL_GUIDE = [
   ['domain_search', '查询软件包、论文等领域资料'],
   ['free_search_test', '检查搜索引擎的可用情况'],
   ['qq:watch_now', '在当前对话读取 B 站视频画面和可用字幕'],
-  ['qq:watch_video', '自选 B 站视频，另开观看流程后给主人发送感想'],
+  ['qq:watch_video', '自选 B 站视频；自由时间在当前对话看画面，普通模式另开观看流程'],
   ['qq:watch_read', '读取自己的观看记录、感想和已保存画面'],
   ['qq:watch_status', '查看观看记录、冷却和剩余额度'],
   ['qq:report_watched', '提交感想并结束当前专用观看任务'],
@@ -143,7 +146,7 @@ function callPolicy(tools, toolPrefix) {
   }
   if (qq('watch_now')) rules.push((names.has('platform_search') ? '搜 B 站可用 platform_search（platform=bilibili）；' : '')
     + '需要在当前对话看视频画面时用 ' + qq('watch_now') + '，不能把标题、简介或字幕说成亲眼看过画面。'
-    + (qq('watch_video') ? qq('watch_video') + ' 会另开观看流程，感想稍后另发。' : ''))
+    + (qq('watch_video') ? qq('watch_video') + ' 普通模式另开观看流程；自由时间在当前对话看画面，是否分享自行决定。' : ''))
   if (qq('read_file')) rules.push('用户本轮原生引用文件后才用 ' + qq('read_file')
     + '；群聊还须同条原生 @，私聊引用即可，主人也不免引用。ZIP 先列目录再读选定条目，旧路径不能借用本轮权限。')
   if (qq('read_persona')) rules.push('当前提示要求重读人设时，先调用 ' + qq('read_persona')
@@ -152,16 +155,21 @@ function callPolicy(tools, toolPrefix) {
   if (qq('set_alarm')) rules.push('承诺未来提醒前，必须用 ' + qq('set_alarm') + ' 成功设置；'
     + (qq('get_current_time') ? '填写绝对时间前先用 ' + qq('get_current_time') + ' 核对时间；' : '')
     + '取消或改时间也须实际调用对应工具。')
+  if (qq('start_awake')) rules.push('想自由活动时可主动调用 ' + qq('start_awake')
+    + '，只接收当前群或私聊的新消息，没有必须完成的任务或汇报。开启后可按兴趣连续用工具、发QQ内容；'
+    + '无事时用 ' + qq('wait_for_events') + ' 等待，决定结束时才写最终正文。执行某条已看到的人类请求时可用request_id绑定真实消息；不填按自主行动处理。')
   return '## 调用原则\n' + rules.map((rule, i) => `${i + 1}. ${rule}`).join('\n')
 }
 
 export function compactQQSystemPrompt(assembly, {
-  toolPrefix = 'mcp__qq__', tools = [], taskScope, maintenance = false, personaRevisionEnabled = true,
+  toolPrefix = 'mcp__qq__', tools = [], taskScope, maintenance = false, personaRevisionEnabled = true, awakeActive = false,
 } = {}) {
   if (!Array.isArray(assembly?.sections)) return assembly
   const available = selectedTools(tools, { toolPrefix, taskScope, maintenance, personaRevisionEnabled })
   const sections = assembly.sections.filter(section => !OMITTED_SECTIONS.has(section.name)).map(tidyPersona)
   sections.push({ name: 'qq:tool-catalog', text: toolCatalog(available, toolPrefix), interpolate: false })
   sections.push({ name: 'qq:call-policy', text: callPolicy(available, toolPrefix), interpolate: false })
+  if (awakeActive) sections.push({ name: 'qq:free-time-state', interpolate: false,
+    text: '当前处于自由时间：可随兴趣连续使用工具或安静观察，无强制任务、产出或汇报。向QQ发内容后仍可继续；空闲用wait_for_events等待。只有决定结束才写最终正文。新消息在后续步骤读取，消息身份与权限由实际请求决定。' })
   return { ...assembly, sections }
 }

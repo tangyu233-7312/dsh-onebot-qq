@@ -17,7 +17,7 @@
  *
  * 四条实测纪律（都对应踩过的坑，改代码前先读）：
  *   ① **冷却被挡 = 不生成、不排队**：冷却内再调直接返回 `{blocked:true,retryAfterMs,suggestedText}`，
- *      本插件**不代答**，由模型自己回一句后结束本轮。
+ *      本插件**不代答**；自由时间可等待冷却或改做其他事情。
  *   ② **失败 = 到此为止**：工具侧**不重试、不改写提示词再调一次**；失败时本插件自己发一句
  *      `imageFail` 句池话术（零 token），并在抛回模型的错误里写明"已代答、别补话、别重试"
  *      —— 一次失败只对应一条消息（旧实现里模型自发改写重试导致用户先看到"画不过来"）。
@@ -1288,10 +1288,11 @@ export default {
         '按提示词生成或修改图片。不传 image = 文生图；传了 image = 图生图/改图，以那张图为参考，'
         + 'image 可给多张（数组，按顺序 = 图1、图2）。传了 target 就生成后直接发到该 QQ 会话。'
         + '收到明确、内容允许且权限与能力范围内的生图请求，信息齐备时调用本工具；普通群友也能使用已开放的生图功能。'
+        + '自由时间也可以按自己的兴趣创作，不需要等别人请求；是否分享由你决定。'
         + '冷却、额度或失败原因以实际工具结果和配置为准，不根据聊天次数或角色心情猜测。'
-        + '⚠️ 画图有全局冷却：冷却中被挡会返回 {blocked:true,retryAfterMs,suggestedText} —— 此时**必须自己**用 '
-        + 'mcp__qq__send_message 回一句（口吻照 suggestedText），然后结束本轮，**不要再调、不要重试**。'
-        + '生成失败时本插件已代答，**不要重试、不要改写提示词再调一次**。',
+        + '冷却或预算被挡会返回 {blocked:true,retryAfterMs}，本次没生成也没排队，期限内不要反复重试；可以等待或做别的事。'
+        + '有人在等结果时可用 send_message 解释一句；自由时间不要求每次汇报。'
+        + '生成失败时不要盲目重试或改写提示词再调；是否已代答以回执为准。',
       parameters: {
         prompt: {
           type: 'string', required: true,
@@ -1312,8 +1313,8 @@ export default {
         size: { type: 'string', description: '一般不用传：不传时按图1比例自动选 1K 档（竖 1024x1536 / 横 1536x1024 / 方 1024x1024）；只有要特定比例才传' },
       },
 
-      execute(args = {}) {
-        return runGenerate(args)
+      execute(args = {}, exec) {
+        return runGenerate(args, { signal: exec?.signal })
       },
     }
     bot.registerTool('generate_image', imageTool)
@@ -1347,7 +1348,7 @@ export default {
      *   masterBypass  主人：不查冷却、也不刷新全局冷却（不占群友窗口）
      *   skipOptimize  /draw 一律原文直出，不走模型优化
      */
-    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false, sourceTurn = null } = {}) {
+    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false, sourceTurn = null, signal } = {}) {
         if (!cfg.enabled) throw new Error('生图功能未启用 (imagegen.enabled=false)')
         const prompt = String(args.prompt ?? '').trim()
         if (!prompt) throw new Error('prompt 不能为空')
@@ -1365,6 +1366,10 @@ export default {
         }
         const rawImgs = asRefList(args.image)
         const caller = sourceTurn || bot.currentTurn?.()
+        const free = !fromCommand && bot.shared?.freeTime?.active(caller) === true
+        const cancelled = () => signal?.aborted || caller?._finished
+          || (!fromCommand && caller?.awakeEpoch && bot.shared?.freeTime?.active(caller) !== true)
+        if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消' }
         // /draw 的参考图由消息/引用解析器取得，身份来自真实事件，不以 args.target 授权。
         if (sourceTurn) for (const file of sourceTurn.imagePaths || []) rememberSource(file, sourceTurn.chatKey)
         const refRoots = { ...cfg, refDir: refDirNow(), avatarDir: avatarDirNow() }
@@ -1413,9 +1418,9 @@ export default {
 
         // ① 全局冷却：被挡的**不生成、不排队、不代答**，只把「被挡 + 还剩多久 + 一句参考话」交回模型
         // 主人（turnCtx.isMaster / 命令里的 ev.sender.isMaster）完全不受冷却：不查、也不刷新。
-        const turn = bot.currentTurn?.()
-        const bypass = masterBypass === true || turn?.isMaster === true
-        if (!bypass && inCooldown()) {
+        const turn = caller
+        const bypass = masterBypass === true || (!free && turn?.isMaster === true)
+        if (!free && !bypass && inCooldown()) {
           const left = Math.max(0, cdMs() - (Date.now() - lastGenAt))
           log.info(`[生图] 冷却中(还剩 ${Math.ceil(left / 1000)}s): 本次不生成不入队, 交模型自己回 (${genTarget || '无 target'})`)
           return {
@@ -1426,9 +1431,12 @@ export default {
             retryAfterMs: left,
             suggestedText: pick('imagegenBusy', 'imageBusy') || FALLBACK_BUSY,
             note: `画图冷却中（还剩约 ${Math.ceil(left / 1000)} 秒）：本次**没生成、没入队**，本插件**没有**替你回话。`
-              + '请**自己**用 mcp__qq__send_message 回一句（口吻参考 suggestedText，一两句、别解释机制），然后结束本轮；'
-              + '**不要**再调 generate_image，也不要重试。',
+              + '有人等结果时可自己用 mcp__qq__send_message 回一句；冷却结束前不要再调 generate_image，可以等待或做别的事。',
           }
+        }
+        if (free) {
+          const budget = bot.shared.freeTime.claim(turn, 'image')
+          if (!budget.ok) return budget
         }
         // 先让大模型把需求改写成"能画出来的描述"（可关；失败/超时一律退回原文，绝不打断这次生图）。
         // 放在冷却计数**之前**：这一步失败不该吃掉一次配额 —— 它不花钱画图，只是没拿到更好的提示词。
@@ -1437,12 +1445,13 @@ export default {
           ? { prompt, used: false, reason: '命令直出（不优化）' }
           : await optimizePromptMaybe({ bot, cfg, log, prompt, genTarget })
         const finalPrompt = opt.prompt
+        if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
 
         // ② 冷却从**触发那一刻**起算、含失败 —— 防上游抖动时反复打、反复花钱
         //    主人不写：他的生图不该占用/刷新群友的冷却窗口（2026-12-01 用户要求）。
-        if (!bypass) lastGenAt = Date.now()
-        if (turn) turn.imagegenUsed += 1
-        if (canReply) await maybeAck(genTarget, { force: fromCommand })
+        if (!free && !bypass) lastGenAt = Date.now()
+        if (turn) turn.imagegenUsed = (Number(turn.imagegenUsed) || 0) + 1
+        if (canReply && !free) await maybeAck(genTarget, { force: fromCommand })
 
         const t0 = Date.now()
         const source = localReady ? 'local' : 'remote'
@@ -1472,6 +1481,9 @@ export default {
           //    现在把**归类后的中文原因**（超时 / 模型不支持 / 内容审核没过…）直接拼进代答那句，
           //    用户不用去控制台也知道是哪条线、因为什么失败；原始信息仍留在日志和工具错误里。
           const summary = String(e?.genSummary || classifyTierFailure(e?.message))
+          if (cancelled()) return { ok: false, cancelled: true, replied: false, reason: '本次生图已取消' }
+          if (free) return { ok: false, reason: summary, replied: false, retryable: false,
+            note: '这次创作失败，没有自动发 QQ 消息。不要盲目重试；可以改做其他事情。' }
           if (canReply) {
             const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
             const told = summary && summary !== '失败'
@@ -1519,6 +1531,7 @@ export default {
           // 只留一个 bool；提示词原文/优化失败原因都不再回传（模型自己知道，没必要占上下文）
           promptOptimized: Boolean(opt.used),
         }
+        if (cancelled()) return { ...out, ok: false, cancelled: true, reason: '本次生图已取消，成品未发送' }
         log.info(`[生图] (${out.protocol}${source === 'local' ? '/本地' : `/第${out.tier}级`}) ${out.mode === 'edit' ? '图生图' : '生图'}完成 (${out.ms}ms, ${out.bytes}B, `
           + `请求尺寸=${size}, 实际=${out.actualSize || '?'}${refs.length ? `, ref=${refs.join(' + ')}` : ''}, `
           + `${Object.keys(extras).length ? `额外字段=${Object.keys(extras).join(',')}, ` : ''}prompt=${finalPrompt.slice(0, 60)}`

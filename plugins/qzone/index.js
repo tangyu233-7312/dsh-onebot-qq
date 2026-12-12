@@ -246,6 +246,11 @@ export default {
     const workspaceRaw = String(bot.core?.dsh?.qqWorkspacePath || 'workspace')
     const workspaceDir = path.isAbsolute(workspaceRaw) ? workspaceRaw : path.join(dataDir, workspaceRaw)
     const limit = () => Math.max(1, Number(cfg().dailyLimit) || 1)
+    const currentLimit = turn => {
+      if (bot.shared?.freeTime?.active(turn) !== true) return limit()
+      const freeLimit = Number(bot.shared.freeTime.limit('qzone'))
+      return Number.isFinite(freeLimit) ? (freeLimit <= 0 ? 0 : Math.max(limit(), freeLimit)) : Math.max(limit(), 3)
+    }
 
     function nudgeLabel() {
       const h = Math.max(0, Number(cfg().nudgeHour) || 0)
@@ -279,8 +284,8 @@ export default {
     const today = () => dayOf(readState(dataDir), localDateOf(Date.now()))
     // 额度属于同一个 QQ 账号；跨会话同时发布也必须串行检查和记账。失败不阻塞后续请求。
     let postTail = Promise.resolve()
-    const serialPost = (handler) => (args) => {
-      const run = postTail.then(() => handler(args))
+    const serialPost = (handler) => (args, exec) => {
+      const run = postTail.then(() => handler(args, exec))
       postTail = run.catch(() => {})
       return run
     }
@@ -312,7 +317,7 @@ export default {
     // ── 工具 ①：写说说 ──────────────────────────────────────
     bot.registerTool('post_qzone', {
       description: '把一条说说发到自己的 QQ 空间，按全账号的每日配置额度计数（不是每个群各一份），余量可用 qzone_status 确认。'
-        + '在任何对话里都能直接写（包括跟你主人的私聊）—— 写完会有一句回执告诉你「什么时候该说点别的」。'
+        + '在任何对话里都能直接写（包括跟你主人的私聊）；自由时间采用较宽的全账号日额度，是否跟别人分享由你决定。'
         + '不想写时千万不要调这个工具，改调 skip_qzone() —— 千万别把「今天不写」当正文发出去，那是公开可见的。'
         + 'images 只能给本地文件绝对路径；配图数和是否允许引用表情包以当前配置为准，只读引用图片不会修改图库。',
       parameters: {
@@ -329,14 +334,19 @@ export default {
           oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
         },
       },
-      execute: serialPost(async (args = {}) => {
+      execute: serialPost(async (args = {}, exec) => {
         if (cfg().enabled === false) return { ok: false, reason: '空间日记未启用' }
         if (cfg().deskDryRun === true) {
           return { ok: false, reason: '现在是演练模式（控制台「空间日记」里关掉它才能真的发出去）' }
         }
         const day = today()
-        if (day.posted >= limit()) {
-          return { ok: false, reason: '今天已经写过 ' + day.posted + ' 条了（全账号上限 ' + limit() + '），明天再来' }
+        const turn = bot.currentTurn?.()
+        const free = bot.shared?.freeTime?.active(turn) === true
+        if (exec?.signal?.aborted || turn?._finished || (turn?.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次空间发布已取消' }
+        const cap = currentLimit(turn)
+        if (free && cap <= 0) return { ok: false, blocked: true, reason: '自由时间中的空间发布已关闭' }
+        if (day.posted >= cap) {
+          return { ok: false, blocked: true, reason: '今天已经写过 ' + day.posted + ' 条了（全账号上限 ' + cap + '），明天再来' }
         }
         const text = String(args.content ?? '').trim()
         if (!text) return { ok: false, reason: 'content 不能为空' }
@@ -362,6 +372,10 @@ export default {
         if (typeof adapter.sendQzoneMsg !== 'function') {
           return { ok: false, reason: '这个安装副本的协议端封装里没有 sendQzoneMsg（内核太旧）' }
         }
+        if (free) {
+          const budget = bot.shared.freeTime.claim(turn, 'qzone')
+          if (!budget.ok) return budget
+        }
         const res = await adapter.sendQzoneMsg({ content: body, images: paths })
         if (!res?.ok) return { ok: false, reason: res?.msg || '发说说失败' }
 
@@ -376,7 +390,7 @@ export default {
           d.decidedAt = Date.now()
         })
         bot.log?.info?.('[空间] 发出说说 ' + body.length + ' 字' + (paths.length ? ' + ' + paths.length + ' 张图' : '')
-          + '（今天第 ' + (day.posted + 1) + '/' + limit() + ' 条，来源 ' + String(args.target || '未知') + '）')
+          + '（今天第 ' + (day.posted + 1) + '/' + cap + ' 条，来源 ' + String(args.target || '未知') + '）')
         // 跨会话流水账（2026-10-30）：写说说多半发生在「空间工作区」这个专用会话里，
         // 私聊里的它根本不知道，于是会问「我是不是还没写」。记一行，家里那轮就能看到。
         try {
@@ -392,8 +406,9 @@ export default {
           posted: true,
           chars: body.length,
           images: paths.length,
-          next: '发出去了。现在用你自己的话跟对方说一句 —— 你刚才在空间里写了什么、为什么写，'
-            + '像聊天那样说，别复述正文、别说"已发布"。',
+          next: free ? '发出去了。是否分享、继续做别的事或等待，由你决定。'
+            : '发出去了。现在用你自己的话跟对方说一句 —— 你刚才在空间里写了什么、为什么写，'
+              + '像聊天那样说，别复述正文、别说"已发布"。',
         }
       }),
     })
@@ -477,13 +492,14 @@ export default {
       async execute() {
         const all = readState(dataDir)
         const d = dayOf(all, localDateOf(Date.now()))
+        const cap = currentLimit(bot.currentTurn?.())
         return {
           ok: true,
           enabled: cfg().enabled !== false,
           date: d.date,
           used: d.posted,
-          limit: limit(),
-          remaining: Math.max(0, limit() - d.posted),
+          limit: cap,
+          remaining: Math.max(0, cap - d.posted),
           skippedToday: d.skipped === true,
           skipReason: masterPrivate(bot.currentTurn?.()) ? (d.skipReason || '') : '',
           decided: decided(d),

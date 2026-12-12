@@ -1,0 +1,222 @@
+import { createTurnContext } from '../contracts.js'
+import { createAwakeCoordinator } from './awake-coordinator.js'
+import { beginAwakeInputState, buildAwakePrompt } from './awake-input.js'
+
+const FREE_TIME = '自由时间已开启。可以随兴趣观察、翻群、阅读、观看、唱歌、创作或发话，没有必须完成的任务或汇报。'
+  + 'QQ发送工具不会结束自由时间；想歇一会用wait_for_events等待消息或自己指定的时间。环境消息不必逐条回应。'
+  + '只有决定结束自由时间才写最终正文。执行具体人类请求时，工具request_id可填写已看到的消息ID；不填按自主行动处理。'
+
+/** The host keeps running one turn; this layer controls only QQ message admission. */
+export function createAwakeRuntime({ ctx, kernel, dsh, state, pipeline, config, enabled,
+  admit, replay, retain, releasePending, log = console }) {
+  const steps = new Map()
+  const finishes = new Map()
+  const liveAgents = new Map()
+  const ended = new Set()
+  const coordinator = createAwakeCoordinator({ dataDir: kernel.dataDir, log,
+    submitBatch: async (events, meta) => {
+      const context = coordinator.state(meta.sessionId)
+      if (!context) throw new Error('自由时间状态已失效')
+      const tx = beginAwakeInputState(context.inputState || (context.inputState = {}))
+      try {
+        const prepared = []
+        for (const event of events) {
+          meta.signal.throwIfAborted()
+          event.wake = event._scratch.awakeNormalWake || { kind: 'awake', reason: '自由时间新消息' }
+          event._scratch.awakeDelta = true
+          event._scratch.awakeMemoryState = tx
+          event._scratch.turnExtras = { awakeEpoch: meta.epoch, awakeBatchId: meta.batchId }
+          await pipeline.prepare(event, { deltaState: tx, dedupeProviders: ['kernel:self-log', 'kernel:owner-visit'],
+            filter: id => id !== 'stickers' })
+          if (!event.stopped) prepared.push(event)
+        }
+        meta.signal.throwIfAborted()
+        if (!prepared.length) return { ok: true, skipped: true }
+        kernel.shared.personaRefresh?.prepareSession(meta.sessionId, prepared.at(-1))
+        const text = buildAwakePrompt(prepared, { chatKey: meta.chatKey, batchId: meta.batchId })
+        await admit(prepared, meta, text)
+        tx.commit()
+        return { ok: true }
+      } catch (error) { tx.rollback(); throw error }
+    },
+    replay: async (events, meta) => {
+      if (['reset', 'unload'].includes(meta.reason)) return { ok: true }
+      return replay(events, meta)
+    },
+  })
+
+  const current = turn => Boolean(turn && coordinator.isActive(turn.sessionId)
+    && coordinator.epoch(turn.sessionId) === turn.awakeEpoch)
+
+  function observeInput(turn, events) {
+    const context = coordinator.state(turn.sessionId)
+    if (!context) return
+    const requests = context.requests || (context.requests = new Map())
+    for (const event of events) {
+      if (event.messageId == null) continue
+      requests.set(String(event.messageId), { id: String(event.messageId), at: Date.now(),
+        sender: { ...event.sender }, text: event.rawText || event.text || '', wake: event._scratch?.awakeNormalWake || event.wake,
+        grants: (event._scratch?.turnExtras?.fileReadGrants || []).map(grant => ({ ...grant, expiresAt: Date.now() + 10 * 60000 })) })
+    }
+    while (requests.size > 100) requests.delete(requests.keys().next().value)
+  }
+
+  function toolTurn(turn, args, exec) {
+    if (!turn?.awakeEpoch) return turn
+    if (!current(turn)) throw new Error('这段自由时间已结束，请等待新的会话输入')
+    const context = coordinator.state(turn.sessionId)
+    const request = args?.request_id ? context.requests?.get(String(args.request_id)) : null
+    if (args?.request_id && (!request || Date.now() - request.at > 30 * 60000)) throw new Error('请求ID不在近期已消费消息中，不能借用身份')
+    const action = { ...turn, awakeActivityId: steps.get(turn.sessionId)?.key || turn.awakeBatchId || 'start',
+      isMaster: request?.sender?.isMaster === true, senderQq: Number(request?.sender?.qq) || 0,
+      participants: request ? [String(request.sender.qq)] : [],
+      triggerMsgId: request ? Number(request.id) : null, awakeReplyTo: request ? Number(request.id) : null,
+      wakeKind: request?.wake?.kind || 'free-time', _wakeKind: 'free-time',
+      _triggeredBy: request?.sender?.isMaster === true ? 'master' : 'self', fileReadGrants: [],
+      awakeInputState: context.inputState,
+      memoryRecallTurn: { ...(turn.memoryRecallTurn || {}), text: request?.text || '' },
+    }
+    for (const key of Object.keys(turn._effects || {})) Object.defineProperty(action, key, {
+      enumerable: true, configurable: true, get: () => turn._effects[key], set: value => { turn._effects[key] = value },
+    })
+    // A file task can paginate its exact authorized attachment; ambient messages confer no file permission.
+    const name = String(exec?.name || '').replace(/^.*__/, '')
+    if (name === 'read_file') {
+      if (request) context.fileTask = request.grants
+      action.fileReadGrants = (context.fileTask || []).filter(grant => grant.expiresAt > Date.now())
+    }
+    return action
+  }
+
+  async function start(turn, exec) {
+    if (!enabled() || config().enabled === false) return { ok: false, reason: '自由时间已关闭' }
+    if (!turn?.chatKey || turn.alarmId || kernel.scopedSessions.has(turn.sessionId)
+      || kernel.maintSessionIds.has(turn.sessionId)) return { ok: false, reason: '只能在普通QQ聊天会话开启' }
+    const agent = exec?.agent
+    const presets = (() => { try { return ctx.get('agentPresets') } catch { return null } })()
+    if (presets?.composedPreset && agent?.ctx && presets.composedPreset(agent.ctx) !== 'qq-chat') {
+      return { ok: false, reason: '自由时间只提供给qq-chat预设' }
+    }
+    const snapshot = coordinator.start({ chatKey: turn.chatKey, sessionId: turn.sessionId, turn })
+    ended.delete(turn.sessionId)
+    if (agent) liveAgents.set(turn.sessionId, agent)
+    // Switching collection is synchronous; drain old admission before reporting activation.
+    await state.serialize(turn.chatKey, async () => {})
+    coordinator.bindTurn(kernel.turnBySession.get(turn.sessionId))
+    const context = coordinator.state(turn.sessionId)
+    if (!context.inputState) {
+      const sources = turn._awakeSourceEvents || []
+      context.inputState = {
+        shown: new Map([...(turn.awakeRecallShown || []), ...sources.flatMap(event => event._scratch?.turnExtras?.awakeRecallShown || [])]),
+        reinforced: new Set([...(turn.awakeRecallReinforced || []), ...sources.flatMap(event => event._scratch?.turnExtras?.awakeRecallReinforced || [])]),
+        hints: new Map(),
+      }
+    }
+    if (turn._awakeSourceEvents) { observeInput(turn, turn._awakeSourceEvents); delete turn._awakeSourceEvents }
+    retain(turn.sessionId)
+    return { ok: true, epoch: snapshot.epoch, note: FREE_TIME }
+  }
+
+  async function wait(turn, args = {}, exec) {
+    if (!current(turn)) return { ok: false, reason: '先用start_awake开启自由时间' }
+    if (args.seconds != null && args.until != null) return { ok: false, reason: 'seconds和until只能选一个' }
+    if (args.seconds != null && (!Number.isFinite(Number(args.seconds)) || Number(args.seconds) < 1 || Number(args.seconds) > 86400)) {
+      return { ok: false, reason: 'seconds应为1至86400秒' }
+    }
+    if (args.until != null && (!/(Z|[+-]\d{2}:\d{2})$/i.test(args.until) || !Number.isFinite(Date.parse(args.until)))) {
+      return { ok: false, reason: 'until必须是带时区的ISO时间' }
+    }
+    return coordinator.wait(turn.sessionId, { signal: exec?.signal,
+      timeoutMs: args.seconds == null ? undefined : Number(args.seconds) * 1000, until: args.until,
+      step: steps.get(turn.sessionId)?.key })
+  }
+
+  async function postExecute(exec, result, next) {
+    const decision = await next()
+    const sid = String(exec.agent?.session?.id || '')
+    if (!coordinator.isActive(sid) || exec.parent || (exec.rootCallId && exec.rootCallId !== exec.callId)
+      || exec.signal?.aborted || result?.concludesTurn || decision?.concludesTurn) return decision
+    try { await coordinator.flush(sid, { step: steps.get(sid)?.key, signal: exec.signal }) }
+    catch (error) {
+      if (error.name !== 'AbortError') log.error?.('[自由时间] 新消息提交失败，保留缓冲：' + error.message)
+    }
+    return decision
+  }
+
+  async function stopping({ agent, signal }) {
+    const sid = String(agent?.session?.id || '')
+    if (!coordinator.isActive(sid)) return
+    const last = steps.get(sid)
+    if (last?.failed || (last?.text && !last.hasTools) || last?.concluded) {
+      await coordinator.finish(sid, { reason: last.failed ? 'error' : 'final' })
+      return
+    }
+    await coordinator.wait(sid, { signal, step: last?.key })
+  }
+
+  function sessionEvent(session, event) {
+    const sid = String(session?.id || '')
+    if (!kernel.turnBySession.has(sid) && !coordinator.snapshot(sid)) return
+    if (event.type === 'step/start') {
+      steps.set(sid, { key: `${event.data?.turn}:${event.data?.step}`, text: '', hasTools: false })
+    } else if (event.type === 'assistant/message') {
+      const previous = steps.get(sid) || { key: `${event.data?.turn}:${event.data?.step}` }
+      const blocks = event.data?.message?.content || []
+      const finish = finishes.get(sid)
+      steps.set(sid, { ...previous,
+        text: blocks.filter(block => block.type === 'text').map(block => block.text || '').join('').trim(),
+        hasTools: blocks.some(block => block.type === 'tool-call'),
+        failed: Boolean(event.data?.interrupted || ['max-tokens', 'error', 'aborted'].includes(finish)),
+      })
+    } else if (event.type === 'tool/result' && event.data?.concludesTurn) {
+      const last = steps.get(sid); if (last) last.concluded = true
+    } else if (event.type === 'turn/end') {
+      ended.add(sid)
+      while (ended.size > 1000) ended.delete(ended.values().next().value)
+      void coordinator.turnEnd(sid).catch(error => log.error?.('[自由时间] 收尾失败：' + error.message))
+      steps.delete(sid); finishes.delete(sid); liveAgents.delete(sid)
+    }
+  }
+
+  function stream({ agent, frame }) {
+    const sid = String(agent?.session?.id || '')
+    if (!coordinator.isActive(sid)) return
+    if (frame?.type === 'start') finishes.delete(sid)
+    if (frame?.type === 'chunk' && frame.chunk?.type === 'finish') finishes.set(sid, frame.chunk.reason?.kind)
+  }
+
+  async function cancel(sid, reason = 'cancelled') {
+    const snap = coordinator.snapshot(sid)
+    if (!snap) return
+    await coordinator.finish(sid, { reason })
+    const ids = new Set(coordinator.snapshot(sid)?.pendingRequestIds || [])
+    if (!ids.size) return
+    let queue
+    if (typeof ctx.sessionController.state === 'function') queue = (await ctx.sessionController.state({ sessionId: sid }, new AbortController().signal)).queue
+    else queue = liveAgents.get(sid)?.inbox?.nextStep?.map(message => ({ id: message.id, rpcId: message.source?.rpcId }))
+    for (const item of queue || []) {
+      if (!ids.has(item.rpcId)) continue
+      try {
+        await ctx.sessionController.updateQueue({ sessionId: sid, itemId: item.id, action: { kind: 'remove' } })
+        await coordinator.discardAdmission?.(sid, item.rpcId)
+        releasePending(sid, item.rpcId)
+      } catch (error) {
+        if (error.code !== 'session/queue-item-not-found') throw error
+      }
+    }
+    if (ended.has(sid)) await coordinator.turnEnd(sid)
+  }
+
+  return { ...coordinator, start, wait, current, observeInput, toolTurn, postExecute, stopping, sessionEvent, stream,
+    cancel, close: () => coordinator.close(),
+    capture: ev => coordinator.capture(ev, { normalWake: ev._scratch?.awakeNormalWake ?? (ev.wake?.kind === 'awake' ? null : ev.wake) }),
+    onConsumed: turn => {
+      coordinator.acknowledge(turn.sessionId, turn.requestId)
+      coordinator.bindTurn(turn)
+      if (turn.awakeEpoch && turn._awakeSourceEvents) {
+        observeInput(turn, turn._awakeSourceEvents)
+        delete turn._awakeSourceEvents
+      }
+    },
+  }
+}

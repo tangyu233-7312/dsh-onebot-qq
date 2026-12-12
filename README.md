@@ -14,6 +14,7 @@
 | 第一次安装 / 升级 / 卸载 | [安装与卸载](docs/安装与卸载.md) · [Windows 安装](docs/Windows安装.md) |
 | 查功能、配置或排错 | [文档总览](docs/README.md) · [使用说明书](docs/使用说明书.md) · [配置参考](docs/配置参考.md) |
 | 接联网搜索、换搜索引擎 | [联网与搜索](docs/联网与搜索.md) |
+| 持续接收当前聊天，让模型自行探索或等待 | [自由时间](docs/自由时间.md) |
 | 配语音、唱歌、PC 算力或视频侧车 | [语音唱歌与解析侧车](docs/定制-语音唱歌与侧车.md) |
 | 改代码 / 接手维护 | [开发指南](docs/开发指南.md) · [维护与交接](docs/维护与交接.md) |
 
@@ -31,7 +32,7 @@
 dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 # 也可以安装本地 npm pack 产物，或链接开发目录（二选一）
-# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.0.15.tgz
+# dsh plugin --profile web add /abs/path/dsh-onebot-qq-2.1.0.tgz
 # dsh plugin --profile web add link:/abs/path/dsh-onebot-qq
 ~~~
 
@@ -47,6 +48,8 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 群聊回复后默认保留 60 秒同人接话窗口：无需再次 @，由模型判断是否仍在对它说话；纯呼名先固定应答。窗口长度（0~600 秒）与收集间隔在「门禁与唤醒」中配置，忙时新消息插入下一个模型步骤。
 
+`qq-chat` 还支持[自由时间](docs/自由时间.md)：模型调用 `start_awake` 后，当前会话持续收消息，工具收尾或等待时再交付下一模型步骤。它可自己探索、发话或安静等待，只有正常最终正文才主动结束；普通唤醒不会自动开启。
+
 ## 按需开启的能力
 
 下表是代码默认值，不代表已有实例的当前设置。插件加载由「子插件」页管理，各功能还有自己的开关、权限和额度。
@@ -59,6 +62,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | **GIF 与群历史看图** | GIF识别、普通群聊及主动接话历史附图默认开启，均可调整 | 支持图片的聊天模型；GIF抽帧复用视频侧车，普通静图不抽帧；见[用法](docs/使用说明书.md#513-gif与历史图片) |
 | **图片缓存 / 设备时间** | 群与私聊图片保存到独立磁盘目录，按每日计划清理；设备时间工具默认开启 | 可写数据目录；设备系统时钟，不需联网校时 |
 | **自主闹钟** | 默认开启，模型可设置、查看、修改和取消一次性提醒 | 可写数据目录；到点在原群聊或私聊唤醒模型再提醒，控制台可配置，见[自主闹钟](docs/自主闹钟.md) |
+| **自由时间 / 持续唤醒** | 能力默认开启，须模型在 `qq-chat` 显式调用 `start_awake`；控制台「自由时间」可关闭或调额度 | 可写数据目录；只收当前会话，支持持续工具调用及无空转等待，见[自由时间](docs/自由时间.md) |
 | **链接媒体搬运** | `link-parser.enabled` 默认关闭 | 同一套解析侧车，将下载的媒体发送到 QQ |
 | **侧车自动启动** | `sidecar-control.autoStart` 默认关闭 | 配好侧车目录后，可用控制台或主人命令 `/sidecar start` 手动启动，也可开启自动拉起 |
 | **生图 / 图生图** | 配置好至少一个生图来源才可用 | 本机或远端 ComfyUI，或兼容的生图 API；可配置备用来源。聊天里说「画…」走模型；`@本机 /draw 提示词` 是**不经过聊天模型**的直达命令（群聊默认须在同一条消息 @，可附图/引用图做图生图） |
@@ -84,6 +88,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 | 媒体与图片 | `file-transfer`、`file-read`、`gif-read`、`media-context`、`imagegen`、`stickers` | 收件箱、GIF抽帧、带来源的历史图片、磁盘缓存、生图/改图、头像和表情库 |
 | 设备时间 | `device-time` | 只读当前设备系统时间，供日期、问候和时间间隔判断 |
 | 提醒与调度 | `alarms` | 持久一次性闹钟、原会话到点唤醒、修改与取消 |
+| 持续唤醒 | `free-time` | 当前会话增量收消息、自主工具活动、等待新事件与共享滚动额度 |
 | 视频理解 | `video-read`、`video-link-read`、`video-wander` | 看视频附件、B 站链接/BV 号、按需或定时观看 |
 | 侧车与解析 | `sidecar-control`、`link-parser` | 侧车状态与启动管理、下载链接媒体 |
 | 语音与唱歌 | `voice` | 语音输出、曲库管理、RVC 翻唱、本机或 PC 网关计算 |
@@ -94,7 +99,7 @@ dsh plugin --profile web add github:tangyu233-7312/dsh-onebot-qq
 
 B 站视频可同时读取画面与可用字幕；字幕开关、Cookie 获取方法和状态诊断见 [侧车字幕说明](sidecar/README.md#b-站字幕配置与排查)。当前没有语音识别回退，视频中烧录的文字也不等于可下载的字幕轨。
 
-`watch_now` 将画面交给当前会话里的模型理解；`watch_video` 每条视频使用独立后台会话，可按需补查后再投递感想。`watch_read` 查询已看记录与保存画面；观看档案和留帧默认保留 3 天，每天北京时间 23:00 清理，控制台可调保留天数。它们与跨会话流水账、长期记忆分别管理，详见 [一个脑子](docs/一个脑子.md) 与 [配置参考](docs/配置参考.md)。
+`watch_now` 将画面交给当前会话里的模型理解；普通模式的 `watch_video` 每条视频使用独立后台会话，可按需补查后再投递感想。自由时间中 `watch_video` 改为将画面交给当前模型，自行决定是否分享。`watch_read` 查询已看记录与保存画面；观看档案和留帧默认保留 3 天，每天北京时间 23:00 清理，控制台可调保留天数。它们与跨会话流水账、长期记忆分别管理，详见 [一个脑子](docs/一个脑子.md)、[自由时间](docs/自由时间.md) 与 [配置参考](docs/配置参考.md)。
 
 ## 仓库、发布包与外部程序
 
@@ -125,7 +130,7 @@ npm run verify
 
 ## 版本与支持
 
-当前版本 **2.0.15**，变更见 [CHANGELOG](CHANGELOG.md)。
+当前版本 **2.1.0**，变更见 [CHANGELOG](CHANGELOG.md)。
 
 - **DSH**：`>= 0.2.1-rc.2 < 0.3.0`
 - **Node.js**：`>= 22`

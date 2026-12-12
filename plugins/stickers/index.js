@@ -389,13 +389,23 @@ export default {
      * 发一张表情包（本插件唯一的发送实现）：工具 send_sticker 与内核 send_message 的 sticker 参数都走这里。
      * target 只认会话键；每轮上限 / 主动接话条数上限都在这里判，避免两套计数。
      */
-    async function sendStickerTo(target, query = '', turnCtx = null) {
+    async function sendStickerTo(target, query = '', turnCtx = null, signal) {
+      if (cfg.enabled === false) return { ok: false, reason: '表情包功能未启用' }
       if (!/^(group|private):\d{1,12}$/.test(String(target || ''))) return { ok: false, reason: `target 格式不对: ${target}` }
       const turn = turnCtx || bot.currentTurn(target)
+      const free = bot.shared?.freeTime?.active(turn) === true
+      if (signal?.aborted || turn?._finished || (turn?.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
       const cap = maxPerTurn()
-      if ((turn?.stickersSent || 0) >= cap) return { ok: false, reason: `这轮已经发过 ${turn.stickersSent} 张了（每轮上限 ${cap}）` }
+      if (!free && (turn?.stickersSent || 0) >= cap) return { ok: false, reason: `这轮已经发过 ${turn.stickersSent} 张了（每轮上限 ${cap}）` }
       const hit = await pick(query)
       if (!hit.ok) return hit
+      if (cfg.enabled === false || signal?.aborted || turn?._finished || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
+        return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
+      }
+      if (free) {
+        const budget = bot.shared.freeTime.claim(turn, 'sticker')
+        if (!budget.ok) return budget
+      }
       // 说明文字原样交给内核（脱敏 / CQ 转义是 sendMedia → deliver 的事，插件不写第二份）
       await bot.sendMedia(target, cqImage(hit.path), '')
       if (turn) turn.stickersSent = (turn.stickersSent || 0) + 1
@@ -404,7 +414,7 @@ export default {
       return { ok: true, target, pick: { id: hit.id, tags: hit.tags, untagged: hit.untagged } }
     }
     // 内核 send_message 的 sticker 参数通过这个共享槽拿到"挑图 + 发送"（插件没启用时就没人注册 → 内核如实报）
-    bot.shared.stickerSend = ({ target, query, turnCtx }) => sendStickerTo(target, query, turnCtx)
+    bot.shared.stickerSend = ({ target, query, turnCtx, signal }) => sendStickerTo(target, query, turnCtx, signal)
 
     bot.registerTool('send_sticker', {
       description: '从群里攒下来的表情包库里挑一张发出去（库里的图都是群里真实发过的，带标签）。'
@@ -412,18 +422,18 @@ export default {
         + 'query 给心情/关键词（「无语」「夸人」「震惊」）或 `#12` 点名；什么都不给 = 真随机挑一张；同一张反复用没问题。'
         + '关键词没命中会随便给你一张；只有点名没找到才返回 ok:false —— 那时别改发别的图，也别在正文里解释。'
         + '提示里出现 `[表情:…]` 就发，不必贴合当下语境。'
-        + '**最快的方式是不单独调本工具**：发正文时给 send_message 加 sticker:"关键词" 即可一并带出。一轮最多一张。',
+        + '**最快的方式是不单独调本工具**：发正文时给 send_message 加 sticker:"关键词" 即可一并带出。普通回话按每轮配置限制，自由时间只受短时发送预算限制。',
       // DSH `defineTool` 的 parameters 是**扁平**的「属性名 → 值 schema」映射（不是 JSON Schema 的
       // `{type:'object',properties}`）；required 写在属性上 `required: true`。
       parameters: {
         query: { type: 'string', description: '关键词/心情（如「无语」「猫」「夸人」），或 `#12` 点名编号；不传 = 随便挑一张' },
         text: { type: 'string', description: '随图发的一句文字，一般不用给' },
       },
-      async execute(args) {
+      async execute(args, exec) {
         const turn = bot.currentTurn()
         const target = turn?.chatKey
         if (!target) return { ok: false, reason: '没有进行中的会话（send_sticker 只能在回话轮里用）' }
-        return sendStickerTo(target, args?.query ?? args?.mood ?? '', turn)
+        return sendStickerTo(target, args?.query ?? args?.mood ?? '', turn, exec?.signal)
       },
     })
 

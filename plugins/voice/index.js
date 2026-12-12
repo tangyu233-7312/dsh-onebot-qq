@@ -9,7 +9,7 @@
  * 模型预设和手动参数共同决定推理配置，不将单首歌的调参当作通用上限。
  * 翻唱默认启用自动音高防错，支持原始模式回退；说话不启用，和声等失真仍需听感验证。
  *
- * 状态位置：`bot.state.get(chatKey)._scratch['voice:...']`（契约纪律：不开全局 Map）。
+ * 轮次计数保存在可信 TurnContext，用户点歌冷却保存在 ChatState；自由时间预算由内核共享管理。
  */
 
 import { execFile, execFileSync } from 'node:child_process'
@@ -623,7 +623,10 @@ export default {
       || String(bot.credentials?.mimoTts || bot.core?.credentials?.mimoTts || '').trim()
 
     /** 音频 → silk → 发出去。 */
-    async function sendAsVoice(target, audioPath, caption = '') {
+    async function sendAsVoice(target, audioPath, caption = '', { signal, turn, free = false } = {}) {
+      const cancelled = () => signal?.aborted || turn?._finished
+        || (free && bot.shared?.freeTime?.active(turn) !== true)
+      if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消' }
       const dir = tmp()
 
       // ① 配了 PC 算力网关就只让 PC 转 silk；任何失败都明确返回。
@@ -660,6 +663,7 @@ export default {
       }
       if (!r.ok) return { ok: false, reason: `转语音失败：${r.reason}` }
       try {
+        if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消，未发送' }
         await bot.sendMedia(target, cqMedia('record', r.silk), caption || '')
         return { ok: true, seconds: r.seconds, bytes: r.bytes }
       } catch (e) {
@@ -914,101 +918,109 @@ export default {
         text: { type: 'string', description: '要念的话（可带 (情绪) / [音效] 标签）', required: true },
         caption: { type: 'string', description: '随语音附一句文字，一般不用给' },
       },
-      async execute(args) {
+      async execute(args, exec) {
         if (!ttsOn()) return { ok: false, reason: '语音输出没开' }
         const turn = bot.currentTurn()
         const target = turn?.chatKey
         if (!target) return { ok: false, reason: '没有进行中的会话' }
         const cap = Math.max(0, Number(cfg().ttsPerTurn))
         if (cap <= 0) return { ok: false, reason: '配置不允许主动发语音，用文字说' }
-        const scratch = scratchOf(bot, target)
-        const sent = Number(scratch['voice:spoke']) || 0
-        if (sent >= cap) return { ok: false, reason: `这轮已经发过 ${sent} 条语音了（上限 ${cap}）` }
-        if (turn.wakeKind === 'proactive' && (Number(turn.proactiveMessages) || 0) >= 2) {
+        const free = bot.shared?.freeTime?.active(turn) === true
+        if (exec?.signal?.aborted || turn._finished || (turn.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次语音已取消' }
+        const sent = Number(turn.voiceSpoke) || 0
+        if (!free && sent >= cap) return { ok: false, reason: `这轮已经发过 ${sent} 条语音了（上限 ${cap}）` }
+        if (!free && turn.wakeKind === 'proactive' && (Number(turn.proactiveMessages) || 0) >= 2) {
           return { ok: false, reason: '主动接话这轮已经发满 2 条了' }
         }
-
-        const r = await makeSpeech(args?.text ?? '')
-        if (!r.ok) { log.warn(`[语音] 合成失败（降级为文字）: ${r.reason}`); return r }
-        const s = await sendAsVoice(target, r.audio, args?.caption || '')
-        fsp.unlink(r.audio).catch(() => {})
-        if (!s.ok) return s
-        scratch['voice:spoke'] = sent + 1
-        if (turn.wakeKind === 'proactive') {
-          turn.proactiveMessages = (Number(turn.proactiveMessages) || 0) + 1
+        if (free) {
+          const budget = bot.shared.freeTime.claim(turn, 'tts')
+          if (!budget.ok) return budget
         }
-        log.info(`[语音] 发出 ${s.seconds}s / ${s.bytes}B → ${target}`)
-        return { ok: true, target, seconds: s.seconds }
+        // 先占用本轮位置，避免并行合成绕过次数限制；失败只归还轮次，资源预算不退。
+        turn.voiceSpoke = sent + 1
+        let delivered = false
+        try {
+          const r = await makeSpeech(args?.text ?? '')
+          if (!r.ok) { log.warn(`[语音] 合成失败（降级为文字）: ${r.reason}`); return r }
+          const s = await sendAsVoice(target, r.audio, args?.caption || '', { signal: exec?.signal, turn, free })
+          fsp.unlink(r.audio).catch(() => {})
+          if (!s.ok) return s
+          delivered = true
+          if (!free && turn.wakeKind === 'proactive') turn.proactiveMessages = (Number(turn.proactiveMessages) || 0) + 1
+          log.info(`[语音] 发出 ${s.seconds}s / ${s.bytes}B → ${target}`)
+          return { ok: true, target, seconds: s.seconds }
+        } finally {
+          if (!delivered) turn.voiceSpoke = Math.max(0, (Number(turn.voiceSpoke) || 0) - 1)
+        }
       },
     })
 
     // ── 工具 ②：唱歌 ─────────────────────────────────────────
     bot.registerTool('sing', {
-      description: '有人点歌（「唱首 X」「来一段 X」）时用：从曲库找这首歌，把原唱的人声换成角色音色、'
+      description: '有人点歌（「唱首 X」「来一段 X」）或自由时间里自己想唱时用：从曲库找这首歌，把原唱的人声换成角色音色、'
         + '保留原伴奏，发成语音消息。传歌名即可（可以只说一部分，会自动匹配）。'
-        + '**转换要 40~90 秒**，所以先说一句「本鱼去准备啦」再调，别让群里干等。'
+        + '**转换要 40~90 秒**，有人等你时可以先说一句准备中；自由时间不要求逐次预告或汇报。'
         + '曲库里没有就如实说没有、并说可以让人把音频丢进曲库，**绝不要谎称唱了，'
         + '也不要用 TTS 念歌词冒充唱歌**。返回 ok:false 时把原因用人话说出来。',
       parameters: {
         song: { type: 'string', description: '歌名（可带歌手名，只说一部分也能匹配）。如果对方给的是 BV 号或 B 站链接，**把整串原样传进来**（如 BV1qq6ZYNEj3 或 https://www.bilibili.com/video/BVxxx）—— 那是最准的输入，别自己提炼成歌名', required: true },
       },
-      async execute(args) {
+      async execute(args, exec) {
         if (!singOn()) return { ok: false, reason: '唱歌功能没开' }
         const turn = bot.currentTurn()
         const target = turn?.chatKey
         if (!target) return { ok: false, reason: '没有进行中的会话' }
         const scratch = scratchOf(bot, target)
+        const free = bot.shared?.freeTime?.active(turn) === true
+        if (exec?.signal?.aborted || turn._finished || (turn.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次唱歌已取消' }
+        const who = Number(turn.senderQq ?? turn.voiceRequesterQq) || 0
+        const masterFree = !free && turn.isMaster === true && cfg().singMasterFree !== false
+        const cap = Math.max(0, Number(cfg().singPerTurn))
+        if (free && cap <= 0) return { ok: false, reason: '配置不允许主动唱歌' }
+        const sang = Number(turn.voiceSang) || 0
 
-        // 谁在点歌（由 before-turn 记下）。拿不到就按「非主人」处理 —— 宁可严一点，也别让陌生人绕过冷却。
-        const who = scratch['voice:who'] || {}
-        const adminQq = Number(bot.core?.adminQq || bot.cfg?.adminQq || 0)
-        const isMaster = !!who.isMaster || (!!adminQq && Number(who.qq) === adminQq)
-        const masterFree = isMaster && cfg().singMasterFree !== false
-
-        if (!masterFree) {
+        if (!free && !masterFree) {
           // ① 轮次上限
-          const cap = Math.max(0, Number(cfg().singPerTurn))
           if (cap <= 0) return { ok: false, reason: '配置不允许主动唱歌' }
-          const sang = Number(scratch['voice:sang']) || 0
           if (sang >= cap) return { ok: false, reason: `这轮已经唱过 ${sang} 首了（上限 ${cap}）` }
 
           // ② 按「用户 + 会话」计时冷却
           const cdMin = Math.max(0, Number(cfg().singCooldownMin ?? 10))
-          const cdKey = `voice:singCd:${who.qq || 'unknown'}`
+          const cdKey = `voice:singCd:${who || 'unknown'}`
           const until = Number(scratch[cdKey]) || 0
           if (cdMin > 0 && until > Date.now()) {
             const left = Math.ceil((until - Date.now()) / 60000)
             return { ok: false, reason: `刚唱过啦，本鱼歇会儿…再等 ${left} 分钟` }
           }
         }
-
-        const r = await makeSong(args?.song ?? '')
-        if (!r.ok) { log.warn(`[唱歌] ${r.reason}`); return r }
-        const s = await sendAsVoice(target, r.audio, '')
-        fsp.unlink(r.audio).catch(() => {})
-        if (!s.ok) return s
-        scratch['voice:sang'] = (Number(scratch['voice:sang']) || 0) + 1
-        // 只有非主人需要记冷却（主人豁免）
-        if (!(isMaster && cfg().singMasterFree !== false)) {
-          const cdMin = Math.max(0, Number(cfg().singCooldownMin ?? 10))
-          if (cdMin > 0) scratch[`voice:singCd:${who.qq || 'unknown'}`] = Date.now() + cdMin * 60_000
+        if (free) {
+          const budget = bot.shared.freeTime.claim(turn, 'sing')
+          if (!budget.ok) return budget
         }
-        log.info(`[唱歌] 《${r.name}》 ${s.seconds}s / ${s.bytes}B / 转换${r.ms}ms → ${target}`)
-        return { ok: true, target, song: r.name, seconds: s.seconds, convertMs: r.ms }
+        turn.voiceSang = sang + 1
+        let delivered = false
+        try {
+          const r = await makeSong(args?.song ?? '')
+          if (!r.ok) { log.warn(`[唱歌] ${r.reason}`); return r }
+          const s = await sendAsVoice(target, r.audio, '', { signal: exec?.signal, turn, free })
+          fsp.unlink(r.audio).catch(() => {})
+          if (!s.ok) return s
+          delivered = true
+          if (!free && !masterFree) {
+            const cdMin = Math.max(0, Number(cfg().singCooldownMin ?? 10))
+            if (cdMin > 0) scratch[`voice:singCd:${who || 'unknown'}`] = Date.now() + cdMin * 60_000
+          }
+          log.info(`[唱歌] 《${r.name}》 ${s.seconds}s / ${s.bytes}B / 转换${r.ms}ms → ${target}`)
+          return { ok: true, target, song: r.name, seconds: s.seconds, convertMs: r.ms }
+        } finally {
+          if (!delivered) turn.voiceSang = Math.max(0, (Number(turn.voiceSang) || 0) - 1)
+        }
       },
     })
 
-    // ── 记下「这轮是谁在说话」────────────────────────────────
-    //   契约的 TurnContext 里没有 sender，工具 execute 也拿不到 ev；
-    //   而内核按 chatKey 串行（state.serialize），所以存在本轮 scratch 里是安全的。
-    //   唱歌的「主人豁免 + 别人的冷却」全靠这个。
+    // 随已消费输入绑定请求者，后来的消息准备不能改写正在运行工具的身份。
     bot.on('before-turn', (ev) => {
-      const scratch = scratchOf(bot, ev.chatKey)
-      scratch['voice:who'] = {
-        qq: Number(ev.sender?.qq) || 0,
-        isMaster: !!ev.sender?.isMaster,
-        at: Date.now(),
-      }
+      ev._scratch.turnExtras = { ...(ev._scratch.turnExtras || {}), voiceRequesterQq: Number(ev.sender?.qq) || 0 }
     })
 
     // ── 明确引用的音频入库：内核order50核实同会话后才读文件 ──
@@ -1057,9 +1069,14 @@ export default {
         const text = String(out?.text || '').trim()
         const target = out?.target
         if (!text || !target) return
+        const turn = out?.turnCtx || bot.currentTurn?.()
+        const free = bot.shared?.freeTime?.active(turn) === true
+        if (turn?.awakeEpoch && !free) return
+        if (free && !(Number(cfg().ttsPerTurn) > 0)) return
+        if (free && !bot.shared.freeTime.claim(turn, 'tts').ok) return
         const r = await makeSpeech(text)
         if (!r.ok) { log.warn(`[语音] 自动朗读跳过：${r.reason}`); return }
-        const s = await sendAsVoice(target, r.audio, '')
+        const s = await sendAsVoice(target, r.audio, '', { turn, free })
         fsp.unlink(r.audio).catch(() => {})
         if (s.ok) log.info(`[语音] 自动朗读 ${s.seconds}s → ${target}`)
       } catch (e) {
