@@ -1,4 +1,3 @@
-import { createTurnContext } from '../contracts.js'
 import { createAwakeCoordinator } from './awake-coordinator.js'
 import { beginAwakeInputState, buildAwakePrompt } from './awake-input.js'
 
@@ -7,7 +6,7 @@ const FREE_TIME = '自由时间已开启。可以随兴趣观察、翻群、阅�
   + '只有决定结束自由时间才写最终正文。执行具体人类请求时，工具request_id可填写已看到的消息ID；不填按自主行动处理。'
 
 /** The host keeps running one turn; this layer controls only QQ message admission. */
-export function createAwakeRuntime({ ctx, kernel, dsh, state, pipeline, config, enabled,
+export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabled,
   admit, replay, retain, releasePending, log = console }) {
   const steps = new Map()
   const finishes = new Map()

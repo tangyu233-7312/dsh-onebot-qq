@@ -287,12 +287,8 @@ test('同群不同DSH会话不继承持续代次，原会话仍可绑定', async
   assert.equal(h.coordinator.isActive('session-a'), true)
 })
 
-test('跨批材料去重只在提交确认后推进，重建协调器不恢复旧活动', async t => {
+test('重建协调器不恢复旧活动', async t => {
   const h = setup(t)
-  assert.equal(h.coordinator.delta('session-a', 'persona', { version: 1 }), true)
-  h.coordinator.commitDelta('session-a', 'persona', { version: 1 })
-  assert.equal(h.coordinator.delta('session-a', 'persona', { version: 1 }), false)
-  assert.equal(h.coordinator.delta('session-a', 'persona', { version: 2 }), true)
   const turn = { chatKey: 'group:20001', sessionId: 'session-a' }
   h.coordinator.bindTurn(turn)
   assert.equal(turn.awakeEpoch, h.coordinator.epoch('session-a'))

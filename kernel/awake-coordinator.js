@@ -132,7 +132,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
       startedAt: now(), active: true, reason: '', head: 1, tail: 0, queued: 0,
       admitted: 0, consumed: 0, tailTask: Promise.resolve(), waiters: new Set(),
       abort: new AbortController(), pendingBatch: null, lastStep: null,
-      inflight: new Map(), deltas: new Map(), context: Object.create(null), ended: false,
+      inflight: new Map(), context: Object.create(null), ended: false,
     }
     persist(entry)
     bySession.set(entry.sessionId, entry)
@@ -401,31 +401,17 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     return turn
   }
 
-  function delta(sessionId, key, value) {
-    const entry = find(sessionId)
-    return !entry || entry.deltas.get(String(key)) !== JSON.stringify(value)
-  }
-
-  function commitDelta(sessionId, key, value) {
-    const entry = find(sessionId)
-    if (entry) {
-      entry.deltas.set(String(key), JSON.stringify(value))
-      while (entry.deltas.size > 256) entry.deltas.delete(entry.deltas.keys().next().value)
-    }
-  }
-
   async function close() {
     stopped = true
     await Promise.all([...bySession.keys()].map(sessionId => finish(sessionId, { reason: 'unload' })))
   }
 
   return {
-    start, capture, flush, wait, finish, turnEnd, acknowledge, markConsumed: acknowledge, discardAdmission,
+    start, capture, flush, wait, finish, turnEnd, acknowledge, discardAdmission,
     cancel: sessionId => finish(sessionId, { reason: 'cancelled' }), close, snapshot, bindTurn,
     isActive: value => !stopped && !!find(value)?.active,
     isWaiting: value => !!find(value)?.waiters.size,
     epoch: value => find(value)?.epoch || '',
     state: value => find(value)?.context || null,
-    delta, commitDelta,
   }
 }

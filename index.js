@@ -1561,7 +1561,7 @@ export async function apply(ctx, bundleConfig = {}) {
     await runTurn(base)
   })
 
-  awake = createAwakeRuntime({ ctx, kernel, dsh, state, pipeline, config: freeTimeConfig, enabled: freeTimeEnabled, log,
+  awake = createAwakeRuntime({ ctx, kernel, state, pipeline, config: freeTimeConfig, enabled: freeTimeEnabled, log,
     retain: sid => {
       const turn = kernel.turnBySession.get(sid)
       if (turn) { holdTurnSession(sid, turn); holdActiveTurn(turn.chatKey, turn) }
