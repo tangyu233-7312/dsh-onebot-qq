@@ -27,6 +27,7 @@ import { createRequire } from 'node:module'
 import crypto from 'node:crypto'
 import { createConversationWindow } from './kernel/conversation-window.js'
 import { createQQWebLookupPolicy, webLookupHint } from './kernel/web-lookup-policy.js'
+import { compactQQSystemPrompt } from './kernel/system-prompt-policy.js'
 import { admitVideoToolImages, renderVideoToolOutput } from './kernel/video-tool-output.js'
 
 import { CONTRACT_VERSION, STAGES, withDefaults, createEvent, createTurnContext, isMasterPrivate } from './contracts.js'
@@ -240,6 +241,7 @@ export async function apply(ctx, bundleConfig = {}) {
   const { dataDir, configPath } = loaded
   let raw = loaded.raw
   let runtime = loaded.runtime
+  const prefix = String(runtime.toolPrefix || 'mcp__qq__')
   /**
    * 提示词渲染器（2026-11-29）：**所有**注入给模型的文案都从这里取。
    *   · 每次调用现读 `runtime` —— 控制台「提示词」页保存后热重载，下一步就生效，不用重启；
@@ -1104,7 +1106,6 @@ export async function apply(ctx, bundleConfig = {}) {
 
   // ── 原生工具注册：必须 inject 后再注册（受限 ctx 的坑，见文件头纪律 3） ──
   // runIsolatedTask 创建的一次性维护会话只产出文字，所有 QQ 工具在入口统一拒绝。
-  const prefix = String(runtime.toolPrefix || 'mcp__qq__')
   ctx.inject(['tools', 'attachments'], (child) => {
     const tools = child.tools
     child.on('tools/execute', (exec, next) => qqWebLookup.execute(exec, next))
@@ -1196,6 +1197,23 @@ export async function apply(ctx, bundleConfig = {}) {
       }
     }
     log.info(`已注册 ${kernel.toolDefs.size} 个原生工具（前缀 ${prefix}）`)
+  })
+  ctx.inject(['agentPresets'], (child) => {
+    const presets = child.get('agentPresets')
+    child.on('system-prompt/assemble', async (_assembly, context, next) => {
+      const assembly = await next()
+      const agent = context?.agent
+      if (!agent?.ctx || presets?.composedPreset?.(agent.ctx) !== 'qq-chat') return assembly
+      // 借用本轮已解析的集合；宿主负责 resolve/dispose，waterfall 此时尚无 assembly.tools。
+      const tools = [...(context.toolSet?.view(context.scope ?? agent)?.values() ?? [])]
+      const sessionId = String(agent.session?.id || '')
+      return compactQQSystemPrompt(assembly, {
+        toolPrefix: prefix, tools,
+        taskScope: kernel.scopedSessions.get(sessionId),
+        maintenance: kernel.maintSessionIds.has(sessionId),
+        personaRevisionEnabled: kernel.plugins.find(plugin => plugin.id === 'persona-version')?.cfg.enabled !== false,
+      })
+    }, { prepend: true })
   })
 
   // ── 轮次上下文：绑定到 DSH 的 turn/start → turn/end ─────────
