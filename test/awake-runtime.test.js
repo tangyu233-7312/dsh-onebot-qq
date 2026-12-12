@@ -256,6 +256,8 @@ test('持续会话到期闹钟使用受限独立任务并保留原目标和取�
     { agent: { session: { id: req.sessionId } } })
   await assert.rejects(execute('start_awake', {}), /只允许/)
   await assert.rejects(execute('browse_groups', {}), /只允许/)
+  await assert.rejects(h.ctx.dispatchTool('web_search', { query: '提醒不应联网' },
+    { agent: { session: { id: req.sessionId } } }), /提醒会话只允许/)
   await execute('send_message', { target: 'private:' + ADMIN_QQ, text: '喝水时间到了' })
   assert.equal(h.sent.at(-1).target, 'group:' + GROUP_ID)
   assert.match(h.sent.at(-1).wire, /CQ:at,qq=10001/)

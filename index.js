@@ -1130,7 +1130,7 @@ export async function apply(ctx, bundleConfig = {}) {
       const name = String(exec.name || '').replace(/^.*__/, '')
       if (String(exec.name || '').startsWith(prefix) && scope.tools.has(name)) return
       const budget = scope.external
-      if (!budget.names.has(name)) return '观看会话仅允许报告、跳过、查看状态及 web_search / web_fetch 补查'
+      if (!budget.names.has(name)) return budget.deniedReason || '观看会话仅允许报告、跳过、查看状态及 web_search / web_fetch 补查'
       const token = exec.token || exec.callId
       if (budget.calls.has(token)) return
       if (budget.used >= budget.maxCalls) return '本视频补查次数已用完；保留不确定处，提交感想或跳过'
@@ -1629,7 +1629,9 @@ export async function apply(ctx, bundleConfig = {}) {
       agentPreset: runtime.dsh.agentPreset || 'qq-chat' })
     const sid = String(created.sessionId)
     kernel.scopedSessions.set(sid, { label: '自由时间到期提醒',
-      tools: new Set(['read_persona', 'send_message', 'speak']) })
+      tools: new Set(['read_persona', 'send_message', 'speak']),
+      external: { names: new Set(), calls: new Set(), inFlight: new Set(), used: 0, maxCalls: 0,
+        deniedReason: '提醒会话只允许读取人设及向原会话发送提醒' } })
     ev._scratch.sessionOverride = sid
     let timer
     const off = dsh.onTurnEnd(sid, () => {
