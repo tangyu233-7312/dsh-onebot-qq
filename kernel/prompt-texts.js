@@ -392,7 +392,7 @@ export const PROMPT_TEXT_DEFS = [
     section: '视频',
     label: '链接视频 · 额度用完（按人）',
     vars: [],
-    hint: '这个人今天的看视频额度用完了，它要说的那句由下面「额度用完」模板包起来。',
+    hint: '这个人最近一小时的看视频额度用完了，由下面「额度用完」模板引用。',
     default: '你看太多视频啦',
   },
   {
@@ -400,8 +400,8 @@ export const PROMPT_TEXT_DEFS = [
     section: '视频',
     label: '链接视频 · 额度用完（按群）',
     vars: [],
-    hint: '这个群今天的额度用完了。',
-    default: '这群今天看太多视频啦',
+    hint: '这个群最近一小时的看视频额度用完了。',
+    default: '这群最近一小时看太多视频啦',
   },
   {
     id: 'videoLink.quotaFail',

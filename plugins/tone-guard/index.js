@@ -29,6 +29,7 @@
  */
 
 import path from 'node:path'
+import { migrateTimeoutConfig, timeoutField, timeoutMs as timeoutInMs } from '../../kernel/plugin-timeout.js'
 import { readJsonFile, writeJsonFileSync } from '../../platform/atomic.js'
 
 const TITLE = '语气守卫'
@@ -84,13 +85,6 @@ function idList(v) {
     return Object.entries(v).filter(([, on]) => on === true).map(([k]) => String(k).trim()).filter(Boolean)
   }
   return []
-}
-
-/** 面板单位是「秒」；也兼容有人直接写毫秒（>=1000 当毫秒用）。 */
-function secsToMs(v, defSec, minMs, maxMs) {
-  const n = Number(v)
-  const sec = Number.isFinite(n) && n > 0 ? (n >= 1000 ? n / 1000 : n) : defSec
-  return Math.min(maxMs, Math.max(minMs, Math.round(sec * 1000)))
 }
 
 const minsToMs = (v, defMin) => {
@@ -264,6 +258,7 @@ export default {
   id: 'tone-guard',
   title: TITLE,
   order: 17,
+  migrateConfig: migrateTimeoutConfig,
 
   configSchema: {
     info: {
@@ -317,9 +312,9 @@ export default {
         + '不是合法 JSON 会记一行日志并忽略（不影响判定）。',
     },
     timeoutMs: {
-      type: 'int', unit: '秒', default: 6, min: 1, max: 30, group: TITLE, section: '判定接口', label: '判定超时',
+      ...timeoutField, default: 6, max: 30, group: TITLE, section: '判定接口', label: '判定超时',
       hint: '超了就当这次没判（照常按人设回话），不会因为判定卡住就不理人。'
-        + '默认 6 秒：这是每轮回话前多等的最坏时间，别调太大。',
+        + '默认 6 秒，少于 3 秒按 3 秒处理。',
     },
     maxTokens: {
       type: 'int', default: 64, min: 16, max: 512, group: TITLE, section: '判定接口', label: '判定最大输出',
@@ -607,7 +602,7 @@ export default {
       const system = String(c.judgePrompt || '').trim() || defaultJudgePromptText()
       const prompt = buildCaseText(inp)
       const maxTokens = Math.max(16, Math.min(512, Number(c.maxTokens) || 64))
-      const timeoutMs = secsToMs(c.timeoutMs, 6, 3000, 60000)
+      const timeoutMs = Math.min(60000, Math.max(3000, timeoutInMs(c.timeoutMs, 6)))
       const t0 = Date.now()
       let r
       if (ep.mode === 'custom') {

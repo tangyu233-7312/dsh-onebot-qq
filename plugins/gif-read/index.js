@@ -6,6 +6,7 @@
  * 复用 video-read 的侧车 /read 接口；ffmpeg 仍由侧车负责。
  */
 import fs from 'node:fs'
+import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
 
@@ -58,6 +59,7 @@ export default {
   id: 'gif-read',
   title: '看 GIF 动图',
   order: 43,
+  migrateConfig: migrateTimeoutConfig,
 
   configSchema: {
     enabled: {
@@ -97,7 +99,7 @@ export default {
       hint: '超过这个时长就降级为普通图片，避免异常长动画占用侧车。',
     },
     timeoutMs: {
-      type: 'int', default: 60, unit: '秒', scale: 1000, min: 5, max: 300,
+      ...timeoutField, default: 60, min: 5, max: 300,
       group: '文件与图片', section: '群里的 GIF 动图', label: '等待侧车的超时',
       hint: '默认 60 秒；GIF 较大或帧数较多时可适当增加。',
     },
@@ -111,11 +113,6 @@ export default {
   setup(bot) {
     const cfg = () => bot.cfg || {}
     const sidecarUrl = () => String(cfg().sidecarUrl || '').trim()
-    const timeoutMs = () => {
-      const n = Number(cfg().timeoutMs)
-      if (!Number.isFinite(n) || n <= 0) return 60_000
-      return n >= 1000 ? Math.round(n) : Math.round(n * 1000)
-    }
 
     // 图片加载器已完成一次溯源/下载，并在缩图前保存原始 GIF。
     bot.shared.readIncomingGif = async (ev, { file, bytes, name, cache, hash, history, frameLimit }) => {
@@ -146,7 +143,8 @@ export default {
             frames, framesLong: frames, framesSplitSec: 600,
             maxSide: params.maxSide, maxSeconds: params.maxSeconds,
           }),
-          signal: AbortSignal.timeout(history ? Math.min(timeoutMs(), Math.max(1, Math.ceil(history.timeoutMs))) : timeoutMs()),
+          signal: AbortSignal.timeout(Math.min(timeoutMs(cfg().timeoutMs, 60),
+            history ? Math.max(1, Math.ceil(history.timeoutMs)) : Infinity)),
         })
         data = await res.json()
       } catch (e) {

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { startSidecar } from './sidecar-fixture.mjs'
 import { renderPromptText } from '../kernel/prompt-texts.js'
 import videoRead from '../plugins/video-read/index.js'
+import videoLink from '../plugins/video-link-read/index.js'
 
 test('HTTP /read 根据实际时长选帧数，遵守阈值和硬上限', async t => {
   const s = await startSidecar(t)
@@ -43,11 +44,12 @@ test('HTTP /read 对 QQ 直链下载和复用同样执行真实时长上限，�
 test('两个视频插件把配置传至侧车，秒/旧毫秒超时均能用于真实请求', async t => {
   for (const [id, defaultTimeout] of [['video-read', 180000], ['video-link-read', 240000]]) {
     const plugin = (await import('../plugins/' + id + '/index.js')).default
-    for (const [timeoutMs, expected] of [[undefined, defaultTimeout], [30, 30000], [180000, 180000]]) {
+    for (const [stored, expected] of [[{}, defaultTimeout], [{ timeoutMs: 30 }, 30000], [{ timeoutMs: 180000 }, 180000],
+      [{ timeoutMs: 1200, timeoutUnit: '秒' }, 1200000]]) {
       const hooks = {}, calls = [], deadlines = []
       const config = Object.fromEntries(Object.entries(plugin.configSchema).map(([k, v]) => [k, v.default]))
       Object.assign(config, { frames: 7, framesLong: 9, framesSplitSec: 500, perUserHour: 0, perGroupHour: 0, extras: false })
-      if (timeoutMs !== undefined) config.timeoutMs = timeoutMs
+      Object.assign(config, plugin.migrateConfig(stored))
       const timeout = AbortSignal.timeout
       t.mock.method(AbortSignal, 'timeout', ms => { deadlines.push(ms); return timeout(ms) })
       t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -67,10 +69,56 @@ test('两个视频插件把配置传至侧车，秒/旧毫秒超时均能用于�
       const request = calls.find(c => c.frames)
       assert.ok(request, id + ' 应提交 /read')
       assert.deepEqual([request.frames, request.framesLong, request.framesSplitSec], [7, 9, 500], id)
-      assert.ok(deadlines.includes(expected), id + ' timeout=' + timeoutMs)
+      assert.ok(deadlines.includes(expected), id + ' timeout=' + stored.timeoutMs)
       t.mock.restoreAll()
     }
   }
+})
+
+test('附件与链接按聊天共用观看次数，失败释放并发占位，两入口上限各自生效', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000_000 })
+  const chats = new Map([['group:20001', {}], ['group:20002', {}]])
+  const frame = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'video-quota-')), 'frame.jpg')
+  fs.writeFileSync(frame, Buffer.from([0xff, 0xd8, 0xff, 0]))
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers()
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) {
+      entered.resolve()
+      await finish.promise
+      throw new Error('模拟侧车不可用')
+    }
+    return Response.json({ ok: true, frames: [{ path: frame, sec: 1 }] })
+  })
+  const setup = (plugin, perUserHour) => {
+    const hooks = {}
+    plugin.setup({ state: chats, shared: {}, onebot: {}, prompt: renderPromptText,
+      cfg: { sidecarUrl: 'http://127.0.0.1:3972', extras: false, perUserHour, perGroupHour: 2 },
+      log: { info() {}, warn() {}, debug() {} }, on: (stage, fn) => { hooks[stage] = fn } })
+    return async (qq, groupId = 20001) => {
+      const ev = { chatKey: `group:${groupId}`, groupId, isGroup: true, wake: { kind: 'at' }, sender: { qq },
+        rawSegments: [{ type: 'video', data: { url: 'https://multimedia.nt.qq.com.cn/fixture.mp4' } }],
+        text: 'BV1xx411c7mD', hint: [], imageParts: [], _scratch: {} }
+      await hooks['passive-tap']?.(ev)
+      await hooks['before-turn'](ev)
+      return ev.imageParts.length
+    }
+  }
+  const video = setup(videoRead, 2), link = setup(videoLink, 1)
+  const first = video(10001)
+  await entered.promise
+  assert.equal(await link(10001), 0)
+  assert.equal(calls, 1)
+  finish.resolve()
+  assert.equal(await first, 0)
+  assert.equal(await link(10001), 1, '失败后可重试')
+  assert.equal(await link(10001), 0, '链接达到个人上限')
+  assert.equal(await video(10001), 1, '附件仍有名额')
+  assert.equal(await link(10002), 0, '群内两次用完')
+  assert.equal(calls, 3)
+  assert.equal(await link(10001, 20002), 1, '不同群不共享额度')
+  t.mock.timers.tick(3600000)
+  assert.equal(await link(10001), 1, '一小时后可用')
 })
 
 for (const [pattern, expected] of [['AAB', 'AB'], ['ABA', 'ABA'], ['AAA', 'A'], ['A', 'A'], ['A?B', 'AB']]) {

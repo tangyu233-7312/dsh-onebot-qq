@@ -25,6 +25,8 @@
  *   ③ **不搬媒体**：只抽帧给模型看，不往群里发视频（那是 `link-parser` 的活，它开着就它干）。
  */
 import fs from 'node:fs'
+import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
+import { withVideoQuota } from '../../kernel/video-quota.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 
 const URL_RE = /https?:\/\/[^\s<>"'`，。；、！？（）【】《》「」]+/gi
@@ -98,31 +100,11 @@ function mediaTypeOf(buf) {
   return 'image/jpeg'
 }
 
-function quotaCheck(bot, chatKey, qq, perUserHour, perGroupHour) {
-  const st = bot.state?.get?.(chatKey) ?? {}
-  const scratch = (st._scratch ||= Object.create(null))
-  const slot = (scratch['video-read:quota'] ||= { users: new Map(), group: [] })
-  const now = Date.now()
-  const hourAgo = now - 3600_000
-  slot.group = slot.group.filter((t) => t > hourAgo)
-  for (const [k, arr] of slot.users) {
-    const kept = arr.filter((t) => t > hourAgo)
-    if (kept.length) slot.users.set(k, kept)
-    else slot.users.delete(k)
-  }
-  const mine = slot.users.get(Number(qq)) ?? []
-  if (perUserHour > 0 && mine.length >= perUserHour) return { ok: false, why: 'user', used: mine.length, max: perUserHour }
-  if (perGroupHour > 0 && slot.group.length >= perGroupHour) return { ok: false, why: 'group', used: slot.group.length, max: perGroupHour }
-  return {
-    ok: true,
-    commit() { mine.push(now); slot.users.set(Number(qq), mine); slot.group.push(now) },
-  }
-}
-
 export default {
   id: 'video-link-read',
   title: '看视频链接',
   order: 45,
+  migrateConfig: migrateTimeoutConfig,
 
   configSchema: {
     enabled: {
@@ -206,7 +188,7 @@ export default {
       hint: '超过就不看。默认 600 秒。',
     },
     timeoutMs: {
-      type: 'int', default: 240, unit: '秒', scale: 1000, group: '文件与图片', section: 'B站链接 · 时长与额度',
+      ...timeoutField, default: 240, group: '文件与图片', section: 'B站链接 · 时长与额度',
       label: '等侧车的超时',
       hint: '链接要现下载，比群文件慢，默认 240 秒。超时后链接照旧交给下游。',
     },
@@ -236,21 +218,6 @@ export default {
       subtitleMaxChars: Math.max(500, Math.min(20000, Number(cfg().subtitleMaxChars) || 6000)),
     })
     const urlOf = () => String(cfg().sidecarUrl || '').trim()
-    /**
-     * 等侧车的超时（毫秒）。
-     * ⚠️ 这里必须做兼容：控制台的 timeoutMs 是**子插件项**，
-     *    storedOf() 对非 core 项不做 scale 换算，所以配置里存的是**人话单位（秒）**：
-     *    schema 写 default: 240，面板显示 240 秒，存进去也是 240。
-     *    原代码直接当毫秒用 → Math.max(5000, 240) = 5 秒，比侧车实际耗时（6~12 秒）还短，
-     *    于是每次 QQ 短视频都被判「超时」，用户看到的是「看视频的服务没起来」
-     *    （2026-10-29 实测：侧车 6.2 秒出帧，插件 5 秒就放弃）。
-     *    口径与 gate-wake / imagegen / group-welcome 一致：>= 1000 当毫秒，否则当秒。
-     */
-    const timeoutMsOf = () => {
-      const n = Number(cfg().timeoutMs)
-      if (!Number.isFinite(n) || n <= 0) return 240 * 1000
-      return n >= 1000 ? Math.round(n) : Math.round(n * 1000)
-    }
 
     /**
      * 这条消息是不是"冲它来的"（=「只在被叫到时看」的判据）。
@@ -303,17 +270,16 @@ export default {
       bot.log.debug(`[看链接] 命中 ${hit.platform} ${hit.url.slice(0, 80)}（来源=${src}）`)
 
       // 额度（跟 video-read 共用一个槽）
-      const q = quotaCheck(bot, ev.chatKey, ev.sender?.qq,
-        Number(cfg().perUserHour ?? 0), Number(cfg().perGroupHour ?? 0))
-      if (!q.ok) {
+      return withVideoQuota(bot, ev, q => {
         bot.log.info(`[看链接] 额度用完（${q.why}：${q.used}/${q.max}）${ev.chatKey}`)
         if (cfg().tellOnFail !== false) {
           const why = bot.prompt(q.why === 'user' ? 'videoLink.quotaUser' : 'videoLink.quotaGroup')
           ev.hint.push(bot.prompt('videoLink.quotaFail', { why }))
         }
-        return
-      }
+      }, commit => readLink(ev, hit, commit))
+    })
 
+    async function readLink(ev, hit, commit) {
       const started = Date.now()
       let data = null
       try {
@@ -334,7 +300,7 @@ export default {
             maxSide: Number(cfg().maxSide) || 1024,
             maxSeconds: Number(cfg().maxSeconds) || 600,
           }),
-          signal: AbortSignal.timeout(timeoutMsOf()),
+          signal: AbortSignal.timeout(timeoutMs(cfg().timeoutMs, 240)),
         })
         data = await res.json()
       } catch (e) {
@@ -374,7 +340,7 @@ export default {
         return
       }
 
-      q.commit()
+      commit()
       const dur = Number(data.durationSec) || 0
       const mmss = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}`
       const title = String(data.title || '').trim()
@@ -436,6 +402,6 @@ export default {
           default: return '这视频我没看成…'
         }
       }
-    })
+    }
   },
 }

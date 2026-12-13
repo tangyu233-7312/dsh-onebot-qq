@@ -1024,6 +1024,7 @@ export async function apply(ctx, bundleConfig = {}) {
       title: String(entry.plugin.title || entry.id),
       order: Number(entry.plugin.order) || 100,
       configSchema: entry.plugin.configSchema || {},
+      migrateConfig: entry.plugin.migrateConfig,
       cfg: entry.cfg,
       disabled: entry.disabled,
       enabled: !entry.disabled && entry.cfg?.enabled !== false,

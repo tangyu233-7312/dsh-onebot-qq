@@ -725,6 +725,8 @@ function pluginEntries(kernel) {
         type: String(fdef.type || 'str'),
         label: fdef.label || field,
         unit: fdef.unit || '',
+        unitKey: fdef.unitKey,
+        migrateConfig: def.migrateConfig,
         scale: Number(fdef.scale) > 0 ? Number(fdef.scale) : 1,
         min: fdef.min,
         max: fdef.max,
@@ -763,7 +765,10 @@ function storedValue(entry, rawConfig = {}, kernel = {}) {
   if (entry.type === 'info') return undefined
   const raw = rawConfig || {}
   if (entry.kind === 'core') return getPath(raw, entry.configPath)
-  const inFile = getPath(raw, entry.configPath)
+  // 控制台读磁盘原件。带单位标记的字段与运行时复用同一个迁移钩子。
+  const inFile = entry.unitKey && entry.migrateConfig
+    ? entry.migrateConfig(raw.pluginConfig?.[entry.plugin])?.[entry.field]
+    : getPath(raw, entry.configPath)
   if (inFile !== undefined) return inFile
   // cfg 来的值**只在它是"用户真的设过"的时候**才算数：
   //   · 内核 buildPluginCfg 会把 schema 默认值套进 cfg（withDefaults），所以 cfg 里几乎总有值；
@@ -890,7 +895,10 @@ export function writeValue(kernel, key, value, rawConfig = {}) {
   }
   const panel = coercePanel(entry, value)
   const stored = storedOf(entry, panel)
-  if (isPlainObject(rawConfig)) setPath(rawConfig, entry.configPath, stored)
+  if (isPlainObject(rawConfig)) {
+    setPath(rawConfig, entry.configPath, stored)
+    if (entry.unitKey) setPath(rawConfig, ['pluginConfig', entry.plugin, entry.unitKey], entry.unit)
+  }
   return { key, value: panel, stored, configPath: entry.configPath }
 }
 

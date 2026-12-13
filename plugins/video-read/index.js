@@ -26,6 +26,8 @@
  * 状态（额度窗口）进 `bot.state.get(chatKey)._scratch`，遵守契约：插件不开全局 Map。
  */
 import fs from 'node:fs'
+import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
+import { withVideoQuota } from '../../kernel/video-quota.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
 import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
@@ -133,28 +135,6 @@ function mediaTypeOf(buf) {
   return 'image/jpeg'
 }
 
-/** 本线额度窗口（一小时滑窗），返回 { ok, used, max } */
-function quotaCheck(bot, chatKey, qq, perUserHour, perGroupHour) {
-  const st = bot.state?.get?.(chatKey) ?? {}
-  const scratch = (st._scratch ||= Object.create(null))
-  const slot = (scratch['video-read:quota'] ||= { users: new Map(), group: [] })
-  const now = Date.now()
-  const hourAgo = now - 3600_000
-  slot.group = slot.group.filter((t) => t > hourAgo)
-  for (const [k, arr] of slot.users) {
-    const kept = arr.filter((t) => t > hourAgo)
-    if (kept.length) slot.users.set(k, kept)
-    else slot.users.delete(k)
-  }
-  const mine = slot.users.get(Number(qq)) ?? []
-  if (perUserHour > 0 && mine.length >= perUserHour) return { ok: false, why: 'user', used: mine.length, max: perUserHour }
-  if (perGroupHour > 0 && slot.group.length >= perGroupHour) return { ok: false, why: 'group', used: slot.group.length, max: perGroupHour }
-  return {
-    ok: true,
-    commit() { mine.push(now); slot.users.set(Number(qq), mine); slot.group.push(now) },
-  }
-}
-
 /** 该不该在这一轮看（唤醒方式 + 配置） */
 function shouldLook(ev, cfg) {
   if (!ev?.wake) return false
@@ -167,6 +147,7 @@ export default {
   id: 'video-read',
   title: '看视频',
   order: 44,
+  migrateConfig: migrateTimeoutConfig,
 
   configSchema: {
     enabled: {
@@ -229,15 +210,14 @@ export default {
       hint: '超过就不看（回一句"太长了"）。默认 600 秒 = 10 分钟；直播回放别碰。',
     },
     timeoutMs: {
-      type: 'int', default: 180, unit: '秒', scale: 1000, group: '文件与图片', section: '群里的视频 · 时长与额度',
+      ...timeoutField, default: 180, group: '文件与图片', section: '群里的视频 · 时长与额度',
       label: '等侧车的超时',
       hint: '超过就放弃这一轮。链接要现下，比群文件慢，默认 180 秒。',
     },
     perUserHour: {
       type: 'int', default: 0, min: 0, max: 100, group: '文件与图片', section: '群里的视频 · 时长与额度',
       label: '每人每小时最多看几个（0 = 不限）',
-      hint: '默认 **0 = 不限制** —— 你没让人把旧机器人的额度搬过来，所以不默认打开。'
-        + '想防刷就设 5；一旦设了，「看视频链接」会自动沿用同一个数（两个插件共用一份额度，不各算各的）。',
+      hint: '默认 0 不限制。附件和 B 站链接共用最近一小时的观看次数，两处上限分别设置。',
     },
     perGroupHour: {
       type: 'int', default: 0, min: 0, max: 500, group: '文件与图片', section: '群里的视频 · 时长与额度',
@@ -255,21 +235,6 @@ export default {
   setup(bot) {
     const cfg = () => bot.cfg || {}
     const urlOf = () => String(cfg().sidecarUrl || '').trim()
-    /**
-     * 等侧车的超时（毫秒）。
-     * ⚠️ 这里必须做兼容：控制台的 timeoutMs 是**子插件项**，
-     *    storedOf() 对非 core 项不做 scale 换算，所以配置里存的是**人话单位（秒）**：
-     *    schema 写 default: 180，面板显示 180 秒，存进去也是 180。
-     *    原代码直接当毫秒用 → Math.max(5000, 180) = 5 秒，比侧车实际耗时（6~12 秒）还短，
-     *    于是每次 QQ 短视频都被判「超时」，用户看到的是「看视频的服务没起来」
-     *    （2026-10-29 实测：侧车 6.2 秒出帧，插件 5 秒就放弃）。
-     *    口径与 gate-wake / imagegen / group-welcome 一致：>= 1000 当毫秒，否则当秒。
-     */
-    const timeoutMsOf = () => {
-      const n = Number(cfg().timeoutMs)
-      if (!Number.isFinite(n) || n <= 0) return 180 * 1000
-      return n >= 1000 ? Math.round(n) : Math.round(n * 1000)
-    }
     const SLOT = 'video-read:seg'
     const LAST_SEG = 'video-read:lastSeg'
     /**
@@ -383,13 +348,13 @@ export default {
       diag('命中', '来源=' + (seg.__via || '当前消息'))
 
       // 额度：先查再发请求（别先下载几百 MB 再说超限）
-      const q = quotaCheck(bot, ev.chatKey, ev.sender?.qq,
-        Number(cfg().perUserHour ?? 5), Number(cfg().perGroupHour ?? 15))
-      if (!q.ok) {
+      return withVideoQuota(bot, ev, q => {
         bot.log.info(`[看视频] 额度用完（${q.why}：${q.used}/${q.max}）${ev.chatKey}`)
-        return tell(ev, q.why === 'user' ? '你看太多视频啦，等会儿再看~' : '这群今天看太多视频啦，等会儿再看~')
-      }
+        return tell(ev, q.why === 'user' ? '你看太多视频啦，等会儿再看~' : '这群最近一小时看太多视频啦，等会儿再看~')
+      }, commit => readVideo(ev, seg, commit))
+    })
 
+    async function readVideo(ev, seg, commit) {
       const req = await videoRequest(ev, seg)
       if (!req) {
         bot.log.warn(`[看视频] 拿不到本地文件（file=${seg?.file || '-'} id=${seg?.fileId || '-'}）`)
@@ -413,7 +378,7 @@ export default {
             maxSide: Number(cfg().maxSide) || 1024,
             maxSeconds: Number(cfg().maxSeconds) || 600,
           }),
-          signal: AbortSignal.timeout(timeoutMsOf()),
+          signal: AbortSignal.timeout(timeoutMs(cfg().timeoutMs, 180)),
         })
         data = await res.json()
       } catch (e) {
@@ -448,7 +413,7 @@ export default {
         mediaType: frame.mediaType, data: frame.data, name: 'video-frame@' + frameTimeLabel(frame),
       })))
 
-      q.commit()
+      commit()
       const dur = Number(data.durationSec) || 0
       const mmss = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}`
       const title = String(data.title || '').trim()
@@ -478,11 +443,12 @@ export default {
           default: return '这视频我没看成…'
         }
       }
-      function tell(e, text) {
-        if (cfg().tellOnFail === false) return
-        e.hint.push(bot.prompt('video.failed', { message: text }))
-      }
-    })
+    }
+
+    function tell(e, text) {
+      if (cfg().tellOnFail === false) return
+      e.hint.push(bot.prompt('video.failed', { message: text }))
+    }
 
     /** 视频段 → 请求参数：拿本地路径（优先协议端溯源，url 会过期，fileId 才是把手） */
     async function videoRequest(ev, seg) {

@@ -125,6 +125,30 @@ test('8 端点：schema / status / set / module 正常返回；非法键返回 {
   assert.match(String(bad.error), /白名单/)
 })
 
+test('四类旧超时值按秒展示，读配置不改盘，新写入的大秒数重载后保持原值', async t => {
+  const cases = { 'video-read': 180000, 'video-link-read': 90000, 'gif-read': 45000, 'tone-guard': 6500 }
+  const pluginConfig = Object.fromEntries(Object.entries(cases).map(([id, timeoutMs]) => [id, { timeoutMs }]))
+  const h = await boot(t, { config: { pluginConfig } })
+  const rpc = (method, args) => h.kernel.handleAdminRpc(method, args)
+  const file = () => JSON.parse(fs.readFileSync(h.configPath, 'utf8')).pluginConfig
+  const schema = await rpc('schema')
+  for (const [id, ms] of Object.entries(cases)) {
+    const control = schema.controls.find(c => c.key === `${id}.timeoutMs`)
+    assert.equal(control.value, ms / 1000, id)
+    assert.equal(Boolean(control.modified), control.default !== ms / 1000, id)
+    assert.equal(file()[id].timeoutMs, ms, id)
+  }
+  const key = 'video-read.timeoutMs'
+  assert.equal((await rpc('set', { key, value: 1200 })).ok, true)
+  assert.equal(file()['video-link-read'].timeoutMs, 90000)
+  assert.equal(file()['video-read'].timeoutMs, 1200)
+  await h.kernel.reloadConfig()
+  const updated = await rpc('schema')
+  assert.equal(updated.controls.find(c => c.key === key).value, 1200)
+  assert.equal((await rpc('set', { key, reset: true, revision: updated.revision, previous: 1200 })).ok, true)
+  assert.equal(file()['video-read'].timeoutMs, 180)
+})
+
 test('控制台按面板值恢复单项配置，版本变化和秘密字段不能重置', async t => {
   const h = await boot(t)
   const rpc = (endpoint, payload) => h.kernel.handleAdminRpc(endpoint, payload)
