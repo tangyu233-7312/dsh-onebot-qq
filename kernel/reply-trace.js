@@ -18,6 +18,19 @@ export function createReplyTrace(file, log) {
     return id
   }
 
+  // 合批的每条轨迹展示整批装配量，只保留计数，不持有图片、正文、账号或记忆编号。
+  function context(ids, events, images = []) {
+    if (!ids?.length) return
+    const parts = images.filter(image => image?.data && image.mediaType)
+    const counts = { messages: events.length, images: parts.length,
+      historyImages: parts.filter(image => image.name?.startsWith('qq-history:')).length,
+      memories: events.reduce((sum, ev) => sum + (ev._scratch?.memoryCount || 0), 0) }
+    for (const id of ids) {
+      const row = recent.get(id)
+      if (row) row.context = counts
+    }
+  }
+
   // Parallel tools contribute their own elapsed time, independent of wall time to the first reply.
   async function runTool(ids, execute) {
     const rows = (ids || []).map(id => recent.get(id)).filter(Boolean)
@@ -75,8 +88,9 @@ export function createReplyTrace(file, log) {
     mark([id], 'ingressFinished', outcome)
   }
 
-  return { begin, mark, finishInbound, runTool, daily: stats.snapshot, flush: stats.flush,
+  return { begin, mark, context, finishInbound, runTool, daily: stats.snapshot, flush: stats.flush,
     snapshot: () => [...recent.values()].reverse().slice(0, 20).map(item => ({ ...item, stages: { ...item.stages },
+      ...(item.context ? { context: { ...item.context } } : {}),
       ...(item.tools ? { tools: { ...item.tools } } : {}) })),
   }
 }

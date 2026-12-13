@@ -231,6 +231,7 @@ export function createOrganizer({
   }
 
   function scopeAllowed(scope) {
+    if (!inScope(scope)) return false
     const cfg = cfgOf() || {}
     const tags = scopesOf(cfg)
     if (tags.includes(scope)) return true
@@ -249,7 +250,7 @@ export function createOrganizer({
     const seen = new Set()
     // 已付出模型调用的结果优先恢复，不受本轮新消息门槛或原留档是否仍在窗口里影响。
     for (const scope of store.pendingOrganizeScopes()) {
-      if (!inScope(scope) || !scopeAllowed(scope)) continue
+      if (!scopeAllowed(scope)) continue
       seen.add(scope)
       due.push({ scope, rows: [], chars: 0, pending: true })
     }
@@ -276,7 +277,8 @@ export function createOrganizer({
   async function organizeOneImpl({ scope, rows = null, dryRun = false, promptOverride = '', ignoreWatermark = false } = {}) {
     if (!Array.isArray(rows) && flushArchive) await flushArchive()
     const cfg = cfgOf() || {}
-    if (!scopeAllowed(scope)) return { ok: false, scope, code: 'out_of_scope', reason: '这个会话不在「存储范围」里' }
+    const excluded = { ok: false, scope, code: 'out_of_scope', reason: '该会话未开放记忆整理，请核对存储范围和分群设置' }
+    if (!scopeAllowed(scope)) return excluded
     const commitPrepared = (batch, recovered = false) => {
       if (dryRun) return { ok: true, scope, dryRun: true, recovered, wouldAdd: batch.memories.length, updates: batch.updates, items: batch.memories.map((m) => ({ text: m.text, importance: m.importance, tags: m.tags, type: m.memoryType })), ms: batch.ms, ...(batch.input || {}) }
       try {
@@ -341,6 +343,7 @@ export function createOrganizer({
     let parsed = null
     const failures = []
     for (const candidate of candidates) {
+      if (!scopeAllowed(scope)) return excluded
       try {
         if (candidate.kind === 'host') {
           if (typeof llm?.complete !== 'function') {
@@ -385,6 +388,8 @@ export function createOrganizer({
         failures.push({ label: candidate.label, code: 'exception', reason: String(e?.message || e).slice(0, 160) })
       }
     }
+    // 等待模型时可能热改群权限。拦截迟到结果，保留原水位。
+    if (!scopeAllowed(scope)) return excluded
     if (!parsed?.ok) {
       const reason = failures.map((x) => `${x.label}：${x.reason}`).join('；') || '没有可用的整理模型'
       return { ok: false, scope, code: candidates.length === 1 ? (failures[0]?.code || 'all_routes_failed') : 'all_routes_failed', reason, ms: r?.ms }

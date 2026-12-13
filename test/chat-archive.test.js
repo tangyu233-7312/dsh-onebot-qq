@@ -3,12 +3,32 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createChatArchive } from '../kernel/chat-archive.js'
+import { seedGroups, seedPrivate } from '../kernel/proactive-baseline.js'
 import { turnStore } from '../kernel/state-pipeline.js'
 import { bootKernel, emitRaw, tmpDir, groupAtEvent, ADMIN_QQ, GROUP_ID } from './helpers.mjs'
 
 const group = `group:${GROUP_ID}`
 const home = `private:${ADMIN_QQ}`
 const read = (dir, key) => fs.readFileSync(path.join(dir, key.replace(':', '_') + '.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+
+test('冷场起点读取最新有效分片，跳过残行，异步读取不覆盖新入站', async () => {
+  const archiveDir = tmpDir('baseline')
+  const file = path.join(archiveDir, 'private_10001.jsonl')
+  fs.writeFileSync(file, JSON.stringify({ ts: 30 }))
+  fs.writeFileSync(file + '.1', JSON.stringify({ ts: 42, text: '合成'.repeat(18000) }) + '\n坏行\n')
+  fs.writeFileSync(file + '.bak', JSON.stringify({ ts: 100 }))
+  const state = new Map([[home, {}], [group, { lastInboundAt: 9000 }]])
+  const options = { state, archiveDir, log: { info() {}, debug() {} }, archive: { flush: async () => {} },
+    onebot: { groupHistory: async () => [{ time: 5 }] },
+    pacing: { allowedPrivateQqs: () => [ADMIN_QQ], allowedGroupIds: () => [GROUP_ID] } }
+  await Promise.all([seedGroups(options), seedPrivate(options)])
+  assert.equal(state.get(home).lastInboundAt, 42)
+  assert.equal(state.get(group).lastInboundAt, 9000)
+  const running = seedPrivate(options)
+  state.get(home).lastInboundAt = 99
+  await running
+  assert.equal(state.get(home).lastInboundAt, 99)
+})
 
 test('交错收发按聊天保持顺序，排队后改对象或热改目录不改变已接收记录', async () => {
   const dir = tmpDir('archive')

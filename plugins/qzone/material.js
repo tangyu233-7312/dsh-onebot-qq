@@ -127,14 +127,34 @@ function tailByChars(rows, budget, withDate) {
  * 隐私：只读 `group:<群号>` 作用域 —— 私聊记忆一个字都不进空间素材。
  * @returns {{text:string, skipped:string, ageDays:number, count:number}}
  */
-function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays) {
+function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays, groupMemories) {
   const m = /^(group|private):(\d{4,12})$/.exec(chatKey)
   if (!m || m[1] !== 'group') return { text: '', skipped: '', ageDays: 0, count: 0 }
   const scope = 'group:' + m[2]
+  const rows = groupMemories ? groupMemories.get(scope) || [] : readLegacyRows(memoryFile, scope)
+  if (!rows.length) return { text: '', skipped: '', ageDays: 0, count: 0 }
+  const span = Math.max(1, Number(maxAgeDays) || 1) * 24 * 3600 * 1000
+  const since = Date.now() - span
+  const fresh = rows.filter(r => String(r.text || '').trim())
+    .filter((r) => Math.max(Number(r.createdAt) || 0, Number(r.lastRecalledAt) || 0) >= since)
+    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+  if (!fresh.length) return { text: '', skipped: '这几天群里没有值得记的事', ageDays: 0, count: 0 }
+  let out = ''
+  for (const r of fresh.slice(0, 6)) {
+    const line = '- ' + String(r.text).replace(/\s+/g, ' ').trim()
+    if (out.length + line.length > maxChars) break
+    out += (out ? '\n' : '') + line
+  }
+  return { text: out, skipped: '', ageDays: 0, count: fresh.length }
+}
+
+// 仅离线调用者可显式传入旧文件。机器人运行时始终使用记忆服务的当前视图。
+function readLegacyRows(memoryFile, scope) {
+  if (!memoryFile) return []
   let raw = ''
   try {
     raw = fs.readFileSync(memoryFile, 'utf8').replace(/^\uFEFF/, '')
-  } catch { return { text: '', skipped: '', ageDays: 0, count: 0 } }
+  } catch { return [] }
   // 回放事件流（与 long-memory 的 store 同一口径，但这里只读、不写、不缓存）
   const rows = new Map()
   for (const line of raw.split('\n')) {
@@ -160,21 +180,8 @@ function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays) {
       r.lastRecalledAt = Math.max(Number(r.lastRecalledAt) || 0, Number(ev.at) || 0)
     }
   }
-  if (!rows.size) return { text: '', skipped: '', ageDays: 0, count: 0 }
-  const span = Math.max(1, Number(maxAgeDays) || 1) * 24 * 3600 * 1000
-  const since = Date.now() - span
-  const fresh = [...rows.values()]
-    .filter((r) => r.scope === scope && !Number(r.forgottenAt) && String(r.text || '').trim())
-    .filter((r) => Math.max(Number(r.createdAt) || 0, Number(r.lastRecalledAt) || 0) >= since)
-    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
-  if (!fresh.length) return { text: '', skipped: '这几天群里没有值得记的事', ageDays: 0, count: 0 }
-  let out = ''
-  for (const r of fresh.slice(0, 6)) {
-    const line = '- ' + String(r.text).replace(/\s+/g, ' ').trim()
-    if (out.length + line.length > maxChars) break
-    out += (out ? '\n' : '') + line
-  }
-  return { text: out, skipped: '', ageDays: 0, count: fresh.length }
+  return [...rows.values()].filter(r => r.scope === scope && !Number(r.forgottenAt)
+    && (!r.dueAt || r.dueAt > Date.now()) && (!r.state || r.state === 'active'))
 }
 
 /**
@@ -182,7 +189,7 @@ function memoryExcerpt(memoryFile, chatKey, maxChars, maxAgeDays) {
  * @returns {{date:string, text:string, stats:object, file:string}}
  */
 export function buildDailyMaterial({
-  archiveDir, memoryFile, workspaceDir, date,
+  archiveDir, memoryFile, groupMemories, workspaceDir, date,
   msgPerChat = 400, perChatChars = 8000, totalChars = 60000, memoryChars = 1200,
   onlyChatKey = '', days = 1, memoryMaxAgeDays = 0,
 } = {}) {
@@ -225,7 +232,7 @@ export function buildDailyMaterial({
       ? ((span > 1 ? mmdd(first) + ' ' : '') + hhmm(first) + '–' + (span > 1 ? mmdd(last) + ' ' : '') + hhmm(last))
       : '-'
     const head = '## ' + kind + num + '（' + (span > 1 ? '最近 ' + span + ' 天 ' : '今天 ') + c.total + ' 条，' + timeSpan + '）'
-    const mem = memoryExcerpt(String(memoryFile || ''), c.chatKey, memoryChars, Math.max(1, memMaxAge || span))
+    const mem = memoryExcerpt(memoryFile, c.chatKey, memoryChars, Math.max(1, memMaxAge || span), groupMemories)
     const body = [head]
     if (mem.text) body.push('', '**这个群最近的记忆**（共 ' + mem.count + ' 条）', mem.text)
     else if (mem.skipped) body.push('', '（' + mem.skipped + '）')

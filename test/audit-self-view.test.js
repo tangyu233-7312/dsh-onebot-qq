@@ -66,6 +66,20 @@ test('browse_groups：给摘要（条数/人/最近几句），不给整段原�
   } finally { s.restore() }
 })
 
+test('browse_groups：跨分片统计乱序记录和坏行，只给当前群最近两条', async t => {
+  const s = setup({ noGroupList: true, chatKey: 'group:573100001' })
+  t.after(s.restore)
+  const dir = path.join(s.dir, 'logs', 'qq_chat')
+  const now = Date.now()
+  const row = (text, ts) => JSON.stringify({ dir: 'in', text, ts })
+  fs.writeFileSync(path.join(dir, 'group_573100001.jsonl.2'), [row('最新', now), '损坏', row('次新', now - 2000)].join('\n'))
+  fs.writeFileSync(path.join(dir, 'group_20002.jsonl'), row('另一群', now))
+  const result = await s.tools.browse_groups.execute({})
+  assert.equal(result.groups.length, 1)
+  assert.equal(result.groups[0].messages, 6)
+  assert.deepEqual(result.groups[0].tail.map(r => r.text), ['次新', '最新'])
+})
+
 test('browse_groups：maxLines=0 只返回统计，不暴露聊天片段', async () => {
   const s = setup({ cfg: { maxLines: 0 } })
   try {

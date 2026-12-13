@@ -10,28 +10,128 @@ window.__ModuleLoader__.load({
 		const CHANNEL = '/qq-console'
 
 		// ── 样式（内联，省一个 CSS 资源） ─────────────────────────────────
+		// Lucide 图标来自本机构建依赖，DSH 单文件客户端无需额外运行时。授权见 LICENSE。
+		const iconNodes = {
+			Search: [["path",{"d":"m21 21-4.34-4.34"}],["circle",{"cx":"11","cy":"11","r":"8"}]],
+			ChevronRight: [["path",{"d":"m9 18 6-6-6-6"}]],
+			ChevronDown: [["path",{"d":"m6 9 6 6 6-6"}]],
+			ArrowLeftRight: [["path",{"d":"M8 3 4 7l4 4"}],["path",{"d":"M4 7h16"}],["path",{"d":"m16 21 4-4-4-4"}],["path",{"d":"M20 17H4"}]],
+			Info: [["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"M12 16v-4"}],["path",{"d":"M12 8h.01"}]],
+			RotateCcw: [["path",{"d":"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"}],["path",{"d":"M3 3v5h5"}]],
+			RefreshCw: [["path",{"d":"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"}],["path",{"d":"M21 3v5h-5"}],["path",{"d":"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"}],["path",{"d":"M8 16H3v5"}]],
+			ArrowLeft: [["path",{"d":"m12 19-7-7 7-7"}],["path",{"d":"M19 12H5"}]],
+			X: [["path",{"d":"M18 6 6 18"}],["path",{"d":"m6 6 12 12"}]],
+		}
+		const icon = (name, size = 16) => h('svg', { key: name, 'aria-hidden': true, width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+			stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+			iconNodes[name].map(([tag, attrs], key) => h(tag, { key, ...attrs })))
+		const actionLabel = label => String(label).replace(/^[^\p{L}\p{N}]+/u, '')
+		const line = '1px solid var(--qq-line)'
 		const S = {
-			card: { border: '1px solid var(--dsh-border, #e4e7ec)', borderRadius: 8, padding: '14px 16px', marginBottom: 12 },
-			title: { fontWeight: 600, marginBottom: 6 },
+			card: { borderBottom: line, paddingBlock: 14, marginBottom: 8 },
+			title: { fontSize: 15, fontWeight: 600, marginBottom: 8 },
 			row: { display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0', flexWrap: 'wrap' },
-			label: { flex: '1 1 auto' },
-			btn: { padding: '5px 11px', minHeight: 32, borderRadius: 6, border: '1px solid var(--dsh-border,#c7d1d8)', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 13 },
-			input: { width: 110, maxWidth: '100%', minHeight: 32, boxSizing: 'border-box', padding: '5px 9px', borderRadius: 6, border: '1px solid var(--dsh-border,#c7d1d8)', background: 'transparent', color: 'inherit', fontSize: 13 },
-			chip: { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 8px', borderRadius: 999, background: 'rgba(127,127,127,.12)', fontSize: 12, margin: '2px 4px 2px 0' },
-			badge: (ok) => ({ display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 12, marginRight: 6, background: ok ? '#dcfce7' : '#fee2e2', color: ok ? '#166534' : '#991b1b' }),
-			msg: { fontSize: 13, minHeight: 18, opacity: .85, whiteSpace: 'pre-wrap' },   // 多行消息（自检失败清单）原样换行
-			group: { fontSize: 12, opacity: .65, marginTop: 8, marginBottom: 2 },
+			label: { flex: '1 1 auto', minWidth: 0 },
+			btn: { padding: '4px 10px', minHeight: 32, borderRadius: 5, border: '1px solid var(--qq-field)', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 13 },
+			input: { width: 110, minWidth: 0, maxWidth: '100%', minHeight: 32, boxSizing: 'border-box', padding: '5px 9px', borderRadius: 5, border: '1px solid var(--qq-field)', background: 'transparent', color: 'inherit', fontSize: 13 },
+			chip: { display: 'inline-flex', alignItems: 'center', gap: 5, padding: '1px 6px', borderRadius: 4, background: 'var(--qq-hover)', fontSize: 12, margin: '2px 4px 2px 0' },
+			badge: ok => ({ fontSize: 13, color: ok ? 'var(--qq-good)' : 'var(--qq-muted)' }),
+			msg: { fontSize: 13, minHeight: 18, color: 'var(--qq-muted)', whiteSpace: 'pre-wrap' },
+			group: { fontSize: 13, color: 'var(--qq-muted)', marginTop: 8, marginBottom: 2 },
 			// 群卡片专用：卡片标题行 / 卡片操作行（恒定右对齐）/ 字段名固定列（两行对齐）/ 禁用态按钮
 			cardHd: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
 			cardCtl: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap', marginTop: 6 },
 			flabel: { flex: '0 0 152px', fontSize: 12, opacity: .8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
 			btnOff: { opacity: .45, cursor: 'not-allowed' },
 			// 标签页（页内切换，不占设置左侧导航）
-			tabs: { display: 'flex', gap: 4, marginBottom: 14, borderBottom: '1px solid rgba(127,127,127,.22)', paddingBottom: 8, flexWrap: 'wrap' },
-			tab: { padding: '8px 12px', borderRadius: 6, border: 0, background: 'transparent', cursor: 'pointer', color: 'inherit', fontSize: 14, opacity: .82 },
-			tabOn: { padding: '8px 12px', borderRadius: 6, border: 0, background: '#096961', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 600 },
+			tabOn: { padding: '6px 12px', borderRadius: 5, border: 0, background: '#295cad', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 },
 			pgroup: { fontSize: 12, opacity: .65, marginTop: 10, marginBottom: 2, borderTop: '1px solid rgba(127,127,127,.18)', paddingTop: 8 },
 		}
+		const styles = `
+		.qq-console {
+			--qq-line: color-mix(in srgb,currentColor 14%,transparent);
+			--qq-field: color-mix(in srgb,currentColor 24%,transparent);
+			--qq-muted: color-mix(in srgb,currentColor 74%,transparent);
+			--qq-hover: color-mix(in srgb,currentColor 6%,transparent);
+			--qq-link: color-mix(in srgb,currentColor 32%,#397eee);
+			--qq-good: color-mix(in srgb,currentColor 30%,#199465);
+			--qq-warn: color-mix(in srgb,currentColor 30%,#e35b33);
+			container: qq / inline-size; margin-inline:auto; padding:4px; max-width:1040px; min-width:0;
+			font-size:14px; line-height:1.55; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; accent-color:#3367bd;
+		}
+		.qq-console :is(input,button,select,textarea){font-family:inherit;letter-spacing:0;box-sizing:border-box;max-width:100%}
+		.qq-console button{line-height:1.45;overflow-wrap:anywhere;white-space:normal;cursor:pointer;color:inherit}
+		.qq-console button:not(:disabled):hover{box-shadow:inset 0 0 0 40px var(--qq-hover)}
+		.qq-console button:disabled{opacity:.55;cursor:default}
+		.qq-console :is(button,input,select,textarea,summary):focus-visible{outline:2px solid var(--qq-link);outline-offset:2px}
+		.qq-console input[type=checkbox]{width:16px;height:16px;margin:0;vertical-align:middle;flex:none}
+		.qq-console svg{display:inline-block;vertical-align:middle;flex:none;pointer-events:none}
+		.qq-console summary{font-weight:500;cursor:pointer;padding-block:8px}
+		.qq-console summary::marker{color:var(--qq-muted);font-size:11px}
+		.qq-console :is(h3,dl,dd,ul){margin:0;padding:0}
+		.qq-console h3{font-size:15px;line-height:1.5;font-weight:600}
+		.qq-console :is(.qq-top,.qq-filters,.qq-main,.qq-sub,.qq-inline,.qq-heading,.qq-online,.qq-links){display:flex;align-items:center;gap:8px}
+		.qq-console .qq-top{justify-content:space-between;border-bottom:1px solid var(--qq-line);margin-bottom:12px;gap:18px}
+		.qq-console .qq-filters{gap:14px;font-size:13px;padding-block:6px;min-width:0;flex:1;justify-content:flex-end}
+		.qq-console .qq-search{position:relative;flex:1;min-width:0;max-width:270px}
+		.qq-console .qq-search svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--qq-muted)}
+		.qq-console .qq-filters label{white-space:nowrap;cursor:pointer}
+		.qq-console .qq-main{gap:22px;align-self:stretch}
+		.qq-console :is(nav,.qq-links) button,.qq-console .qq-section,.qq-console .qq-plain{background:transparent;border:0;border-radius:0;font-size:inherit}
+		.qq-console .qq-main button{padding:10px 3px;align-self:stretch;min-height:42px;color:var(--qq-muted);border-bottom:2px solid transparent;font-size:15px}
+		.qq-console .qq-main button[aria-pressed=true]{color:inherit;font-weight:600;border-color:currentColor}
+		.qq-console .qq-sub{gap:4px;flex-wrap:wrap;margin-bottom:14px}
+		.qq-console .qq-sub button{border-radius:5px;font-size:13px;color:var(--qq-muted);padding:6px 10px}
+		.qq-console .qq-sub button[aria-pressed=true]{background:var(--qq-hover);color:inherit;font-weight:600}
+		.qq-console .qq-online{flex-wrap:wrap;gap:6px 16px;font-size:13px;padding-block:2px}
+		.qq-console .qq-state{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;font-size:13px}
+		.qq-console .qq-state::before{content:'';width:7px;height:7px;border-radius:50%;background:#9298a2;flex:none}
+		.qq-console .qq-state[data-state=on]::before{background:#229666}
+		.qq-console .qq-state[data-state=warn]{color:var(--qq-warn);font-weight:500}
+		.qq-console .qq-state[data-state=warn]::before{background:#db632f}
+		.qq-console .qq-state[data-state=off]{color:var(--qq-muted)}
+		.qq-console .qq-plain,.qq-console .qq-links button{display:inline-flex;align-items:center;gap:3px;min-height:30px;padding:2px 0;font-size:13px;color:var(--qq-link);border-radius:4px}
+		.qq-console .qq-plain:hover,.qq-console .qq-links button:hover{text-decoration:underline}
+		.qq-console .qq-heading{justify-content:space-between;padding:8px 0;margin-top:15px;border-bottom:1px solid var(--qq-field)}
+		.qq-console .qq-heading span,.qq-console .qq-explain,.qq-console .qq-metrics dt{color:var(--qq-muted);font-size:13px}
+		.qq-console .qq-checks{list-style:none}
+		.qq-console .qq-checks li{display:grid;align-items:center;grid-template-columns:minmax(126px,20%) 72px 1fr minmax(94px,auto);column-gap:14px;min-height:42px;box-sizing:border-box;padding:5px 0;border-bottom:1px solid var(--qq-line)}
+		.qq-console .qq-checks small{color:var(--qq-muted);font-size:12px;margin-left:6px}
+		.qq-console .qq-links{justify-content:flex-end;gap:5px 10px;flex-wrap:wrap}
+		.qq-console .qq-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--qq-line);gap:14px 10px;padding:12px 0;margin:12px 0 6px}
+		.qq-console .qq-metrics dd{font-size:18px;font-weight:550;line-height:1.5}
+		.qq-console .qq-section{display:flex;align-items:center;text-align:left;gap:8px;flex:1;font-weight:550;padding:10px 0;min-height:40px}
+		.qq-console .qq-setting{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--qq-line);scroll-margin-block:16px}
+		.qq-console .qq-setting:focus-within{border-color:var(--qq-field)}
+		.qq-console .qq-setting [role=alert]{flex-basis:100%;font-size:13px;color:var(--qq-warn)}
+		.qq-console .qq-setting>span{max-width:100%}
+		.qq-console .qq-setting>span:first-child{flex:1 1 175px}
+		.qq-console .qq-jump{scroll-margin-block:12px}
+		.qq-console .qq-notice{padding:7px 0;color:var(--qq-warn);font-size:13px}
+		.qq-console .qq-ops{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+		.qq-console .qq-feedback{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;white-space:pre-wrap;font-size:13px;border-bottom:1px solid var(--qq-line)}
+		.qq-console .qq-feedback button{flex:none;color:inherit;padding:4px}
+		.qq-console .qq-feedback[data-error=true]{color:var(--qq-warn)}
+		@container qq (max-width:660px){
+			.qq-console .qq-top{flex-direction:column-reverse;align-items:stretch;gap:2px}
+			.qq-console .qq-main{justify-content:space-between;gap:6px}
+			.qq-console .qq-main button{flex:1;min-width:0;max-width:72px;font-size:14px;padding-inline:0}
+			.qq-console .qq-search{max-width:none}
+			.qq-console .qq-checks li{grid-template-columns:minmax(114px,1fr) 78px auto;gap:0 8px;padding:7px 0}
+			.qq-console .qq-links{grid-area:1 / 3;min-width:84px}
+			.qq-console .qq-explain{grid-column:1 / -1}
+		}
+		@container qq (max-width:460px){
+			.qq-console .qq-online{gap:6px 12px}
+			.qq-console .qq-metrics{grid-template-columns:1fr 1fr}
+			.qq-console .qq-checks li{grid-template-columns:minmax(108px,1fr) 66px 105px}
+			.qq-console .qq-setting>span:first-child{flex-basis:130px}
+			.qq-console .qq-setting>input:not([type=checkbox]):not([type=number]){flex:1 1 100%}
+		}
+		@container qq (max-width:300px){
+			.qq-console .qq-checks li{grid-template-columns:1fr auto}
+			.qq-console .qq-links{grid-area:auto;grid-column:1/-1;justify-content:flex-start}
+		}`
 
 		// ═══════════ 页内标签页（2026-10-18 起：一项功能一页）═══════════
 		// 固定页：总览 / 运维 / 群聊 / 子插件 / 记忆（long-memory 插件）；
@@ -106,7 +206,11 @@ window.__ModuleLoader__.load({
 
 		/** 开关行（支持 bool / enum / str / group / int / float / text；info = 整行说明块） */
 		function ctrlRow(c, api) {
-			const { busy, run, call, setMsg, setTip, tip } = api
+			const { busy, run, call, fieldError, setFieldError, setTip, tip } = api
+			const save = async (value, label, input) => {
+				const saved = await run(label, () => call('set', { key: c.key, value }), c)
+				if (saved === false && input) input.value = input.defaultValue
+			}
 			// 提示里的 ** 是文档粗体标记，tooltip 会原样露出星号 → 渲染前统一去掉
 			const plainHint = String(c.hint || '').replace(/\*\*/g, '')
 			const tipId = 'qq-hint-' + String(c.key || '').replace(/[^A-Za-z0-9_-]/g, '-')
@@ -129,14 +233,14 @@ window.__ModuleLoader__.load({
 				if (c.type === 'bool') {
 					return h('input', {
 						key: 'v', type: 'checkbox', 'aria-label': c.label, checked: !!c.value, disabled: busy,
-						onChange: (e) => run(`${c.label} = ${e.target.checked}`, () => call('set', { key: c.key, value: e.target.checked })),
+						onChange: (e) => save(e.target.checked, `${c.label}已${e.target.checked ? '开启' : '关闭'}`),
 					})
 				}
 				if (c.type === 'enum') {
 					const opts = Array.isArray(c.options) ? c.options : []
 					return h('select', {
 						key: 'v', 'aria-label': c.label, style: Object.assign({}, S.input, { width: 150 }), value: c.value ?? '', disabled: busy,
-						onChange: (e) => run(`${c.label} = ${e.target.value}`, () => call('set', { key: c.key, value: e.target.value })),
+						onChange: (e) => save(e.target.value, `${c.label}已更新`),
 					}, opts.map((o) => {
 						const val = o && o.value !== undefined ? o.value : o
 						const lbl = o && o.label !== undefined ? o.label : val
@@ -144,17 +248,17 @@ window.__ModuleLoader__.load({
 					}))
 				}
 				// 带输入建议的 str（如生图模型名）：input list → <datalist>；保存逻辑与普通 str 一致
-				if (c.type === 'str' && Array.isArray(c.suggestions) && c.suggestions.length) {
+				if (c.type === 'str' && !c.secret && Array.isArray(c.suggestions) && c.suggestions.length) {
 					const initStr = String(c.value ?? '')
 					const listId = 'qqdl-' + String(c.key).replace(/[^A-Za-z0-9_-]/g, '-')
 					return h('span', { key: 'nw', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } }, [
 						h('input', {
-							key: 'v', type: 'text', list: listId,
+							key: `v:${initStr}`, 'aria-label': c.label, type: 'text', list: listId,
 							style: Object.assign({}, S.input, { width: 200 }), defaultValue: initStr, disabled: busy,
 							onBlur: (e) => {
 								const raw = String(e.target.value ?? '').trim()
 								if (raw === initStr.trim()) return
-								run(`${c.label} = ${raw || '(空)'}`, () => call('set', { key: c.key, value: raw }))
+								return save(raw, `${c.label}已更新`, e.target)
 							},
 						}),
 						h('datalist', { key: 'dl', id: listId },
@@ -165,7 +269,7 @@ window.__ModuleLoader__.load({
 					const initStr = Array.isArray(c.value) ? c.value.join(', ') : String(c.value ?? '')
 					const isSecret = c.secret === true
 					return h('input', {
-						key: 'v', type: isSecret ? 'password' : 'text', style: Object.assign({}, S.input, { width: 200 }),
+						key: `v:${initStr}`, 'aria-label': c.label, type: isSecret ? 'password' : 'text', style: Object.assign({}, S.input, { width: 240 }),
 						defaultValue: isSecret ? '' : initStr, placeholder: isSecret ? '（已配置则留空 = 不修改）' : '', disabled: busy,
 						autoComplete: 'new-password',
 						onBlur: (e) => {
@@ -173,7 +277,8 @@ window.__ModuleLoader__.load({
 							if (isSecret && raw === '') return // 秘密字段留空 = 不改
 							if (!isSecret && raw === initStr.trim()) return
 							const nextVal = c.type === 'group' ? raw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean) : raw
-							run(isSecret ? `${c.label} 已更新` : `${c.label} = ${raw || '(空)'}`, () => call('set', { key: c.key, value: nextVal }))
+							if (isSecret) e.target.value = ''
+							return save(nextVal, `${c.label}已更新`, e.target)
 						},
 					})
 				}
@@ -196,14 +301,14 @@ window.__ModuleLoader__.load({
 							onBlur: (e) => {
 								const raw = String(e.target.value ?? '')
 								if (raw === initText) return
-								run(`${c.label} 已保存`, () => call('set', { key: c.key, value: raw }))
+								return save(raw, `${c.label}已保存`, e.target)
 							},
 						}),
 						canReset ? h('button', {
 							key: 'reset', style: Object.assign({}, S.btn, { marginTop: 4, fontSize: 12 }), disabled: busy,
 							title: '把这段提示词恢复成插件内置的默认原文（保存后立即生效）',
-							onClick: () => run('恢复默认提示词', () => call('set', { key: c.key, value: helperDefault })),
-						}, '↺ 恢复默认提示词') : null,
+							onClick: () => save(helperDefault, '恢复默认提示词'),
+						}, [icon('RotateCcw', 14), ' 恢复默认提示词']) : null,
 					])
 				}
 				return h('span', { key: 'nw', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } }, [
@@ -218,11 +323,12 @@ window.__ModuleLoader__.load({
 							const tooBig = c.max != null && v > c.max
 							if (raw === '' || !Number.isFinite(v) || tooSmall || tooBig) {
 								const range = `${c.min != null ? c.min : '-∞'}~${c.max != null ? c.max : '+∞'}`
-								setMsg(`${c.label}：${raw || '(空)'} 不在允许范围 ${range}${c.unit || ''} 内，已还原为 ${c.value}${c.unit || ''}`)
+								setFieldError({ key: c.key, text: `请输入 ${range}${c.unit || ''} 之间的数值，当前仍为 ${c.value}${c.unit || ''}` })
 								e.target.value = c.value
 								return
 							}
-							if (v !== c.value) run(`${c.label} = ${v}${c.unit || ''}`, () => call('set', { key: c.key, value: v }))
+							if (v !== c.value) return save(v, `${c.label} = ${v}${c.unit || ''}`, e.target)
+							if (fieldError?.key === c.key) setFieldError(null)
 						},
 					}),
 					c.unit ? h('span', { key: 'u', style: S.msg }, c.unit) : null,
@@ -231,11 +337,12 @@ window.__ModuleLoader__.load({
 			// 悬停说明：使用自绘气泡，避免原生 title 的浅色提示盖住深色面板。
 			const TIP = tip && tip.key === c.key ? tip.text : ''
 			return h('div', {
-				style: { ...S.row, position: TIP ? 'relative' : undefined, paddingBlock: 9, borderBottom: '1px solid rgba(127,127,127,.14)' },
+				className: 'qq-setting', 'data-setting': c.key, style: { position: TIP ? 'relative' : undefined },
 				key: c.key,
 			}, [
 				h('span', { style: S.label, key: 'l' }, [
 					c.label, c.modified ? h('small', { key: 'changed', style: { ...S.chip, marginLeft: 6 } }, '已修改') : null,
+					c.restartRequired && h('small', { key: 'restart', style: { ...S.msg, marginLeft: 6 } }, '重启后生效'),
 					c.hint ? h('button', {
 						key: 'i',
 						type: 'button',
@@ -268,9 +375,10 @@ window.__ModuleLoader__.load({
 						onKeyDown: (e) => {
 							if (e.key === 'Escape' && setTip && tip && tip.key === c.key) setTip(null)
 						},
-					}, 'ⓘ') : null,
+					}, icon('Info', 15)) : null,
 				]),
 				renderInput(),
+				fieldError?.key === c.key && h('div', { key: 'error', role: 'alert' }, fieldError.text),
 				c.hint && TIP ? h('div', {
 					key: 'tip',
 					id: tipId,
@@ -342,9 +450,9 @@ window.__ModuleLoader__.load({
 			// （入群欢迎的文案/图片池/测试就是这样接进去的 —— 之前另起一个 Fold，结果页面出现两个同名块）。
 			const { schema, group, onlySection = '', skipSections = [], sectionExtras = null, ...api } = props
 			const skipSec = new Set([].concat(skipSections || []))
-			const [showDisabled, setShowDisabled] = react.useState(false)
+			const [showDisabled, setShowDisabled] = react.useState(!!api.destination)
 			const hasVersions = group === '人设与语气' && (!onlySection || onlySection === '人设版本') && !skipSec.has('人设版本')
-			const [openSec, setOpenSec] = react.useState(hasVersions ? { 人设版本: true } : {})
+			const [openSec, setOpenSec] = react.useState(api.destination ? { [api.destination.section]: true } : hasVersions ? { 人设版本: true } : {})
 			const inactive = new Set((schema.modules || []).filter(m => !m.on).map(m => m.id))
 			const controls = (schema.controls || []).filter((c) => c.group === group
 				&& (!onlySection || c.section === onlySection)
@@ -359,15 +467,15 @@ window.__ModuleLoader__.load({
 				const open = !!openSec[name]
 				const rows = list.filter(c => c.section === name)
 				const changed = rows.filter(c => c.modified).length
-				return h('div', { key: 'sec:' + name }, [
+				return h('div', { key: 'sec:' + name, className: 'qq-jump', 'data-section': name, style: { borderTop: line } }, [
 					h('div', { style: S.row, key: 'hd' }, [
 						h('button', {
-							key: 'b', style: { ...S.btn, flex: 1, border: 0, padding: '11px 12px', textAlign: 'left', fontWeight: 600, background: 'rgba(14,135,119,.08)' }, disabled: api.busy,
+							key: 'b', className: 'qq-section', 'aria-label': sectionLabel(name, open), disabled: api.busy,
 							'aria-expanded': open,
 							title: `${open ? '收起' : '展开'}${name}`,
 							onClick: () => setOpenSec({ ...openSec, [name]: !open }),
-						}, sectionLabel(name, open)),
-						h('span', { key: 'count', style: S.group }, `${rows.length} 项${changed ? ` · ${changed} 已修改` : ''}`),
+						}, [icon(open ? 'ChevronDown' : 'ChevronRight'), name]),
+						h('span', { key: 'count', style: S.msg }, `${rows.length} 项${changed ? ` · ${changed} 已修改` : ''}`),
 					]),
 					open ? h('div', { key: 'body' }, [
 						hasVersions && name === '人设版本' && h(PersonaPanel, { key: 'versions', ...api }),
@@ -381,7 +489,7 @@ window.__ModuleLoader__.load({
 			}
 			return h('div', null, [
 				h('div', { key: 'gt', style: { ...S.row, marginBlock: 10 } }, [
-					!onlySection && h('strong', { key: 'title', style: S.label }, groupLabel(group)),
+					!onlySection && sections.length > 1 && h('strong', { key: 'title', style: S.label }, groupLabel(group)),
 					hidden.length > 0 && h('label', { key: 'hidden', style: S.msg }, [
 						h('input', { type: 'checkbox', key: 'toggle', checked: showDisabled, onChange: e => setShowDisabled(e.target.checked) }), `显示已停用的设置 (${hidden.length})`]),
 					sections.length >= 3 && h('button', { key: 'all', style: S.btn, onClick: () => setOpenSec(sections.every(s => openSec[s]) ? {} : Object.fromEntries(sections.map(s => [s, true]))) }, sections.every(s => openSec[s]) ? '全部收起' : '全部展开'),
@@ -391,11 +499,9 @@ window.__ModuleLoader__.load({
 				// 顺序：没有进阶项的折叠块（如「私聊主动接话」）在前，整块都是进阶项的（如「提示词（可改）」）一律排到最后，
 				// 挨着「高级」—— 2026-11-12 之前按后端声明顺序渲染，它们会插在基础项中间，把常用开关挤下去。
 				...sections.sort((a, b) => {
-						if (hasVersions && (a === '人设版本' || b === '人设版本')) return Number(b === '人设版本') - Number(a === '人设版本')
-						const A = sectionIsAdvanced(list, a)
-						const B = sectionIsAdvanced(list, b)
-						return Number(A) - Number(B)
-					}).map((name) => showSection(name)),
+					if (hasVersions && (a === '人设版本' || b === '人设版本')) return Number(b === '人设版本') - Number(a === '人设版本')
+					return Number(sectionIsAdvanced(list, a)) - Number(sectionIsAdvanced(list, b))
+				}).map(showSection),
 			])
 		}
 
@@ -434,6 +540,7 @@ window.__ModuleLoader__.load({
 						? { sectionExtras: { 入群欢迎: () => h(WelcomeBody, Object.assign({}, api, { key: 'wl' })) } }
 						: {}),
 				})),
+				group === '运维' && h(OpsTab, { ...api, key: 'ops' }),
 				acts.length ? h('div', { key: 'acts' }, [
 					h('div', { style: S.group, key: 'gt' }, '操作'),
 					...acts.map((a) => h('div', { style: S.row, key: a.id }, [
@@ -459,7 +566,7 @@ window.__ModuleLoader__.load({
 								if (a.prompt) { setMsg('请在聊天中请求优化生图提示词'); return }
 								run(a.label, () => call('action', { id: a.id }))
 							},
-						}, a.label),
+						}, actionLabel(a.label)),
 					])),
 				]) : null,
 				// 入群欢迎（2026-11-09 并进群聊页）：文案/图片池/测试接在「入群欢迎」小节下面（见上面 sectionExtras），
@@ -474,13 +581,13 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		// 新手向导里可一键处理的两项（其余项只显示 hint；人设安装时已自动投递）
+		// 初始配置可直接执行的检查。
 		const WIZARD_ACTIONS = {
 			onebot: { id: 'onebot-check', label: '测试连接' },
 			imagegen: { id: 'imagegen-check', label: '检查生图' },
 		}
 
-		// ═══════════ 标签页①：运维（健康 / 新手向导 / 人设 / 动作按钮）═══════════
+		// 总览与运行记录
 		// 2026-10-18：原「运维」页并入总览（主人要求）—— 动作按钮与可选模块排在总览最下面。
 		function RecentReplies({ rows, archive }) {
 			const states = {
@@ -495,14 +602,16 @@ window.__ModuleLoader__.load({
 			const labels = { candidate: '产生候选', waiting: '进入等待', awakeBuffered: '自由时间缓冲', preparing: '开始准备', prepared: '准备完毕', suppressed: '拦截', admitted: '宿主接收', consumed: '宿主消费', sent: 'QQ 确认' }
 			const source = row => row.source === 'topic' ? '热聊接话' : row.source === 'silence' ? '冷场找话'
 				: row.stages.awakeBuffered != null ? '自由时间' : '收到消息'
-			return h('details', { style: { borderBlock: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 10, marginBlock: 12 } }, [
+			return h('details', { style: { marginTop: 2 } }, [
 				h('summary', { key: 'title', style: { cursor: 'pointer', fontWeight: 600 } }, '最近回复诊断'),
 				archive && h('div', { key: 'archive', style: S.msg }, `聊天留档${archive.enabled ? '' : '已关闭'} · 待写 ${archive.queued} · 已写 ${archive.written} · 写入未确认 ${archive.failed} · 未入队 ${archive.refused}`),
 				rows.length ? h('ol', { key: 'rows', style: { listStyle: 'none', margin: '6px 0 0', padding: 0 } }, rows.map(row =>
 					h('li', { key: row.id, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6, overflowWrap: 'anywhere' } }, [
 						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${source(row)} · ${states[row.outcome] || '状态未知'}`),
-						h('div', { key: 'stages', style: { fontSize: 12, opacity: .75 } }, Object.entries(labels)
-							.filter(([stage]) => row.stages[stage] != null).map(([stage, label]) => `${label} +${row.stages[stage]} ms`).join(' · ')),
+						row.context && h('div', { key: 'context', style: S.msg }, `本批 ${row.context.messages} 条消息，附图 ${row.context.images} 张（含历史 ${row.context.historyImages} 张），记忆 ${row.context.memories} 条`),
+						h('div', { key: 'stages', style: S.msg }, Object.entries(labels)
+							.filter(([stage]) => row.stages[stage] != null).sort(([a], [b]) => row.stages[a] - row.stages[b])
+							.map(([stage, label], i, rows) => `${label} +${row.stages[stage] - (i ? row.stages[rows[i-1][0]] : 0)} ms`).join(' · ')),
 						row.tools && h('div', { key: 'tools', style: { fontSize: 12 } }, `QQ 工具 ${row.tools.calls} 次 · 累计 ${row.tools.elapsedMs} ms`
 							+ (row.tools.running ? ` · 进行中 ${row.tools.running}` : '') + (row.tools.failed ? ` · 失败 ${row.tools.failed}` : '')),
 					]))) : h('p', { key: 'empty', style: S.msg }, '暂无记录'),
@@ -579,15 +688,15 @@ window.__ModuleLoader__.load({
 				}) })
 			const pre = { whiteSpace: 'pre-wrap', font: 'inherit', fontSize: 13, padding: 12, background: 'rgba(127,127,127,.07)', maxHeight: 260, overflow: 'auto' }
 			const stale = preview && preview.current !== current
-			return h('section', { 'aria-label': '人设版本', style: { marginBlock: 10 } }, [
+			return h('section', { 'aria-label': '人设版本', style: { marginBlock: 7 } }, [
 				h('div', { key: 'hd', style: { ...S.row, gap: 12, paddingBlock: 8 } }, [
 					h('div', { key: 'active', style: { flex: '1 1 170px', minWidth: 0 } }, [
 						h('span', { key: 'label', style: { ...S.msg, marginRight: 10 } }, '当前人格'),
 						h('strong', { key: 'name', style: { fontSize: 16 } }, current || '未设置'),
 					]),
-					h('button', { key: 'toggle', type: 'button', style: { ...(expanded ? S.btn : S.tabOn), minHeight: 36, minWidth: 104 },
+					h('button', { key: 'toggle', type: 'button', className: 'qq-inline', style: { ...(expanded ? S.btn : S.tabOn), minHeight: 34, minWidth: 104, justifyContent: 'center' },
 						'aria-expanded': expanded, disabled: busy || loading || !personas.length,
-						onClick: () => { setExpanded(!expanded); setPreview(null); setError('') } }, expanded ? '收起列表' : '切换人格'),
+						onClick: () => { setExpanded(!expanded); setPreview(null); setError('') } }, [icon(expanded ? 'X' : 'ArrowLeftRight'), expanded ? '收起列表' : '切换人格']),
 				]),
 				!personas.length && h('div', { key: 'empty', style: S.msg }, '暂无可用的人设版本'),
 				expanded && h('div', { key: 'choices', style: { ...S.row, maxHeight: 180, overflowY: 'auto', padding: 4 } }, personas.map(p => h('button', {
@@ -615,22 +724,61 @@ window.__ModuleLoader__.load({
 			const days = status.replyDaily || []
 			const today = days[0] || {}
 			const average = row => row.sent ? `${(row.elapsedMs / row.sent / 1000).toFixed(2)} 秒` : '暂无'
-			const metrics = [['今日入站', today.incoming || 0], ['主动起念', today.proactive || 0], ['已确认回复', today.sent || 0], ['平均首回', average(today)]]
+			const metrics = [['今日入站', today.incoming || 0], ['主动尝试', today.proactive || 0], ['已确认回复', today.sent || 0], ['平均首回', average(today)]]
 			const states = { submitting: '提交中', queued: '等待处理', running: '进行中', sending: '发送中', cancelled: '已取消', failed: '未完成', sent: '已完成', delivery_unknown: '投递未确认', submission_unknown: '接单未确认' }
 			const jobs = status.mediaJobs || []
 			const active = jobs.filter(job => ['提交中', '等待处理', '进行中', '发送中'].includes(states[job.state] || job.state))
-			return h('section', { 'aria-label': '运行摘要', style: { marginTop: 14 } }, [
-				h('dl', { key: 'stats', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(132px,1fr))', gap: 14, padding: '16px 12px', background: 'rgba(15,132,113,.07)', borderTop: '2px solid #178b7d' } },
-					metrics.map(([k, v]) => h('div', { key: k }, [h('dt', { key: 'label', style: S.msg }, k), h('dd', { key: 'value', style: { margin: 0, fontSize: 21, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, v)]))),
+			return h('section', { 'aria-label': '运行摘要' }, [
+				h('dl', { key: 'stats', className: 'qq-metrics' },
+					metrics.map(([k, v]) => h('div', { key: k }, [h('dt', { key: 'label' }, k), h('dd', { key: 'value' }, v)]))),
 				h('details', { key: 'days' }, [h('summary', { key: 'label' }, '按日统计 · 北京时间'), ...days.map(row => h('div', { key: row.day, style: { ...S.msg, paddingBlock: 5 } },
 					`${row.day} · 入站 ${row.incoming} · 未唤醒 ${row.notWoken} · 门禁拦截 ${row.gated} · 主动起念 ${row.proactive} · 已确认回复 ${row.sent} · 平均首回 ${average(row)} · QQ 工具 ${row.tools} 次，失败 ${row.failedTools} 次`))]),
-				h('details', { key: 'jobs', open: active.length > 0, style: { marginTop: 10 } }, [h('summary', { key: 'label' }, `后台任务 · ${active.length} 项进行中`),
+				h('details', { key: 'jobs', open: active.length > 0 }, [h('summary', { key: 'label' }, `后台任务 · ${active.length} 项进行中`),
 					jobs.length ? jobs.map(job => h('div', { key: `${job.label}-${job.id}`, style: S.row }, `${new Date(job.at).toLocaleTimeString('zh-CN')} · ${job.label} · ${job.id} · ${states[job.state] || job.state}`)) : h('p', { key: 'empty', style: S.msg }, '暂无后台任务')]),
 			])
 		}
 
+		const destinations = {
+			adminQq: ['adminQq', '群设置'], onebot: ['onebot.wsUrl', '连接设置'], persona: ['persona-version.enabled', '人设版本'],
+			imagegen: ['imagegen.enabled', '生图设置'], toneGuard: ['tone-guard.enabled', '语气守卫'],
+			videoRead: ['video-read.enabled', '群视频'], videoLink: ['video-link-read.enabled', '视频链接'],
+			videoWander: ['video-wander.autoEnabled', '自主观看'], linkParser: ['link-parser.enabled', '链接解析'],
+			tts: ['voice.ttsEnabled', '语音输出'], sing: ['voice.singEnabled', '唱歌设置'],
+			longMemory: ['long-memory.groupsMode', '记忆设置'], stickers: ['stickers.enabled', '表情包'],
+			qzone: ['qzone.nudgeTo', '空间日记'], historyImages: ['media-context.enabled', '历史图片'],
+		}
+		function Checklist({ title, items, setup, schema, navigate, run, call, busy }) {
+			const problems = items.filter(item => setup ? item.required !== false && !item.ok : item.state === 'unavailable').length
+			const summary = setup ? (problems ? `缺少 ${problems} 个必填项` : '必填项已就绪')
+				: `${items.filter(item => item.state === 'on').length} 项开启，${items.filter(item => item.state === 'off').length} 项关闭，${problems} 项异常`
+			return h('section', { 'aria-label': title }, [
+				h('div', { key: 'head', className: 'qq-heading' }, [h('h3', { key: 'title' }, title),
+					items.length > 0 && h('span', { key: 'summary', style: problems ? { color: 'var(--qq-warn)' } : {} }, summary)]),
+				!items.length ? h('p', { key: 'empty', style: S.msg }, '暂无检查结果') : h('ul', { key: 'list', className: 'qq-checks' }, items.map(item => {
+					const state = setup ? item.ok ? 'on' : item.required === false ? 'off' : 'warn'
+						: item.state === 'unavailable' ? 'warn' : item.state
+					const label = setup ? { on: '就绪', off: '未启用', warn: '待处理' }[state] : { on: '开启', off: '关闭', warn: '异常' }[state]
+					const action = setup && !item.ok && WIZARD_ACTIONS[item.id]
+					const [key, link] = destinations[item.id] || []
+					const control = key && schema.controls.find(c => c.key === key)
+					const name = item.label.replace(/（可选）$/, '')
+					const needsService = state === 'warn' && ['videoRead','videoLink','videoWander','linkParser'].includes(item.id)
+					const target = needsService ? schema.controls.find(c => c.key === 'sidecar-control.autoStart') || control : control
+					return h('li', { key: item.id }, [
+						h('div', { key: 'name' }, [name, setup && item.required === false && h('small', { key: 'optional' }, '可选')]),
+						h('span', { key: 'status', className: 'qq-state', 'data-state': state }, label),
+						h('div', { key: 'hint', className: 'qq-explain' }, [item.hint, action && h('button', { key: 'action', className: 'qq-plain', style: { marginLeft: 10 },
+							disabled: busy, onClick: () => run(action.label, () => call('action', { id: action.id })) }, action.label)]),
+						h('div', { key: 'link', className: 'qq-links' }, target ? h('button', { type: 'button', disabled: busy,
+							'aria-label': `设置${name}`, title: [groupLabel(target.group), target.section].filter(Boolean).join(' / '),
+							onClick: () => navigate(target) }, [target !== control ? '侧车运维' : link, icon('ChevronRight', 14)]) : null),
+					])
+				})),
+			])
+		}
+
 		function TabOverview(props) {
-			const { schema, status, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = props
+			const { schema, status, busy, run, call } = props
 			const health = status.health || {}
 			const svc = status.services || {}
 			const meta = status.meta || null
@@ -638,96 +786,31 @@ window.__ModuleLoader__.load({
 			// 功能自检（2026-11-25）：哪些功能真的用上了、没用的去哪配
 			const features = Array.isArray(status.features) ? status.features : []
 			const fmtCheck = (ts) => { try { return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false }) } catch { return '' } }
+			const connected = health.onebotLinked && !health.onebotStale
+			const online = (key, text, ok) => h('span', { key, className: 'qq-state', 'data-state': ok == null ? 'off' : ok ? 'on' : 'warn' }, text)
 			return h('div', null, [
-				// ═══ 待配置模式提示条（首次安装还没填主人 QQ / 协议端时最醒目）═══
-				(meta && meta.configReady === false)
-					? h('div', {
-						key: 'needcfg',
-						style: { padding: '8px 10px', borderRadius: 8, background: '#fef3c7', color: '#92400e', fontSize: 13, marginBottom: 8, lineHeight: 1.5 },
-					}, '⚠️ 还没完成必填配置（主人 QQ / OneBot 协议端），按下面清单填完即可')
-					: null,
-
-				// ═══ QQ 掉线提醒：OneBot WS 还连着，但 QQ 服务端往返探测失败（get_stranger_info）═══
-				(health.onebotLinked && health.qqLoggedIn === false)
-					? h('div', {
-						key: 'qqoffline',
-						style: { padding: '8px 10px', borderRadius: 8, background: '#fee2e2', color: '#991b1b', fontSize: 13, marginBottom: 8, lineHeight: 1.5 },
-					}, '🔴 QQ 账号已掉线（OneBot 连接还在）：机器人现在收发不到消息。请打开协议端自带 WebUI 重新登录（端口见各实现文档，本机在用的 SnowLuma 默认 :5099）；'
-						+ (health.qqLoginError ? `原因：${health.qqLoginError}` : '登录后本页约 5 秒自动恢复。') + ' 也可点「检查 QQ 登录」立即重试。')
-					: null,
-
-				h('div', { style: S.row, key: 'hc' }, [
-					h('span', { style: S.badge(health.dshLinked), key: 'd' }, `DSH ${health.dshLinked ? '已连' : '断开'}`),
-					h('span', { style: S.badge(health.onebotLinked && !health.onebotStale), key: 'n' }, `OneBot ${health.onebotLinked && !health.onebotStale ? '在线' : '异常'}`),
-					h('span', {
-						style: S.badge(health.qqLoggedIn === true), key: 'q',
-						title: health.qqLoginError || '',
-					}, health.onebotLinked
-						? (health.qqLoggedIn === true ? 'QQ 已登录' : (health.qqLoggedIn === false ? 'QQ 未登录' : 'QQ 检查中'))
-						: 'QQ 未知'),
-					h('button', {
-						key: 'ql', style: S.btn, disabled: busy,
-						title: '主动调用 get_stranger_info 验证 QQ 是否真的在线（协议端缓存的登录信息可能过期）',
-						onClick: () => run('检查 QQ 登录', () => call('action', { id: 'onebot-check' })),
-					}, '检查 QQ 登录'),
-					health.qqLoginCheckedAt
-						? h('span', { key: 'qt', style: { opacity: .6, fontSize: 12 } }, `最近检查 ${fmtCheck(health.qqLoginCheckedAt)}`)
-						: null,
-					h('span', { key: 'l' }, `QQ 线 ${status.lines ? status.lines.mapped : '?'} 条`),
-					h('span', { key: 's' }, Object.keys(svc).map((k) => `${k}:${svc[k] === 'active' ? '✓' : '✗'}`).join('  ')),
+				meta?.configReady === false && h('div', { key: 'pending', className: 'qq-notice', role: 'alert' }, '必填项尚未配置完整，暂时无法连接。'),
+				connected && health.qqLoggedIn === false && h('div', { key: 'offline', className: 'qq-notice', role: 'alert' },
+					`QQ 已掉线，请在协议端重新登录。${health.qqLoginError || ''}`),
+				h('div', { key: 'health', className: 'qq-online' }, [
+					online('dsh', health.dshLinked ? 'DSH 已连接' : 'DSH 断开', health.dshLinked),
+					online('onebot', connected ? 'OneBot 在线' : 'OneBot 未连接', connected),
+					online('qq', !connected ? 'QQ 状态未知' : health.qqLoggedIn == null ? 'QQ 检查中' : health.qqLoggedIn ? 'QQ 已登录' : 'QQ 未登录', connected ? health.qqLoggedIn : null),
+					h('span', { key: 'lines', style: { ...S.msg, marginRight: 'auto' } }, `${status.lines?.mapped ?? 0} 个会话`),
+					h('button', { key: 'check', className: 'qq-plain', disabled: busy, title: health.qqLoginCheckedAt ? `最近检查 ${fmtCheck(health.qqLoginCheckedAt)}` : '检查 QQ 登录',
+						onClick: () => run('检查 QQ 登录', () => call('action', { id: 'onebot-check' })) }, [icon('RefreshCw', 14), '检查 QQ 登录']),
 				]),
-
 				h(PersonaPanel, { key: 'versions', ...props }),
+				h(Checklist, { key: 'setup', ...props, setup: true, title: '初始配置', items: onboarding }),
+				h(Checklist, { key: 'checks', ...props, title: '功能自检', items: features }),
+				h('div', { key: 'runtime', className: 'qq-heading', style: { border: 0, paddingBottom: 0 } }, h('h3', null, '运行记录')),
 				h(ActivitySummary, { key: 'summary', status }),
 				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive }),
-				onboarding.length ? h('details', { key: 'wizard', open: onboarding.some(item => !item.ok && item.required !== false) }, [
-					h('summary', { key: 't' }, `初始配置 · ${onboarding.filter(item => item.ok).length}/${onboarding.length} 已就绪`),
-					...onboarding.map((it) => h('div', { style: S.row, key: it.id }, [
-						h('span', { style: S.badge(!!it.ok), key: 'b' }, it.ok ? '✅' : '❌'),
-						h('span', { style: Object.assign({}, S.label, { fontWeight: it.ok ? 400 : 600 }), key: 'l' },
-							`${it.label || it.id}${it.required === false && !it.label?.endsWith('（可选）') ? '（可选）' : ''}`),
-						h('span', { style: { ...S.msg, maxWidth: '100%', overflowWrap: 'anywhere', opacity: .7 }, key: 'h' }, it.hint || ''),
-						(WIZARD_ACTIONS[it.id] && !it.ok)
-							? h('button', {
-								key: 'a', style: S.btn, disabled: busy, title: it.hint || '',
-								onClick: () => run(WIZARD_ACTIONS[it.id].label, () => call('action', { id: WIZARD_ACTIONS[it.id].id })),
-							}, WIZARD_ACTIONS[it.id].label)
-							: null,
-					])),
-				]) : null,
-
-				// ═══ 功能自检（2026-11-25）═══
-				// 新手向导回答「能不能开始用」，这里回答「我到底用上了哪些功能」。
-				// 三态：✅ 已用上 / ⭕ 关着 / ⚠️ 开着但依赖不在（最坑，标红）。
-				features.length ? h('details', { key: 'features', style: { marginBlock: 10 } }, [
-					h('summary', { key: 't' }, `功能自检 · ${features.filter(item => item.state === 'unavailable').length} 项异常`),
-					...features.map((f) => {
-						const icon = f.state === 'on' ? '✅' : (f.state === 'unavailable' ? '⚠️' : '⭕')
-						const warn = f.state === 'unavailable'
-						return h('div', { style: S.row, key: f.id }, [
-							h('span', { style: Object.assign({}, S.badge(!warn), warn ? { color: '#c0392b' } : {}), key: 'b' }, icon),
-							h('span', {
-								style: Object.assign({}, S.label, { fontWeight: warn ? 600 : 400, minWidth: 132 }),
-								key: 'l',
-							}, f.label || f.id),
-							h('span', {
-								style: Object.assign({}, S.msg, { flex: '1 1 auto', opacity: warn ? 1 : .75, color: warn ? '#c0392b' : undefined }),
-								key: 'h',
-							}, f.hint || ''),
-							f.where
-								? h('span', { style: Object.assign({}, S.msg, { flex: '0 0 auto', opacity: .55, fontSize: 12 }), key: 'w' }, '去哪配：' + f.where)
-								: null,
-						])
-					}),
-				]) : null,
-
-				// ═══ 版本 / 数据目录 / 配置文件（小字，排查时一眼看到）═══
-				meta ? h('div', {
-					key: 'meta',
-					style: { fontSize: 12, opacity: .55, marginTop: 4, marginBottom: 8, wordBreak: 'break-all' },
-				}, `v${meta.version || '?'} · 数据目录 ${meta.dataDir || '?'} · 配置 ${meta.configPath || '?'}`) : null,
-
-
+				meta && h('details', { key: 'meta', style: { paddingBottom: 18 } }, [
+					h('summary', { key: 'title' }, `版本与目录信息 · v${meta.version || '?'}`),
+					...Object.entries(svc).map(([name, value]) => h('div', { key: name, style: S.msg }, `${name}  ${value}`)),
+					h('div', { key: 'paths', style: S.msg }, `数据目录  ${meta.dataDir || '未指定'}\n配置文件  ${meta.configPath || '未指定'}`),
+				]),
 				// ═══ 跟随「人设」显示的分组（当前为空；句池/唤醒 已各自成页）═══
 				...((schema.personaGroups || []).map((g) => (
 					(schema.controls || []).some((c) => c.group === g)
@@ -737,56 +820,40 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		// ═══════════ 标签页②：运维（动作按钮 + 子插件开关；2026-10-20 从「总览」拆出）═══════════
-		// 「运维」页的动作按钮块（父页要排除某个小节时传 props.section）
+		// 系统 → 运维。需二次确认的清理动作单独收起。
 		function OpsTab(props) {
-			const { schema, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox, section = '' } = props
-			return h('div', null, [
-				// ═══ 运维动作：危险动作走二级确认 ═══
-				h('div', { key: 'act' }, [
-					h('div', { style: S.group, key: 'gt' }, '运维 / 危险操作'),
-					(schema.actions || []).filter((a) => !a.onGroup).map((a) => h('div', { style: S.row, key: a.id }, [
-						h('button', {
-							style: S.btn, disabled: busy, title: a.hint || '',
-							onClick: () => {
-								// 一键诊断：结果不是普通 message，而是整份报告（弹窗展示 + 复制/落盘路径）
-								if (a.id === 'diagnose') {
-									setBusy(true); setMsg('')
-									call('action', { id: 'diagnose' }).then((res) => {
-										if (res && res.ok === false) throw new Error(res.error || '诊断失败')
-										setReportBox(res || {})
-										setMsg(res && res.reportPath
-											? `诊断完成，报告已保存到：${res.reportPath}`
-											: '诊断完成（报告落盘失败，可复制弹窗内容）')
-									}).catch((e) => setMsg(`诊断 ✗ ${e.message}`))
-										.finally(() => setBusy(false))
-									return
-								}
-								// 需确认的动作（注册表里带 confirm，2026-10-09 泛化）：
-								// ① 先跑一次**预演**（后端不删任何东西）→ ② 弹窗给你看影响面 → ③ 点确认才带 confirm:true 真执行。
-								// 「清空对话 / 清理临时文件 / 备份去重」都走这条同一段逻辑。
-								if (a.confirm) {
-									setBusy(true); setMsg('')
-									call('action', { id: a.id }).then((p) => {
-										if (p && p.ok === false) throw new Error(p.error || p.message || '操作失败')
-										setConfirmBox({
-											title: (a.confirm && a.confirm.title) || `⚠️ 确认执行「${a.label}」？`,
-											lines: (p.previewLines && p.previewLines.length) ? p.previewLines : [p.message || '（预演没有输出）'],
-											okLabel: (a.confirm && a.confirm.okLabel) || '确认执行',
-											onOk: () => run(a.label, () => call('action', { id: a.id, confirm: true })),
-										})
-									}).catch((e) => setMsg(`${a.label} ✗ ${e.message}`))
-										.finally(() => setBusy(false))
-									return
-								}
-								// 要填字段的动作只在它自己的配置页（GroupTab 的弹窗）里跑；这两页遇到就提示一句，不静默无反应
-								if (a.prompt) { setMsg('「' + a.label + '」要点开它自己的配置页，在那一页底部操作'); return }
-								run(a.label, () => call('action', { id: a.id }))
-							},
-						}, a.label),
-					])),
-					// 2026-11-09：这里的「子插件开关」删掉了 —— 和「子插件」页重复，两处同源，留一处就够。
-					// 连接状态 + 测试按钮由父页（GroupTab 的 extraHead）渲染；连接配置在「OneBot 连接」小节里。
+			const { schema, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = props
+			const actions = (schema.actions || []).filter(a => !a.onGroup && a.id !== 'onebot-check')
+			const perform = async a => {
+				const label = actionLabel(a.label)
+				if (a.prompt) return setMsg(`请在对应的配置页执行「${label}」`)
+				if (!a.confirm && a.id !== 'diagnose') return run(label, () => call('action', { id: a.id }))
+				setBusy(true); setMsg('')
+				try {
+					const result = await call('action', { id: a.id })
+					if (!result || result.ok === false) throw new Error(result?.error || result?.message || '操作失败')
+					if (a.confirm) {
+						// 首次请求仅预演，用户确认后才提交执行请求。
+						setConfirmBox({
+							title: a.confirm.title || `确认执行「${label}」？`,
+							lines: result.previewLines?.length ? result.previewLines : [result.message || '预演没有输出'],
+							okLabel: a.confirm.okLabel || '确认执行',
+							onOk: () => run(label, () => call('action', { id: a.id, confirm: true })),
+						})
+					} else {
+						setReportBox(result)
+						setMsg(result.reportPath ? `诊断报告已保存到 ${result.reportPath}` : '报告未能保存，可复制弹窗内容')
+					}
+				} catch (e) { setMsg(`${label} ✗ ${e.message}`) } finally { setBusy(false) }
+			}
+			const renderAction = a => h('button', { key: a.id, style: S.btn, disabled: busy,
+				title: a.hint || '', onClick: () => perform(a) }, actionLabel(a.label))
+			return h('section', { style: { marginTop: 16 } }, [
+				h('h3', { key: 'title', style: S.title }, '运行维护'),
+				h('div', { key: 'act', className: 'qq-ops' }, actions.filter(a => !a.confirm).map(renderAction)),
+				actions.some(a => a.confirm) && h('details', { key: 'cleanup', style: { marginBlock: 14, borderTop: line } }, [
+					h('summary', { key: 'title' }, '清理与重置'),
+					h('div', { key: 'ops', className: 'qq-ops' }, actions.filter(a => a.confirm).map(renderAction)),
 				]),
 			])
 		}
@@ -800,9 +867,7 @@ window.__ModuleLoader__.load({
 			const [busyLocal, setBusyLocal] = useState(false)
 			const health = (status && status.health) || {}
 			const nap = (status && status.onebot) || {}
-			const linked = Boolean(health.onebotLinked)
-			const selfId = nap.selfId || health.selfId || ''
-			const nick = health.selfNickname || ''
+			const linked = Boolean(health.onebotLinked) && !health.onebotStale
 			const qqLoggedIn = nap.qqLoggedIn ?? health.qqLoggedIn ?? null
 			const online = linked && qqLoggedIn === true
 			const loginUnknown = linked && qqLoggedIn == null
@@ -819,27 +884,25 @@ window.__ModuleLoader__.load({
 				} finally { setBusyLocal(false) }
 			}
 
-			// 只渲染「运维动作按钮 + 连接状态 + 提示 + 测试按钮」：连接配置的控件由父页的「OneBot 连接」小节渲染。
-			// 有 section 时先画小节标题（父页的通用渲染会跳过同名小节，避免重复）。
+			// 连接配置由父页的「OneBot 连接」小节渲染。
 			return h('div', null, [
-				h(OpsTab, Object.assign({}, props, { key: 'ops' })),
 				section ? h('div', { style: S.group, key: 'sec' }, sectionTitle || section) : null,
 				h('div', { style: S.row, key: 'hd' }, [
-					h('span', { style: S.badge(linked), key: 'br' }, `内核 ${linked ? '已连接' : '断开'}`),
+					h('span', { style: S.badge(linked), key: 'br' }, linked ? 'OneBot 在线' : 'OneBot 未连接'),
 					h('span', { style: S.badge(online), key: 'qq', title: loginErr || '' }, !linked
-						? 'QQ 未知（OneBot 未连接）'
+						? 'QQ 状态未知'
 						: online
-							? `QQ 已登录${selfId ? `：${nick || selfId}${nick ? `（${selfId}）` : ''}` : ''}`
+							? 'QQ 已登录'
 							: (loginUnknown ? 'QQ 检查中' : 'QQ 未登录/已掉线')),
-					h('button', { key: 't', style: S.btn, disabled: busy || busyLocal, onClick: test, title: '测试内核到 OneBot 协议端的连接，并主动 get_login_info 检查 QQ 是否在线' }, '🔌 测试连接 / 检查登录'),
+					h('button', { key: 't', style: S.btn, disabled: busy || busyLocal, onClick: test, title: '核对 OneBot 和 QQ 登录状态' }, '测试连接'),
 				]),
 				h('div', { key: 'hint', style: S.msg }, !linked
-					? 'OneBot 连接未建立：先检查协议端是否启动、地址/token 是否正确。'
+					? '请检查协议端是否启动，并核对下方的地址和令牌。'
 					: online
-						? 'QQ 已登录，机器人可以收发消息。状态与总览页同一来源，约 5 秒自动刷新。'
+						? ''
 						: loginUnknown
-							? '正在检查 QQ 登录状态…（每 30 秒自动检查一次，也可点上面按钮立即检查）'
-							: `QQ 未登录/已掉线${loginErr ? `：${loginErr}` : ''}。请用协议端自带的 WebUI 扫码 / 密码登录（端口见各实现文档，本机在用的 SnowLuma 默认 http://127.0.0.1:5099）；登录后本页与总览会自动更新。`),
+							? '正在检查 QQ 登录状态…'
+							: `请在协议端重新登录 QQ。${loginErr}`),
 				note ? h('div', { key: 'note', style: S.msg }, note) : null,
 			])
 		}
@@ -892,7 +955,7 @@ window.__ModuleLoader__.load({
 						? h('div', { style: S.msg, key: 'none' }, '（还没有纳入管理的群）')
 						: gl.map((grp) => h('div', {
 							key: `g${grp.id}`,
-							style: { border: '1px solid rgba(127,127,127,.25)', borderRadius: 8, padding: '8px 10px', marginBottom: 8, opacity: grp.ignored ? .6 : 1 },
+							style: { borderTop: line, paddingBlock: 14, marginBottom: 8 },
 						}, [
 							// 标题行：只有群名 + 状态徽章（按钮不再放这行，位置就不会随群名长短漂移）
 							h('div', { style: S.cardHd, key: 'hd' }, [
@@ -907,7 +970,7 @@ window.__ModuleLoader__.load({
 									key: 'rst', style: grp.hasLine ? S.btn : Object.assign({}, S.btn, S.btnOff), disabled: busy || !grp.hasLine,
 									title: grp.hasLine ? '重置本群对话：清掉该群的会话映射并把旧会话归档（下一条消息开新会话）' : '该群当前没有会话记录（暂不可用）',
 									onClick: () => run(`重置本群 ${grp.id}`, () => call('action', { id: 'reset-session', chat: 'group:' + grp.id })),
-								}, '🧹 重置本群对话'),
+								}, '重置本群对话'),
 								h('label', {
 									key: 'tg', style: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', cursor: busy ? 'default' : 'pointer' },
 								}, [
@@ -944,6 +1007,7 @@ window.__ModuleLoader__.load({
 								behaviorSelect(grp, 'proactive', '主动接话档位', [['inherit', '跟随全局'], ['topic', '仅热聊接话'], ['off', '不主动接话']]),
 								behaviorSelect(grp, 'experience', '冷场经历分享'),
 								behaviorSelect(grp, 'historyImages', '历史看图'),
+								behaviorSelect(grp, 'memory', '长期记忆', [['inherit', '跟随全局'], ['manual', '仅手动'], ['off', '关闭']]),
 								behaviorSelect(grp, 'freeTime', '自由时间'),
 								behaviorSelect(grp, 'tts', '语音输出'),
 								behaviorSelect(grp, 'sing', '唱歌'),
@@ -1012,7 +1076,7 @@ window.__ModuleLoader__.load({
 				call('action', { id: 'welcome-test', group_id: gid }).then((p) => {
 					if (p && p.ok === false) throw new Error(p.error || p.message || '预演失败')
 					setConfirmBox({
-						title: '⚠️ 确认发送测试欢迎？',
+						title: '确认发送测试欢迎？',
 						lines: (p && p.previewLines && p.previewLines.length)
 							? p.previewLines
 							: [ (p && p.message) || '（预演没有输出）' ],
@@ -1093,7 +1157,7 @@ window.__ModuleLoader__.load({
 						]),
 						h('button', { key: 'go', style: S.btn, disabled: busy || !gid, onClick: doTest, title: '在选中的群里发一条测试欢迎（走真实发送链路）' }, '发送测试欢迎'),
 					]),
-					h('div', { style: S.msg, key: 'hint' }, '预演只把要发的内容算给你看，不会真的发；点确认才发。⚠️ 这个群没勾「允许入群欢迎」时预演会提示（模拟通知会被忽略）。'),
+					h('div', { style: S.msg, key: 'hint' }, '确认后会向选中的群发送一条真实欢迎消息。'),
 				]),
 			])
 		}
@@ -1155,10 +1219,7 @@ window.__ModuleLoader__.load({
 				reply?.pause?.unavailable && h('div', { key: 'paused-error', role: 'alert' }, '临时安静状态不可用，主动接话已暂停'),
 				...(reply?.pause?.active || []).map(({ chatKey, until }) => h('div', { key: chatKey, style: S.msg },
 					`${chatKey.replace('group:', '群 ').replace('private:', '私聊 ')} · 临时安静至 ${new Date(until).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（北京时间）`)),
-				h('div', { style: S.msg, key: 'note' },
-					'没人叫它的时候，它也会偶尔自己接一句。先选个档位，下面还能细调；'
-					+ '每个群还要在「群聊」页勾「允许主动接话」。'),
-				h('div', { style: S.group, key: 'pt' }, '快速档位'),
+				h('div', { style: S.title, key: 'pt' }, '主动接话频率'),
 				h('div', { style: S.row, key: 'presets' }, REPLY_PRESETS.map((m) => h('button', {
 					key: m.id, style: S.btn, disabled: busy, title: m.hint,
 					onClick: () => run(`主动接话 → ${m.label}`, () => call('action', { id: 'reply-preset', preset: m.id })),
@@ -1166,7 +1227,7 @@ window.__ModuleLoader__.load({
 				h('div', { style: S.msg, key: 'ph' },
 					reply && reply.enabled
 						? `当前：每小时最多 ${reply.hourlyMax} 次 · 实际间隔 ≥ ${Math.round((reply.minGapMs || 0) / 60000)} 分钟 · 语境门槛 ${Math.round((reply.threshold || 0) * 100)} 分`
-						: '当前：主动接话关着（上面「允许主动接话」打开即可）'),
+						: '主动接话已关闭'),
 				...controls.map((c) => ctrlRow(c, props)),
 				// ═══ 具名折叠块（如「私聊主动接话」）：和「高级」一样的按钮，但独立成栏、默认收起 ═══
 				...sections.map((sec) => {
@@ -1216,10 +1277,10 @@ window.__ModuleLoader__.load({
 								if (a.prompt) { setMsg('「' + a.label + '」要点开它自己的配置页，在那一页底部操作'); return }
 								run(a.label, () => call('action', { id: a.id }))
 							},
-						}, a.label),
+						}, actionLabel(a.label)),
 					])),
 				reply ? h('div', { key: 'st' }, [
-					h('div', { style: S.group, key: 'stg' }, '最近状态（调参数时看这里）'),
+					h('div', { style: S.group, key: 'stg' }, '最近状态'),
 					groups.length
 						? groups.map((g) => h('div', { style: S.row, key: 'sg' + g.groupId }, [
 							h('span', { style: S.label, key: 'l' }, `群 ${g.groupId}`),
@@ -1229,7 +1290,7 @@ window.__ModuleLoader__.load({
 									? ` ｜ 上次 ${fmtTime(g.lastAt)} ${g.lastSent === true ? '已接话' : (g.lastSent === false ? '模型判断没接' : '')}`
 									: ' ｜ 还没触发过')),
 						]))
-						: h('div', { style: S.msg, key: 'empty' }, '还没有允许主动接话的群 —— 去「群聊」页勾一下。'),
+						: h('div', { style: S.msg, key: 'empty' }, '暂无允许主动接话的群。'),
 					(reply.recent && reply.recent.length)
 						? h('div', { style: S.msg, key: 'recent' }, '最近：' + reply.recent
 							.map((r) => `${fmtTime(r.at)} 群${r.groupId} ${r.sent ? '已接' : '没接'}${r.reason === 'silence' ? '（冷场找话）' : ''}`)
@@ -1244,28 +1305,27 @@ window.__ModuleLoader__.load({
 			const { schema, busy, run, call } = props
 			const list = schema.subPlugins || schema.modules || []
 			return h('div', { key: 'subp' }, [
-				h('div', { style: S.group, key: 'gt' }, '🧩 架构子插件（按洋葱管线 order 排序，可独立启停与热控）'),
+				h('div', { style: S.title, key: 'gt' }, `子插件  ${list.filter(p => p.on).length} / ${list.length} 已启用`),
 				list.length === 0
 					? h('div', { style: S.msg, key: 'empty' }, '（未读取到子插件清单）')
 					: list.map((p) => h('div', {
 						key: p.id,
-						style: { border: '1px solid rgba(127,127,127,.22)', borderRadius: 8, padding: '8px 10px', marginBottom: 8 },
+						style: { borderTop: line, paddingBlock: 10 },
 					}, [
 						h('div', { style: S.row, key: 'hd' }, [
-							h('span', { key: 'ord', style: S.chip }, `order ${p.order || 100}`),
-							h('span', { key: 'nm', style: Object.assign({}, S.label, { fontWeight: 600 }) }, `${p.title || p.label} (${p.id})`),
+							h('span', { key: 'nm', style: Object.assign({}, S.label, { fontWeight: 550 }), title: `加载顺序 ${p.order ?? 100}` }, [p.title || p.label, h('span', { key: 'id', style: { ...S.msg, marginLeft: 8, fontWeight: 400 } }, p.id)]),
 							h('span', { key: 'st', style: S.badge(!!p.on) }, p.on ? '运行中' : '已停用'),
 							p.alwaysOn
 								? h('span', { key: 'ao', style: { fontSize: 12, opacity: .65 } }, '基础常驻')
 								: h('input', {
-									key: 'tg', type: 'checkbox', checked: !!p.on, disabled: busy, title: p.desc || p.hint || '',
+									key: 'tg', type: 'checkbox', 'aria-label': p.title || p.label || p.id, checked: !!p.on, disabled: busy, title: p.desc || p.hint || '',
 									onChange: (e) => run(
 										`子插件 ${p.id} → ${e.target.checked ? '启用' : '停用'}`,
 										() => p.key ? call('set', { key: p.key, value: e.target.checked }) : call('module', { id: p.id, on: e.target.checked }),
 									),
 								}),
 						]),
-						p.desc || p.hint ? h('div', { key: 'dc', style: { fontSize: 12, opacity: .75, marginTop: 3 } }, p.desc || p.hint) : null,
+						p.desc || p.hint ? h('div', { key: 'dc', style: S.msg }, p.desc || p.hint) : null,
 						p.on && p.capabilities?.fallback?.length > 0 && h('div', { key: 'fallback', style: S.msg }, p.capabilities.fallback.join('。')),
 					])),
 			])
@@ -1366,6 +1426,20 @@ window.__ModuleLoader__.load({
 			const [modified, setModified] = useState(false)
 			const schemaVersion = react.useRef(null)
 			const refreshEpoch = react.useRef(0)
+			const [destination, setDestination] = useState(null)
+			const [fieldError, setFieldError] = useState(null)
+			const root = react.useRef(null)
+			const backTo = react.useRef('')
+			useEffect(() => {
+				if (!root.current) return
+				const target = destination ? root.current.querySelector(`[data-setting="${CSS.escape(destination.key)}"]`)
+					: backTo.current && root.current.querySelector(`.qq-checks button[aria-label="${CSS.escape(backTo.current)}"]`)
+				if (!target) return
+				target.scrollIntoView({ block: 'center' })
+				const input = target.matches('button') ? target : target.querySelector('input,select,textarea')
+				input?.focus({ preventScroll: true })
+				if (!destination) backTo.current = ''
+			}, [destination])
 
 			// DSH 的 connection.rpc 返回的是 RPC 信封 {ok:true,value} / {ok:false,error}，
 			// 这里统一拆到「内核自己的返回值」；下面所有面板逻辑都按内核的 {ok,...} 形状写。
@@ -1446,24 +1520,44 @@ window.__ModuleLoader__.load({
 				fallbackSelect()
 			}
 
-			const run = async (label, fn) => {
-				setBusy(true); setMsg('')
+			useEffect(() => {
+				if (!msg || msg.includes('✗') || !msg.endsWith('✓') && msg !== '分群行为已保存') return
+				const timer = setTimeout(() => setMsg(''), 4500)
+				return () => clearTimeout(timer)
+			}, [msg])
+			const run = async (label, fn, field) => {
+				setBusy(true); setMsg(''); setFieldError(null)
 				try {
 					const r = await fn()
-					if (r && r.ok === false) throw new Error(r.error)
+					if (r && r.ok === false) throw new Error(r.error || r.message || '操作未完成')
+					if (field && r?.ok !== true) throw new Error('未收到保存确认，请刷新核对')
 					// 内核返回的 message 优先显示（例如危险操作的二次确认提示 / 自检的失败清单）
 					// 2026-10-11：**保留多行**（自检失败会把失败用例逐行列出来），消息行已开 pre-wrap
 					const detail = r && typeof r.message === 'string' && r.message.trim()
 						? String(r.message).trim()
 						: `${label} ✓`
-					setMsg(detail)
+					setMsg(field?.restartRequired ? `${detail} 重启后生效` : detail)
 					await refresh()
-				} catch (e) { setMsg(`${label} ✗ ${e.message}`) } finally { setBusy(false) }
+					return true
+				} catch (e) {
+					if (field) setFieldError({ key: field.key, text: field.secret ? '凭据未能保存，请重新输入' : `未能保存，${e.message}` })
+					else setMsg(`${label} ✗ ${e.message}`)
+					return false
+				} finally { setBusy(false) }
 			}
 
 			const TABS = tabDefs(schema)
 			const curTab = TABS.find((t) => t.id === tab) || TABS[0]
-			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip }
+			const go = (target, control = null) => {
+				if (!target) return
+				setDestination(control); setQuery(''); setModified(false); setMsg(''); setTip(null); setFieldError(null)
+				setNav(target.id === 'overview' ? '' : categoryOf(target)); setTab(target.id)
+			}
+			const navigate = control => {
+				backTo.current = document.activeElement?.getAttribute?.('aria-label') || ''
+				go(TABS.find(t => t.group === control.group), control)
+			}
+			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError }
 			const search = String(query || '').trim()
 			const activeNav = nav || (curTab.id === 'overview' ? '' : categoryOf(curTab))
 			const categoryTabs = TABS.filter(t => t.id !== 'overview' && categoryOf(t) === activeNav)
@@ -1474,34 +1568,39 @@ window.__ModuleLoader__.load({
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
 					: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
 						// 合并后需要「动作按钮 + 自定义交互」的页走专用组件；其余全是通用折叠渲染
-						: curTab.group === '运维' ? h(GroupTab, Object.assign({}, api, { key: 'op', group: '运维', skipSections: ['OneBot 连接'], extraHead: h(OneBotStatus, Object.assign({}, api, { key: 'oh', section: 'OneBot 连接', sectionTitle: '运维动作' })) }))
+						: curTab.group === '运维' ? h(GroupTab, { ...api, key: 'op', group: '运维', extraHead: h(OneBotStatus, { ...api, key: 'oh', section: 'OneBot 连接', sectionTitle: '连接状态' }) })
 						: curTab.group === '群聊' ? h(GroupTab, Object.assign({}, api, { key: 'g', group: '群聊' }))
 							: curTab.group === '主动接话' ? h(ReplyModeTab, Object.assign({}, api, { key: 'rm' }))
 								: curTab.group === '记忆' ? h(LongMemoryTab, { key: 'lm', ...api })
 									: curTab.group ? h(GroupTab, Object.assign({}, api, { key: curTab.group, group: curTab.group }))
 										: h(TabOverview, { key: 'o2', ...api })
 
-			return h('div', { className: 'qq-console', style: { minWidth: 0, padding: '8px 4px', overflowWrap: 'anywhere', maxWidth: 1060, marginInline: 'auto', accentColor: '#096961' } }, [
-				h('style', { key: 'style' }, `.qq-console summary{cursor:pointer;font-weight:600;padding-block:5px}.qq-console :is(button,input,select,textarea):focus-visible{outline:2px solid #238777;outline-offset:2px}.qq-console button:not(:disabled):hover{box-shadow:inset 0 0 0 1px #238777}.qq-console button:disabled{opacity:.55}.qq-console input[type=checkbox]{width:16px;height:16px;vertical-align:middle}.qq-console nav[aria-label="控制台页面"] button{flex:1;max-width:140px;padding-inline:5px}`),
-				h('header', { key: 'filters', style: { ...S.row, gap: 12, marginBottom: 10 } }, [
-					h('input', { key: 'search', type: 'search', 'aria-label': '搜索设置', placeholder: '搜索设置', value: query || '',
-						onChange: e => setQuery(e.target.value), style: { ...S.input, flex: '1 1 140px', minWidth: 0, minHeight: 36 } }),
-					h('label', { key: 'modified', style: { display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 13 } }, [
+			return h('div', { className: 'qq-console', ref: root }, [
+				h('style', { key: 'style' }, styles),
+				h('div', { key: 'top', className: 'qq-top' }, [
+				h('nav', { className: 'qq-main', key: 'tabs', 'aria-label': '控制台页面' }, ['总览', '聊天', '人格', '能力', '系统'].map(label => {
+					const first = label === '总览' ? TABS[0] : TABS.find(t => t.id !== 'overview' && categoryOf(t) === label)
+					const selected = !search && !modified && label === (activeNav || '总览')
+					return h('button', { key: label, type: 'button', disabled: !first, 'aria-pressed': selected, onClick: () => go(first) }, label)
+				})),
+				h('header', { key: 'filters', className: 'qq-filters' }, [
+					h('div', { key: 'search', className: 'qq-search' }, [icon('Search'),
+						h('input', { key: 'input', type: 'search', 'aria-label': '搜索设置', placeholder: '搜索设置', value: query || '',
+							onChange: e => setQuery(e.target.value), style: { ...S.input, width: '100%', paddingLeft: 32 } })]),
+					h('label', { key: 'modified', className: 'qq-inline' }, [
 						h('input', { key: 'check', type: 'checkbox', checked: modified, onChange: e => setModified(e.target.checked) }), '仅看已修改',
 					]),
 				]),
-				h('nav', { style: S.tabs, key: 'tabs', 'aria-label': '控制台页面' }, ['总览', '聊天', '人格', '能力', '系统'].map(label => {
-					const first = label === '总览' ? TABS[0] : TABS.find(t => t.id !== 'overview' && categoryOf(t) === label)
-					const selected = !search && !modified && label === (activeNav || '总览')
-					return h('button', { key: label, type: 'button', disabled: !first, 'aria-pressed': selected, style: selected ? S.tabOn : S.tab,
-						onClick: () => { setQuery(''); setModified(false); setMsg(''); setNav(label === '总览' ? '' : label); setTab(first.id) } }, label)
-				})),
-				!search && !modified && categoryTabs.length > 0 ? h('nav', { style: S.tabs, key: 'details', 'aria-label': activeNav + '设置' }, categoryTabs.map(t => h('button', {
-					key: t.id, type: 'button', 'aria-pressed': curTab.id === t.id, style: curTab.id === t.id ? S.tabOn : S.tab, onClick: () => setTab(t.id),
+				]),
+				!search && !modified && categoryTabs.length > 0 ? h('nav', { className: 'qq-sub', key: 'details', 'aria-label': activeNav + '设置' }, categoryTabs.map(t => h('button', {
+					key: t.id, type: 'button', 'aria-pressed': curTab.id === t.id, onClick: () => go(t),
 				}, groupLabel(t.label)))) : null,
+				!search && !modified && destination && h('button', { key: 'back', type: 'button', className: 'qq-plain', onClick: () => go(TABS[0]) }, [icon('ArrowLeft'), '返回总览']),
+				msg && schema && status && h('div', { role: 'status', className: 'qq-feedback', 'data-error': msg.includes('✗'), key: 'msg' }, [
+					h('span', { key: 'text' }, msg),
+					h('button', { key: 'close', className: 'qq-plain', title: '关闭提示', 'aria-label': '关闭提示', onClick: () => setMsg('') }, icon('X')),
+				]),
 				body,
-
-				h('div', { role: 'status', style: msg || busy ? { ...S.msg, position: 'sticky', bottom: 6, padding: '8px 12px', background: msg.includes('✗') ? '#912731' : '#096961', color: '#fff', opacity: 1, borderRadius: 6 } : S.msg, key: 'msg' }, msg || (busy ? '处理中…' : '')),
 
 				// ═══ 诊断报告弹窗（一键诊断：摘要 + 报告路径 + 正文 + 复制）═══
 				reportBox ? h('div', {
@@ -1520,7 +1619,7 @@ window.__ModuleLoader__.load({
 						},
 						onClick: (e) => e.stopPropagation(),
 					}, [
-						h('div', { key: 't', style: { fontWeight: 700, marginBottom: 8, fontSize: 15 } }, '🩺 诊断完成'),
+						h('div', { key: 't', style: S.title }, '诊断完成'),
 						h('div', { key: 's', style: { fontSize: 13, marginBottom: 6, lineHeight: 1.5 } },
 							(reportBox.summary && reportBox.summary.text) || '检查完成'),
 						h('div', { key: 'p', style: { fontSize: 12, marginBottom: 8, lineHeight: 1.6, wordBreak: 'break-all' } }, [
@@ -1617,7 +1716,7 @@ window.__ModuleLoader__.load({
 		  const [exportText, setExportText] = useState('')
 		  const [previewScope, setPreviewScope] = useState('')
 		  const [previewOut, setPreviewOut] = useState(null)
-		  const [cfgOpen, setCfgOpen] = useState(false)
+		  const [cfgOpen, setCfgOpen] = useState(!!props.destination)
 		  const [editDraft, setEditDraft] = useState(null)
 
 		  const say = (t) => setLocal(String(t || ''))
@@ -1672,7 +1771,6 @@ window.__ModuleLoader__.load({
 		      if (!r || typeof r !== 'object') throw new Error('返回为空：' + JSON.stringify(raw || null).slice(0, 120))
 		      if (r.ok === false) throw new Error(r.error || '接口返回失败')
 		      setData(r)
-		      say(`状态已刷新：${r.entries ?? '?'} 条记忆`)
 		    } catch (e) { say(`读取状态失败：${e.message}`) }
 		  }, [call, ctx])
 
@@ -1697,6 +1795,8 @@ window.__ModuleLoader__.load({
 		    try {
 		      const r = unwrap(await call(payload))
 		      if (!r || r.ok === false) throw new Error(r?.error || r?.reason || '未收到操作结果')
+		      if (r.result?.ok === false) throw new Error(r.result.reason || '整理未完成')
+		      if (r.result?.failed?.length) throw new Error(`${r.result.failed.length} 个会话整理失败，已新增 ${r.result.added || 0} 条`)
 		      say(`${label} ✓${r && r.message ? ` ${r.message}` : ''}`)
 		      if (after) await after(r)
 		    } catch (e) { say(`${label} ✗ ${e.message}`) } finally { setBusy2(false) }
@@ -1714,54 +1814,49 @@ window.__ModuleLoader__.load({
 		  const org = st.organize || {}
 		  // 状态灯里的三项（2026-11-10）：只显示「插件真正读到的」；filled 缺失时按 configured 兜底。
 		  const filled = llm.filled || {}
-		  const yc = (ok) => (ok ? '✅' : '❌')
+		  const yc = ok => ok ? '已填' : '未填'
 		  // when() 在本组件上方已经定义（“今天是第几天”），这里只补一个完整时间格式化
 		  const fmtTime = (ts) => { try { return new Date(ts).toLocaleString() } catch { return String(ts) } }
 		  const top = h('div', { style: S.card, key: 'top' }, [
-		    h('div', { style: S.title, key: 't' }, '长期记忆'),
+		    h('div', { style: S.title, key: 't' }, `长期记忆  ${st.entries ?? '—'} 条`),
 		    h('div', { style: S.row, key: 'r1' }, [
 		      // 0 条不再标红：那是「还没开始记」，不是错误
-		      h('span', { key: 'a', style: S.badge(true) }, `${st.entries ?? '—'} 条记忆`),
-		      h('span', { key: 'b', style: S.badge(true) }, `已遗忘 ${st.forgotten ?? 0}`),
-		      h('span', { key: 'c', style: S.badge(Boolean(llm.configured)) },
-		        llm.configured ? `整理接口已配置（${llm.model || '未填模型'}）` : '整理接口未配置'),
-		      h('span', { key: 'c2', style: { fontSize: 12, opacity: .8, marginLeft: 2 } },
-		        `地址 ${yc(filled.baseUrl)} 模型 ${yc(filled.model)} Key ${yc(filled.apiKey)}`),
-		      h('span', { key: 'd', style: S.badge(st.autoOrganize) }, st.autoOrganize ? '自动整理开' : '自动整理关'),
-		      h('span', { key: 'e', style: S.badge(st.injectEnabled) }, st.injectEnabled ? '每轮注入开' : '每轮注入关'),
+		      h('span', { key: 'd', style: S.msg }, `${st.autoOrganize ? '自动整理' : '手动整理'} · ${st.injectEnabled ? '自动召回' : '自动召回已关'} · 已遗忘 ${st.forgotten ?? 0} 条`),
 		      st.running ? h('span', { key: 'f', style: S.badge(true) }, '正在整理…') : null,
 		    ]),
 		    h('div', { style: Object.assign({}, S.msg, { whiteSpace: 'pre-wrap' }), key: 'r2' },
-		      `范围：${st.scopeSummary || '—'}｜最早 ${when(st.oldest)}，最新 ${when(st.newest)}\n`
-		      + `上次整理：${org.at ? fmtTime(org.at) : '还没跑过'}` + (org.error ? `｜原因：${org.error}` : '') + '\n'
-		      + `目录：${st.dir || ''}`
-		      + (llm.configured ? '' : (st.useSessionModel
-		        ? '\n独立整理 API 未配置：会优先尝试各 QQ/群对应的会话模型；会话模型失败后没有备用。需要备用时，展开「整理模型」填写独立 API。'
-		        : '\n整理模型未配置：展开下面的「整理模型」填写独立 API，或开启「优先使用会话模型」。'))),
+		      `${st.scopeSummary || '暂无范围信息'}\n上次整理  ${org.at ? fmtTime(org.at) : '暂无记录'}` + (org.error ? `  ${org.error}` : '')),
+		    h('details', { key: 'engine', style: S.msg }, [
+		      h('summary', { key: 'summary' }, st.useSessionModel ? '优先使用会话模型' : llm.configured ? `独立整理模型  ${llm.model}` : '整理模型未配置'),
+		      h('div', { key: 'details' }, `独立接口  地址${yc(filled.baseUrl)}，模型${yc(filled.model)}，密钥${yc(filled.apiKey)}\n最早记录  ${when(st.oldest)}    最新记录  ${when(st.newest)}\n${st.dir || ''}`),
+		    ]),
 		    h('div', { style: S.row, key: 'r3' }, [
-		      h('button', { key: 'o', style: S.btn, disabled: busy2, onClick: () => act('整理一轮', { op: 'organize', force: true }, async () => { await loadStatus(); await loadList() }) }, '⚙ 立刻整理一轮'),
-		      h('button', { key: 't', style: S.btn, disabled: busy2, onClick: () => act('测试接口', { op: 'testLlm' }) }, '🔌 测试整理接口'),
-		      h('button', { key: 'rf', style: S.btn, disabled: busy2, onClick: async () => { await loadStatus(); await loadList() } }, '刷新'),
+		      h('button', { key: 'o', style: S.btn, disabled: busy2, onClick: () => props.setConfirmBox({ title: '立即整理记忆？',
+		        lines: ['将读取开放范围内的新消息并调用整理模型，可能产生费用。'], okLabel: '确认整理',
+		        onOk: () => act('整理记忆', { op: 'organize', confirm: true, force: true }, refreshAll) }) }, '立即整理'),
+		      h('button', { key: 't', style: S.btn, disabled: busy2, onClick: () => act('测试接口', { op: 'testLlm' }) }, '测试整理接口'),
+		      h('button', { key: 'rf', style: S.btn, disabled: busy2, title: '刷新记忆', 'aria-label': '刷新记忆', onClick: refreshAll }, icon('RefreshCw')),
 		      h('button', { key: 'cfg', style: S.btn, onClick: () => setCfgOpen(!cfgOpen) }, (cfgOpen ? '▾ 收起配置' : '▸ 存储范围与整理模型')),
 		    ]),
-		    local ? h('div', { style: S.msg, key: 'm' }, local) : (msg ? h('div', { style: S.msg, key: 'm2' }, msg) : null),
+		    local && h('div', { style: S.msg, key: 'm' }, local),
 		  ])
 
 		  // ── 配置区（直接复用外层的 ctrlRow，保存走统一的 set 接口）──
 		  const cfgApi = {
-		    busy: busy2,
-		    setMsg: say,
+		    busy: busy2 || props.busy,
+		    fieldError: props.fieldError,
+		    setFieldError: props.setFieldError,
 		    tip,
 		    setTip,
-		    async run(label, fn) {
+		    async run(label, fn, field) {
 		      setBusy2(true); say('')
-		      try { await fn(); say(`${label} ✓`); await loadStatus() } catch (e) { say(`${label} ✗ ${e.message}`) } finally { setBusy2(false) }
+		      try {
+		        const saved = await props.run(label, fn, field)
+		        if (saved) await loadStatus()
+		        return saved
+		      } finally { setBusy2(false) }
 		    },
-		    call: (op, payload) => {
-		      if (op !== 'set' || !payload) return Promise.reject(new Error(`不支持的操作：${op}`))
-		      return ctx.connection.rpc.call(CHANNEL, 'set', { key: payload.key, value: payload.value })
-		        .then((r) => { if (r && r.ok === false) throw new Error(r.error); return r })
-		    },
+		    call: props.call,
 		  }
 		  // 「记忆」页不再分两页：所有控件都在这一页，按小节折成折叠块（存储范围 / 整理模型 / 高级参数）。
 		  // 后端已经把 `记忆（高级）` 并进「记忆」（section 仍是各自的名字），这里只决定块的顺序与默认开合。

@@ -100,6 +100,34 @@ test('公开回顾使用新会话，保留旧映射且不继承旧私聊上下�
   } finally { env.dispose() }
 })
 
+test('空间回顾只附上允许自动召回的群记忆，手动或关闭的群仍按原规则保留公开聊天素材', async t => {
+  const dataDir = tmpDir('qzone-groups')
+  seedDay(dataDir)
+  writeArchive(dataDir, `group:${GROUP_ID}`, [msg(1001, '小司', '群内公开聊天')])
+  const config = qzoneCfg({ feedDays: 0 })
+  config.pluginConfig['long-memory'] = { groupsMode: 'all', autoOrganize: false }
+  config.groupBehavior = { 573100001: { memory: 'manual' }, 573100002: { memory: 'off' } }
+  const env = await bootKernel({ dataDir, config })
+  t.after(() => env.dispose())
+  const store = env.kernel.shared.longMemory.store
+  const scope = `group:${GROUP_ID}`
+  for (const item of [{ text: '有效群记忆' }, { text: '过期群记忆', memoryType: 'plan', dueAt: Date.now() - 100 },
+    { text: '主人喜欢咖啡' }, { text: '主人不喜欢咖啡' }, { text: '手动群记忆', scope: 'group:573100001' },
+    { text: '关闭群记忆', scope: 'group:573100002' }, { text: '私有记忆', scope: 'private:10001' }]) {
+    assert.ok(store.add({ scope, ...item }).ok)
+  }
+  let prompt = ''
+  env.ctx.setPromptHandler(async req => {
+    prompt = req.content[0].text
+    await env.ctx._registeredTools.get('mcp__qq__skip_qzone').execute({ target: 'desk', reason: '模拟跳过' })
+    env.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end', reason: 'done' })
+  })
+  await env.kernel.shared.qzoneDesk.runNow('群记忆范围测试')
+  assert.match(prompt, /有效群记忆/)
+  assert.match(prompt, /明天上班了/)
+  assert.doesNotMatch(prompt, /手动群记忆|关闭群记忆|过期群记忆|私有记忆|喜欢咖啡/)
+})
+
 test('当日回顾：读取素材与配置额度，提醒公开边界，然后写一条', async () => {
   const dataDir = tmpDir('qzone-run')
   seedDay(dataDir)

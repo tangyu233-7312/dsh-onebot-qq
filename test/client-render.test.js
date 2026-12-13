@@ -49,6 +49,7 @@ test('总览首屏和人格与语气的人设版本共用切换入口，预览�
   for (const tab of ['overview', 'group:人设与语气']) {
     const view = renderClientPage({ tab, schema, status })
     const header = findElement(view.renderShell(), n => n.type === 'header')
+    if (tab !== 'overview') assert.match(textOfNode(view.tree), /人设全文常驻系统提示词.*重启后生效/)
     assert.doesNotMatch(textOfNode(header), /QQ 控制台|昵称示例|甲/)
     assert.match(textOfNode(view.tree), tab === 'overview' ? /当前人格 甲 切换人格.*今日入站/ : /人格与语气.*人设版本.*当前人格 甲 切换人格.*同一会话隔几轮重读人设/)
     const button = pattern => findElement(view.tree, n => n.type === 'button' && pattern.test(textOfNode(n)))
@@ -58,13 +59,34 @@ test('总览首屏和人格与语气的人设版本共用切换入口，预览�
     await button(/^乙$/).props.onClick()
     assert.deepEqual(view.requests.map(r => r.slice(1)), [['persona', { op: 'preview', name: '乙' }]])
     if (tab !== 'overview') {
-      button(/人设版本（收起）/).props.onClick()
+      const fold = button(/^人设版本$/)
+      assert.equal(fold.props['aria-expanded'], true)
+      fold.props.onClick()
       assert.doesNotMatch(textOfNode(view.rerender()), /当前人格|切换人格|使用中/)
     }
   }
   const empty = renderClientPage({ tab: 'overview', schema, status: { persona: { personas: [] } } })
   assert.match(textOfNode(empty.tree), /暂无可用的人设版本/)
   assert.equal(findElement(empty.tree, n => n.type === 'button' && textOfNode(n) === '切换人格').props.disabled, true)
+})
+
+test('初始配置和功能自检常驻，全部就绪仍可定位连接设置并返回总览', async t => {
+  const schema = await bootSchema(t)
+  const status = { onboarding: [{ id: 'onebot', label: 'OneBot 连接', ok: true, hint: '已连接' }],
+    features: [{ id: 'tts', label: '语音输出', state: 'on', hint: '语音网关' }] }
+  const view = renderClientPage({ tab: 'overview', schema, status })
+  for (const title of ['初始配置', '功能自检']) {
+    const section = findElement(view.tree, n => n.type === 'section' && n.props['aria-label'] === title)
+    assert.ok(findElement(section, n => n.type === 'li'))
+    assert.equal(findElement(section, n => n.type === 'details'), null)
+  }
+  findElement(view.tree, n => n.props['aria-label'] === '设置OneBot 连接').props.onClick()
+  const page = view.rerender()
+  assert.ok(findElement(page, n => n.props['data-setting'] === 'onebot.wsUrl'))
+  assert.ok(findElement(page, n => n.type === 'input' && n.props.type === 'password'))
+  findElement(view.renderShell(), n => n.type === 'button' && textOfNode(n) === '返回总览').props.onClick()
+  assert.match(textOfNode(view.rerender()), /初始配置.*已连接.*功能自检.*语音网关/)
+  assert.equal(view.requests.length, 0)
 })
 
 test('自由时间页展示本次活动和剩余额度，确认后只结束选中的活动', async t => {
@@ -113,6 +135,15 @@ test('「提示词」页：每段提示词都是一个可编辑框（默认收�
   for (const c of skeleton) assert.ok(textOfNode(opened).includes(c.label), c.key)
   const text = textOfNode(opened)
   assert.ok(text.includes('清空这个框') || text.includes('恢复默认提示词'), '每个框都要讲清"清空=不注入"并给恢复入口')
+})
+
+test('立即整理记忆先提示模型费用，只有确认后才提交整理请求', async t => {
+  const schema = await bootSchema(t)
+  const view = renderClientPage({ tab: 'group:记忆', schema, click: /^立即整理$/ })
+  assert.match(textOfNode(view.renderShell()), /可能产生费用/)
+  assert.equal(view.requests.length, 0)
+  findElement(view.renderShell(), n => n.type === 'button' && textOfNode(n) === '确认整理').props.onClick()
+  assert.deepEqual(view.requests[0].slice(1), ['mem', { op: 'organize', confirm: true, force: true }])
 })
 
 test('记忆库每条记录都有编辑入口，打开后可改正文、标签、人物和记忆类型', async t => {

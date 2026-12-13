@@ -288,12 +288,12 @@ export default {
       hint: '模型打分高的（承诺、关键转折）分越高。调大 = 更爱提它觉得重要的事，哪怕和当下话题关系不大。',
     },
     toolRemember: {
-      type: 'bool', default: true, group: '记忆', section: '工具',
+      type: 'bool', default: true, group: '记忆', section: '工具', restartRequired: true,
       label: '允许它自己记（remember 工具）',
       hint: '开：对方说「记住这件事」时它能直接写一条。关：只靠定时整理。',
     },
     toolRecall: {
-      type: 'bool', default: true, group: '记忆', section: '工具',
+      type: 'bool', default: true, group: '记忆', section: '工具', restartRequired: true,
       label: '允许它自己翻记忆（recall_memory 工具）',
       hint: '开：它想不起来细节时可以主动查。关：只吃每轮自动注入的那几条。',
     },
@@ -310,7 +310,10 @@ export default {
     const adminQq = () => String(bot.core?.adminQq || '')
 
     // ── 作用域 / 隔离 ───────────────────────────────────────────────────
-    /** 某个 chatKey 是否允许记忆（存储范围）。 */
+    const groupMode = key => key?.startsWith('group:') ? bot.groupBehavior?.(key.slice(6))?.memory : undefined
+    const autoAllowed = key => on() && scopeAllowed(key) && groupMode(key) !== 'manual'
+
+    /** 群覆盖只能收紧存储范围，不向群开放全局未允许的记忆。 */
     function scopeAllowed(chatKey) {
       const key = String(chatKey || '')
       if (!/^(group|private):\d{4,12}$/.test(key)) return false
@@ -320,6 +323,7 @@ export default {
         if (listed.length) return listed.includes(key.slice('private:'.length))
         return cfg.privateAll !== false
       }
+      if (groupMode(key) === 'off') return false
       const mode = String(cfg.groupsMode || 'none')
       if (mode === 'all') return true
       if (mode === 'list') return (Array.isArray(cfg.groupsInclude) ? cfg.groupsInclude : []).map(String).includes(key.slice('group:'.length))
@@ -421,7 +425,7 @@ export default {
       llmOf: () => bot.llm,
       sessionIdOf: (scope) => bot.dsh?.sessionOf?.(scope) || '',
       log: (m) => log.info?.(m),
-      inScope: (scope) => scopeAllowed(scope),
+      inScope: autoAllowed,
     })
 
     let timer = null
@@ -448,7 +452,7 @@ export default {
         if (!ev || !ev.wake) return
         if (ev.wake.kind === 'welcome') return
         const chatKey = String(ev.chatKey || '')
-        if (!scopeAllowed(chatKey)) return
+        if (!autoAllowed(chatKey)) return
         if (ev._scratch && ev._scratch['long-memory:injected']) return
         const cfg = cfgOf()
         const extras = (ev._scratch.turnExtras ??= {})
@@ -466,6 +470,7 @@ export default {
         const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, qqList, shown, currentOnly: true })
         if (!block) return
         ev.hint.push(block)
+        ev._scratch.memoryCount = included.length
         if (shown instanceof Map) for (const memory of included) shown.set(memory.id, memoryVersion(memory))
         const record = () => {
           recordRecall(included, userTurn)
@@ -595,6 +600,7 @@ export default {
         const sub = String(argv[0] || 'status').toLowerCase()
         const send = (t) => bot.deliver(ev.chatKey, t)
         if (ev.sender?.isMaster !== true || String(ev.sender.qq) !== adminQq()) return send('这个命令只有主人能用')
+        if (groupMode(ev.chatKey) === 'off') return send('本群已关闭长期记忆')
         if (['correct', 'confirm', 'cancel'].includes(sub)) return correct(ev, sub, argv.slice(1))
         const globalAdmin = ev.sender?.isMaster === true && /^\d+$/.test(adminQq()) && ev.chatKey === `private:${adminQq()}`
         const visibleRows = () => store.all().filter(m => globalAdmin || m.scope === ev.chatKey)
@@ -641,6 +647,28 @@ export default {
 
     // ── 给控制台用的能力（`bot.shared.longMemory`；与旧插件的 shared 槽完全无关）──
     bot.shared.longMemory = {
+      // 空间仅使用当前群允许自动召回的内容，不让旧事件日志绕开权限、修订或期限。
+      publicGroupRows() {
+        const now = Date.now()
+        const byScope = new Map()
+        if (!on() || cfgOf().injectEnabled === false) return byScope
+        const allowed = new Map()
+        const groups = store.all().filter(row => {
+          if (typeof row?.scope !== 'string' || !row.scope.startsWith('group:') || row.forgottenAt) return false
+          if (!allowed.has(row.scope)) allowed.set(row.scope, autoAllowed(row.scope))
+          return allowed.get(row.scope)
+        })
+        for (const row of resolveDeadlines(groups, bot.shared.alarms)) {
+          if ((row.dueAt && row.dueAt <= now) || (row.state && row.state !== 'active')) continue
+          if (!byScope.has(row.scope)) byScope.set(row.scope, [])
+          byScope.get(row.scope).push(row)
+        }
+        for (const [scope, rows] of byScope) {
+          const conflicts = pendingConflicts(rows)
+          byScope.set(scope, rows.filter(row => !conflicts.has(row.id)).map(({ text, createdAt, lastRecalledAt }) => ({ text, createdAt, lastRecalledAt })))
+        }
+        return byScope
+      },
       resolvedRows: () => resolveDeadlines(store.all(), bot.shared.alarms),
       store,
       organizer,

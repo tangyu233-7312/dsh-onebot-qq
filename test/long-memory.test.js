@@ -248,6 +248,23 @@ test('整理：过截止日期的计划仍提供给状态更新，但标为待�
   assert.match(prompt, /完成 Godot 项目/)
 })
 
+test('整理期间收紧范围，不提交迟到的结果或切换备用模型', async t => {
+  const dir = tmp('organize-scope')
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const store = createStore({ dir, log: { warn() {} } })
+  const scope = `group:${GROUP_ID}`
+  let allowed = true
+  const organizer = createOrganizer({ store, archiveDirOf: () => dir, cfgOf: () => ({ groupsMode: 'all' }),
+    inScope: () => allowed, sessionIdOf: () => 'fixture', llmOf: () => ({
+      route: async () => ({ provider: 'mock', model: 'fixture' }),
+      complete: async () => { allowed = false; return { ok: true, text: '[{"text":"不应保留"}]' } },
+    }) })
+  const result = await organizer.organizeOne({ scope, rows: [{ dir: 'in', ts: 99, messageId: 3, text: '测试消息' }] })
+  assert.equal(result.code, 'out_of_scope')
+  assert.equal(store.watermarkOf(scope), 0)
+  assert.equal(store.size(), 0)
+})
+
 test('整理：实际API输入遵循低于或高于默认值的字符预算并保留最新消息', async t => {
   for (const budget of [1000, 8000]) await t.test(`maxCharsPerRound=${budget}`, async t => {
     const dir = tmp('organize-budget')

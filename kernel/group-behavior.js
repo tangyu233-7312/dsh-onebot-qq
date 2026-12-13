@@ -4,6 +4,7 @@ export const GROUP_BEHAVIOR = Object.freeze({
   proactive: Object.freeze(['inherit', 'topic', 'off']),
   experience: switchOptions,
   historyImages: switchOptions,
+  memory: Object.freeze(['inherit', 'manual', 'off']),
   freeTime: switchOptions,
   tts: switchOptions,
   sing: switchOptions,

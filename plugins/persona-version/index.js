@@ -132,14 +132,14 @@ export default {
     // ── 系统提示词里的人设（2026-11-10）──
     // 默认只放一小段「人格骨架」，全文靠 read_persona 按需读；打开下面的开关才把全文常驻。
     promptFull: {
-      type: 'bool', default: false, group: '人设版本',
+      type: 'bool', default: false, group: '人设版本', restartRequired: true,
       label: '人设全文常驻系统提示词',
       hint: '开：将当前人设正文写入系统模板，输入用量随正文长度、缓存与上下文变化。\n'
         + '关（默认）：系统模板保留通用骨架；新会话及到达重读间隔时提示read_persona读取正文，其他时候按需读取。\n'
         + '改模式后重启 DSH，并核验实际 preset；旧会话全文重读受宿主缓存影响，不保证下一句生效。',
     },
     promptFullMaxBytes: {
-      type: 'int', default: 12000, min: 1000, max: 40000, step: 1000, group: '人设版本',
+      type: 'int', default: 12000, min: 1000, max: 40000, step: 1000, group: '人设版本', restartRequired: true,
       label: '全文常驻时的字数上限',
       hint: '超过这个字节数的部分会被截断（防一篇巨长人设把系统提示词吃光）。只在上面那个开关打开时有效。',
     },

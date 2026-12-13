@@ -185,6 +185,22 @@ test('功能自检：挂起的自定义侧车探针仍有外层超时，不拖�
   assert.match(status.features.find(f => f.id === 'videoRead').hint, /侧车状态探测超时/)
 })
 
+test('自检按实际设置显示历史看图与空间提醒，保留整点和关闭语义', async t => {
+  const store = configFixture(t)
+  const base = store.read()
+  for (const [hour, text, enabled] of [[0, /定时提醒已关闭/, false], [9, /09:00/, true]]) {
+    fs.writeFileSync(store.configPath, JSON.stringify({ ...base, pluginConfig: {
+      qzone: { nudgeTo: 'private:10001', nudgeHour: hour, nudgeMinute: 0 },
+      'media-context': { enabled, cacheHours: 24, maxFrames: 3 },
+    } }))
+    const status = await createAdminEndpoints({ configPath: store.configPath, log: quiet }).handle('status')
+    assert.match(status.features.find(row => row.id === 'qzone').hint, text)
+    const hi = status.features.find(row => row.id === 'historyImages')
+    assert.equal(hi.state, enabled ? 'on' : 'off')
+    if (enabled) assert.match(hi.hint, /3 张/)
+  }
+})
+
 test('功能自检：记忆按存储范围与模型路由显示，禁用插件不显示开启', async t => {
   const store = configFixture(t)
   const base = store.read()

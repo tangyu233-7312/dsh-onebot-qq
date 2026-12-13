@@ -349,6 +349,9 @@ test('合批共享群历史和重复图，仍保留两人消息、引用和图�
   assert.equal(req.content.filter((x) => x.type === 'image').length, 1)
   assert.ok(req.content.some((x) => x.text?.includes('QQ 消息 ID 741')))
   assert.ok(req.content.some((x) => x.text?.includes('QQ 消息 ID 742')))
+  const traces = (await h.kernel.handleAdminRpc('status')).recentReplies
+  assert.equal(traces.length, 2)
+  for (const row of traces) assert.deepEqual(row.context, { messages: 2, images: 1, historyImages: 0, memories: 0 })
   start(h, req)
   end(h, req)
 })

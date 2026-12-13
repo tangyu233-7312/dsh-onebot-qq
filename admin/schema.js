@@ -100,11 +100,7 @@ const CORE_CONTROLS = [
   // ── OneBot 连接（对接任意 OneBot v11 协议端）──────
   {
     key: 'info.onebot', group: 'OneBot 连接', type: 'info',
-    text: '分三步接上 OneBot 协议端（任意 OneBot v11 实现；配置键是 onebot.*，与具体实现无关）：\n'
-      + '① 先在本机装好并启动协议端并登录 QQ（各实现方式不同：有的自己拉起 QQ，有的注入已在运行的 QQ 进程，详见 docs/安装与卸载.md §二）；\n'
-      + '② 在协议端配置里打开「WebSocket 服务端」（常见默认 ws://127.0.0.1:3001）和「HTTP 服务端」（常见默认 http://127.0.0.1:3000）；有 token 就一并填到下面（部分实现强制要 token，两个都要填）；\n'
-      + '③ 填好地址/token 后先让输入框失焦（离开输入框就会保存），再点「运维」页的「🔌 测试 OneBot 连接」：出现 ✅ 就说明通了（测的是已保存的配置）。\n'
-      + '⚠️ 两个地址都在同一台机器时用 127.0.0.1 即可；跨机器要把 127.0.0.1 换成协议端那台机器的 IP，并确认防火墙放行端口。',
+    text: 'WebSocket 接收入站消息，HTTP 用于调用协议端。跨机器部署时，两个地址都应指向协议端所在的主机。',
   },
   {
     key: 'onebot.wsUrl', group: 'OneBot 连接', type: 'str', label: 'OneBot v11 正向 WS 地址',
@@ -449,21 +445,21 @@ export const ACTIONS = [
   // 按钮的实现在 admin/endpoints.js 的 action()，那边调 kernel.state.sidecar
   // （插件在 setup 里把自己的控制器挂上去）。插件没启用时点了会明确说"未安装"。
   {
-    id: 'sidecar-status', group: '侧车运维', onGroup: true, label: '🩺 侧车状态',
+    id: 'sidecar-status', group: '侧车运维', onGroup: true, label: '侧车状态',
     hint: '解析侧车（默认 127.0.0.1:3972）在不在、ffmpeg / yt-dlp 能不能用。'
       + '「链接解析」和「看视频」都靠它，侧车不在时这两个功能会降级但聊天不受影响。',
   },
   {
-    id: 'sidecar-start', group: '侧车运维', onGroup: true, label: '▶️ 启动侧车',
+    id: 'sidecar-start', group: '侧车运维', onGroup: true, label: '启动侧车',
     hint: '把侧车拉起来（独立进程，关掉 DSH 不会带走它）。启动要 2-3 秒，之后点「侧车状态」确认。',
   },
   {
-    id: 'sidecar-stop', group: '侧车运维', onGroup: true, label: '⏹ 停止侧车',
+    id: 'sidecar-stop', group: '侧车运维', onGroup: true, label: '停止侧车',
     hint: '只停「由插件拉起来」的那个侧车。手动启动的（start.bat / 双击窗口）请自己关掉那个窗口。',
     confirm: { title: '⚠️ 确认停止侧车？', okLabel: '确认停止' },
   },
   {
-    id: 'sidecar-restart', group: '侧车运维', onGroup: true, label: '↻ 重启侧车',
+    id: 'sidecar-restart', group: '侧车运维', onGroup: true, label: '重启侧车',
     hint: '停掉再拉起来。改过 sidecar.config.json（端口 / 上限 / 代理）之后用它生效。',
   },
 
@@ -518,10 +514,10 @@ export const ACTIONS = [
     },
   },
 
-  // 新手向导 / 连接自检（契约 §3.1）
+  // 初始配置 / 连接自检（契约 §3.1）
   {
-    id: 'onebot-check', group: '运维', label: '🔌 测试 OneBot 连接',
-    hint: '向协议端发一次 get_login_info：通了一次就能收到消息；失败会给出原因（未启动 / 地址错 / token 错）。',
+    id: 'onebot-check', group: '运维', label: '测试连接',
+    hint: '向协议端请求一次 get_login_info，检查连接和登录状态。',
   },
   {
     id: 'onebot-reconnect', group: '运维', label: '↻ 重新连接 OneBot',
@@ -726,6 +722,7 @@ function pluginEntries(kernel) {
         label: fdef.label || field,
         unit: fdef.unit || '',
         unitKey: fdef.unitKey,
+        restartRequired: fdef.restartRequired === true,
         migrateConfig: def.migrateConfig,
         scale: Number(fdef.scale) > 0 ? Number(fdef.scale) : 1,
         min: fdef.min,
@@ -1091,6 +1088,7 @@ function controlView(entry, rawConfig, kernel) {
     if (!String(entry.key).startsWith(`${entry.plugin}.`)) view.mapped = true
   }
   if (entry.secret) view.secret = true
+  if (entry.restartRequired) view.restartRequired = true
   const initial = resetValue(entry)
   if (initial !== undefined && view.value !== initial) view.resetValue = initial
   if (!entry.secret && getPath(rawConfig, entry.configPath) !== undefined && (entry.default !== undefined || view.helperDefault !== undefined)) {

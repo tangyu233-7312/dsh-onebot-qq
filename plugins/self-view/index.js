@@ -9,7 +9,9 @@
  * 两个工具都是**只读**：不产生出站消息、不新建会话。
  * 摘要完全由代码算（不调模型），所以翻一次群不花 token。
  */
-import fs from 'node:fs'
+import fs from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { createInterface } from 'node:readline'
 import path from 'node:path'
 import { visibleSelfRows } from '../../platform/self-visibility.js'
 
@@ -54,46 +56,35 @@ export default {
       return path.isAbsolute(raw) ? raw : path.join(dataDir(), raw)
     }
 
-    /** 读一份留档里这段时间的行（宽松解析，坏行跳过） */
-    const readRows = (file, since) => {
-      let text = ''
-      try { text = fs.readFileSync(file, 'utf8') } catch { return [] }
-      const out = []
-      for (const line of text.split('\n')) {
-        const s = line.trim()
-        if (!s) continue
-        try {
-          const row = JSON.parse(s)
-          const ts = Number(row && row.ts) || 0
-          if (ts < since) continue
-          out.push(row)
-        } catch { /* 坏行跳过 */ }
-      }
-      return out
-    }
-
-    /** 某个会话的摘要：几条、几个人、我说了没、最近几句（截断） */
-    const summarizeChat = (chatKey, since, maxLines) => {
-      const prefix = chatKey.replace(':', '_')
-      let names = []
-      try { names = fs.readdirSync(archiveDir()) } catch { return null }
-      const files = names.filter((n) => {
-        const m = ARCHIVE_RE.exec(n)
-        return m && (m[1] + '_' + m[2]) === prefix
-      })
-      if (!files.length) return null
-      let rows = []
-      for (const f of files) rows = rows.concat(readRows(path.join(archiveDir(), f), since))
-      if (!rows.length) return null
-      rows.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0))
-      const human = rows.filter((r) => r.dir !== 'out')
-      const mine = rows.filter((r) => r.dir === 'out')
+    // 文件可能轮换，行也可能乱序。逐行计数，只保留最近几条需要展示的消息。
+    const summarizeChat = async (chatKey, files, since, maxLines) => {
+      let messages = 0, mine = 0, lastAt = 0
+      const rows = []
       const who = new Map()
-      for (const r of human) {
-        const s = r && r.sender ? r.sender : {}
-        const nm = String(s.card || s.name || '').trim()
-        if (nm) who.set(nm, (who.get(nm) || 0) + 1)
+      for (const file of files) {
+        const stream = createReadStream(file, { encoding: 'utf8' })
+        try {
+          for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
+            let row
+            try { row = JSON.parse(line.trim()) } catch { continue }
+            const at = Number(row?.ts)
+            if (!Number.isFinite(at) || at < since) continue
+            messages++
+            lastAt = Math.max(lastAt, at)
+            if (row.dir === 'out') mine++
+            else {
+              const name = String(row.sender?.card || row.sender?.name || '').trim()
+              if (name) who.set(name, (who.get(name) || 0) + 1)
+            }
+            if (!maxLines || (rows.length === maxLines && at < rows[0].ts)) continue
+            rows.push(row)
+            rows.sort((a, b) => a.ts - b.ts)
+            if (rows.length > maxLines) rows.shift()
+          }
+        } catch (error) { bot.log?.debug?.(`读取群留档失败 ${error.code || ''}`) }
+        finally { stream.destroy() }
       }
+      if (!messages) return null
       const top = [...who.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map((e) => e[0])
       const tail = (maxLines > 0 ? rows.slice(-maxLines) : []).map((r) => {
         const s = r && r.sender ? r.sender : {}
@@ -105,12 +96,12 @@ export default {
       })
       return {
         chatKey: chatKey,
-        messages: rows.length,
-        humans: human.length,
-        mine: mine.length,
+        messages,
+        humans: messages - mine,
+        mine,
         people: top,
         tail: tail,
-        lastAt: Number(rows[rows.length - 1] && rows[rows.length - 1].ts) || 0,
+        lastAt,
       }
     }
 
@@ -136,15 +127,15 @@ export default {
           groups = (Array.isArray(list) ? list : []).map((g) => ({ id: String(g.id), name: String(g.name || '') }))
         } catch { /* 取不到就往下走 */ }
         await bot.flushArchive?.()
-        if (!groups.length) {
-          // 协议端不可用：退化成「留档里出现过的群」
-          try {
-            for (const n of fs.readdirSync(archiveDir())) {
-              const m = ARCHIVE_RE.exec(n)
-              if (m && m[1] === 'group') groups.push({ id: m[2], name: '' })
-            }
-          } catch { /* ignore */ }
+        const dir = archiveDir()
+        const archives = new Map()
+        for (const name of await fs.readdir(dir).catch(() => [])) {
+          const m = ARCHIVE_RE.exec(name)
+          if (!m || m[1] !== 'group') continue
+          if (!archives.has(m[2])) archives.set(m[2], [])
+          archives.get(m[2]).push(path.join(dir, name))
         }
+        if (!groups.length) groups = [...archives.keys()].map(id => ({ id, name: '' }))
         const seen = new Set()
         const out = []
         for (const g of groups) {
@@ -153,7 +144,7 @@ export default {
           seen.add(g.id)
           const configuredLines = Number(cfg().maxLines)
           const maxLines = Number.isFinite(configuredLines) ? Math.max(0, Math.min(6, Math.floor(configuredLines))) : 3
-          const s = summarizeChat('group:' + g.id, since, maxLines)
+          const s = await summarizeChat('group:' + g.id, archives.get(g.id) || [], since, maxLines)
           if (!s) continue
           out.push({ group: g.id, name: g.name, ...s })
         }

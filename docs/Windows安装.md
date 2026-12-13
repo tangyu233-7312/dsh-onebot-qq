@@ -65,7 +65,7 @@ SnowLuma 是 OneBot v11 实现，有 Windows x64 发行包。按所选版本说�
 1. 装发行包，启动 `launcher.bat`；打开 WebUI <http://127.0.0.1:5099>（初始账号 `admin`，密码在**全新数据目录的首启日志里打印一次**；也可用环境变量 `SNOWLUMA_WEBUI_BOOTSTRAP_PASSWORD` 预置）。
 2. **先自己开 QQ 并登录**，再让 SnowLuma 按 Windows 发行包说明注入已运行的 QQ 进程。扫码、账号密码、自动登录或二次验证取决于 QQ 原生窗口及账号状态；本插件不提供 QQ 登录，也不要把 Linux 的 `ptrace` 步骤套到 Windows。
 3. WebUI 里配 OneBot：开正向 WS `3001`、HTTP `3000`（`messageFormat: array`）。**3000/3001 强制带 `accessToken`**（每个网络自动生成 32 字节 base64url，可在 WebUI 或 `config/onebot.json` 改）→ 两个 token 都抄下来。
-4. 控制台 →「运维 → OneBot 连接」小节照旧填地址 / token（**任意 OneBot v11 协议端都填这里**；配置键是 `onebot.*`），然后「运维 → 测试 OneBot 连接」。
+4. 在控制台「系统 → 运维 → OneBot 连接」填写地址和令牌（配置键为 `onebot.*`），保存后点「测试连接」。
 5. 建议关掉它自带的 `#sl` 状态指令（`statusCommand.enabled=false`）：默认开时群里发 `#sl` 框架会回一句，`swallow:false` 时还会把消息继续下发给机器人（机器人与框架各回一句）。
 
 > 排错补充：掉线看 `get_status` 的 `good`（`good=false` = 发得出、收不进）；`message_id` 是**非零有符号 int32，负值合法**，引用/撤回用返回的真实 id；`get_file` 只覆盖图片/语音缓存（群文件/视频溯源可能降级）。另建议冻结 QQ 静默热更新（`qqpatch.gtimg.cn` 指到 `0.0.0.0`），否则 hook 可能与 QQ 版本错位。
@@ -123,7 +123,7 @@ dsh web
 > 另一种做法是改 profile patch（`%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml` 里给 `dsh-onebot-qq`
 > 行加 `config.dataDir`，整块替换、字段写全），见 [安装与卸载 §四](安装与卸载.md#四首次配置)。
 
-## 六、首次启动与新手向导（推荐）
+## 六、首次启动与初始配置
 
 > **不用先手改 JSON**：缺 `adminQq` 时插件进入「**待配置模式**」（控制台可用、不连协议端），日志会提示缺什么；
 > 控制台填完保存后**自动连接**（无需重启）。`qq-chat` preset、「QQ 聊天」工作区、默认人设都由插件自动装好。
@@ -138,10 +138,10 @@ dsh web
    [onebot-qq:kernel] 内核就绪（契约 v1，插件 N/N，工具 N，命令 N）
    ```
 2. **打开控制台填写**：浏览器打开 <http://127.0.0.1:3080> → **设置 → QQ 控制台**：
-   - **总览 → 新手向导**：逐项 ✅/❌（配置文件 / 主人 QQ / OneBot 连接 / 人设 / 生图），每项一句「怎么做」；
-   - **运维 → OneBot 连接**小节：`wsUrl` / `httpUrl` / token（**任意 OneBot v11 协议端都填这里**；**「测试 OneBot 连接」/「重新连接」按钮在「运维」页**，先保存再测）；
+   - **总览 → 初始配置** 始终展开。点击主人 QQ 行的「群设置」或 OneBot 行的「连接设置」直达相应输入框。
+   - **系统 → 运维 → OneBot 连接** 包含 `wsUrl`、`httpUrl` 和对应令牌。
    - **生图**页：协议 / API 地址 / 模型 / API Key（可选，不配不影响聊天）；人设已自动投递，换人设见 [使用说明书 §6](使用说明书.md#6-人设怎么写)。
-3. **填写顺序**：主人 QQ → 协议端地址/token（离开输入框即保存）→ 到「运维」点「测试 OneBot 连接」→ 插件自动连接，向导里协议端项变 ✅ 就能发消息。
+3. 填写主人 QQ、协议端地址和令牌，离开输入框保存。到「系统 → 运维」点「测试连接」，回总览核对 OneBot 在线、QQ 已登录。
 
 ### 手动填写配置（备选）
 

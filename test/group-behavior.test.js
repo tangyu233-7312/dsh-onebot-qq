@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bootKernel, emitRaw, groupAtEvent, GROUP_ID, ADMIN_QQ } from './helpers.mjs'
 import { setupPacing, flushPacing, MIN } from './pacing-fixture.mjs'
+import { turnStore } from '../kernel/state-pipeline.js'
 
 const OTHER_GROUP = GROUP_ID + 1
 const chat = `group:${GROUP_ID}`
@@ -56,13 +57,44 @@ test('分群 RPC 热应用并移除继承项；只收紧主动权限，不阻断
   assert.equal(kernel.pacing.groupProactiveAllowed(GROUP_ID, 'silence'), true)
   const status = await kernel.handleAdminRpc('status')
   assert.deepEqual(status.groupList.find(g => g.id === String(GROUP_ID)).behavior, {
-    proactive: 'inherit', experience: 'inherit', historyImages: 'inherit', freeTime: 'inherit', tts: 'inherit', sing: 'inherit', sticker: 'inherit', image: 'inherit',
+    proactive: 'inherit', experience: 'inherit', historyImages: 'inherit', memory: 'inherit', freeTime: 'inherit', tts: 'inherit', sing: 'inherit', sticker: 'inherit', image: 'inherit',
   })
   await kernel.handleAdminRpc('group', { kind: 'ignore', op: 'add', group_id: GROUP_ID })
   assert.equal(kernel.pacing.groupProactiveAllowed(GROUP_ID, 'silence'), false)
   assert.equal(kernel.pacing.groupProactiveAllowed(OTHER_GROUP, 'silence'), true)
   await kernel.handleAdminRpc('set', { key: 'pacing.reply.enabled', value: false })
   assert.equal(kernel.pacing.groupProactiveAllowed(OTHER_GROUP, 'silence'), false)
+})
+
+test('群记忆可只保留工具读写或关闭，控制台预览和整理遵守限制，恢复继承保留原记忆', async t => {
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } },
+    pluginConfig: { 'long-memory': { groupsMode: 'list', groupsInclude: [GROUP_ID], autoOrganize: false } } } })
+  t.after(() => h.dispose())
+  const { kernel, ctx } = h
+  const set = async (value, id = GROUP_ID) => assert.equal((await kernel.handleAdminRpc('group', {
+    kind: 'behavior', op: 'set', field: 'memory', value, group_id: id,
+  })).ok, true)
+  const tool = (name, args, chatKey = chat) => turnStore.run({ chatKey }, () => kernel.toolDefs.get(name).execute(args))
+  const ask = async id => {
+    await emitRaw(kernel, groupAtEvent({ messageId: id, text: '上次说的桂花茶呢' }))
+    return ctx._prompts.at(-1).content[0].text
+  }
+  await set('manual')
+  const memory = { text: '桂花茶放在书架顶层', tags: ['桂花茶'] }
+  assert.equal((await tool('remember', memory)).ok, true)
+  assert.equal((await tool('recall_memory', { query: '桂花茶' })).count, 1)
+  assert.doesNotMatch(await ask(500), /书架顶层/)
+  await set('manual', OTHER_GROUP)
+  assert.equal((await tool('remember', memory, `group:${OTHER_GROUP}`)).ok, false)
+  assert.equal((await kernel.shared.longMemory.preview({ scope: chat })).code, 'out_of_scope')
+  await set('off')
+  for (const name of ['remember', 'memory_status', 'recall_memory']) assert.equal((await tool(name, memory)).ok, false)
+  assert.equal((await kernel.shared.longMemory.organize({ scope: chat })).code, 'out_of_scope')
+  await emitRaw(kernel, groupAtEvent({ messageId: 501, text: '/memory list' }))
+  assert.match(JSON.stringify(h.sent.at(-1)), /本群已关闭长期记忆/)
+  await set('inherit')
+  assert.match(await ask(502), /书架顶层/)
+  assert.equal(kernel.replyTrace.snapshot()[0].context.memories, 1)
 })
 
 test('分群媒体限制在请求前生效，自动朗读和附带表情不影响文字，主人串门尊重目标群', async t => {

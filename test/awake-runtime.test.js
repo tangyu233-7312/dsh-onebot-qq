@@ -164,6 +164,7 @@ test('自由时间诊断从缓冲追踪到宿主准入和实际消费且不暴�
   assert.equal(delta.mode, 'steer')
   assert.equal(typeof trace().stages.admitted, 'number')
   assert.equal(trace().outcome, 'awaiting_consumption')
+  assert.deepEqual(trace().context, { messages: 1, images: 0, historyImages: 0, memories: 0 })
 
   consume(h, delta)
   assert.equal(typeof trace().stages.consumed, 'number')

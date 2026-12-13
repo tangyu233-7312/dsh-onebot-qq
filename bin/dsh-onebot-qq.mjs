@@ -231,18 +231,18 @@ function cmdInit(flags) {
     }
     writeJsonFileSync(configPath, defaultConfig())
     chmodBestEffort(configPath, 0o600)
-    console.log(`✅ 已写入 ${configPath}（adminQq = 0，待配置：可在控制台新手向导里填写）`)
+    console.log(`已写入 ${configPath}（adminQq = 0，请从控制台「总览 → 初始配置」填写）`)
   }
 
   copyTemplates(dataDir, { log: (m) => console.log(`✅ ${m}`) })
   ensureDefaultPersona(dataDir, configPath)
 
   console.log(`
-下一步（推荐：控制台新手向导，不用手改 JSON）：
+下一步可从控制台完成初始配置。
   1) 安装/启动插件：DSH 插件管理器安装本包（或 dsh plugin --profile web add <tgz|目录|git URL>），
      然后启动/重启 dsh web。
-  2) 打开 设置 → QQ 控制台 →「新手向导」：填主人 QQ + OneBot 协议端地址，
-     点「测试 OneBot 连接」→ 保存后自动连接（无需重启）。
+  2) 打开 设置 → QQ 控制台 → 总览 → 初始配置，分别进入群设置和连接设置，
+     填写主人 QQ 和 OneBot 协议端地址。保存后自动连接，可在「系统 → 运维」测试连接。
   3) 也可以手改实例配置：${configPath}
      （adminQq / onebot.wsUrl / onebot.httpUrl；缺 adminQq 时插件进入「待配置模式」，控制台仍可打开）
   4) 自检：

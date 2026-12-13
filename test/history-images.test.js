@@ -72,6 +72,7 @@ test('群聊与主动接话均读取历史GIF并保留发送者，同图多发�
       })
       const content = h.ctx._prompts[0].content, text = content.filter((p) => p.type === 'text').map((p) => p.text).join('\n')
       assert.equal(content.filter((p) => p.type === 'image').length, 4)
+      assert.equal(h.kernel.replyTrace.snapshot()[0].context.historyImages, 4)
       for (const who of ['乙', '丙', '丁']) assert.ok(text.includes(who), '发送者应保留：' + who)
       assert.match(text, /消息60[234]/); assert.match(text, /同一文件/)
       if (proactive) assert.match(text, /群里已经安静了一段时间/)

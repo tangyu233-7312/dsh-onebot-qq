@@ -132,6 +132,7 @@ function recentLines(n) {
 
 export default {
   id: 'qzone',
+  optional: { longMemory: '长期记忆不可用，空间日记仅从公开群聊留档提取聊天素材' },
   title: 'QQ 空间日记',
   order: 62,
 
@@ -624,7 +625,7 @@ export default {
         const archiveDir = path.isAbsolute(archiveRaw) ? archiveRaw : path.join(dataDir, archiveRaw)
         const material = buildDailyMaterial({
           archiveDir,
-          memoryFile: path.join(dataDir, 'long-memory', 'memories.jsonl'),
+          groupMemories: bot.shared.longMemory?.publicGroupRows?.() || new Map(),
           workspaceDir,
           date: localDateOf(Date.now()),
           msgPerChat: Number(cfg().materialMsgsPerChat) || 400,

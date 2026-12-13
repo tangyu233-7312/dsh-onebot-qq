@@ -38,6 +38,7 @@ import {
   getPath, pluginDefs, readValue, resetValue, setPath, writeValue,
 } from './schema.js'
 import { hasOps } from '../ops/provider.js'
+import { createOverview } from './overview.js'
 import { createMemoryEndpoints } from './memory.js'
 import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
@@ -452,61 +453,11 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
   }
 
-  /** 新手向导清单（契约 §3.2 的 5 项 + 可选的语气守卫）。 */
-  function onboardingOf(raw, persona, health, imagegen, toneGuard) {
-    const adminQq = Number(getPath(raw, 'adminQq')) || 0
-    const napOk = Boolean(health?.linked) && !health?.stale
-    const items = [
-      {
-        id: 'config', label: '配置文件', required: true, ok: configAccessOk(),
-        hint: configAccessOk() ? '数据目录与配置文件可读写' : '数据目录/配置文件不可写：检查目录权限（Windows 用管理员/换目录）',
-      },
-      {
-        id: 'adminQq', label: '主人 QQ', required: true, ok: adminQq > 0,
-        hint: adminQq > 0 ? `已填 ${adminQq}` : '在「群聊」页顶部填上你的 QQ（必填）',
-      },
-      {
-        id: 'onebot', label: 'OneBot 连接', required: true, ok: napOk,
-        hint: napOk ? '已连接' : '在「OneBot 连接」页填地址 → 点「测试 OneBot 连接」',
-      },
-      {
-        id: 'persona', label: '人设', required: true, ok: Boolean(persona?.current),
-        hint: persona?.current
-          ? '已设置'
-          : '在总览的「切换人格」中选择版本。若列表为空，请先将人设文件放入人设库。',
-      },
-      {
-        id: 'imagegen', label: '生图（可选）', required: false, ok: Boolean(imagegen?.configured),
-        hint: imagegen?.configured ? '生图凭据已就绪' : '可选：在「生图」页填地址/模型/API Key（不填不影响聊天）',
-      },
-    ]
-    // 语气守卫（可选，2026-11-08）：判定接口没填时它整个不启用 —— 这件事必须在总览上看得见，
-    // 否则用户以为开着、其实一句都没判过。提醒只走控制台，绝不往 QQ 上说话。
-    if (toneGuard) {
-      const ready = toneGuard.ready === true && toneGuard.enabled !== false
-      const missing = Array.isArray(toneGuard.missing) && toneGuard.missing.length ? toneGuard.missing.join(' / ') : '地址 / 模型'
-      items.push({
-        id: 'toneGuard', label: '语气守卫', required: false, ok: ready,
-        hint: ready
-          ? (toneGuard.mode === 'host' ? '判定走宿主默认模型' : '判定接口已就绪：' + (toneGuard.model || '?') + ' @ ' + (toneGuard.baseUrl || '?'))
-          : (toneGuard.enabled === false
-            ? '已关掉（在「语气守卫」页打开）；机器人行为和以前一样'
-            : '可选：还没填判定接口（缺 ' + missing + '）→ 语气守卫未启用，不判定、不改语气、不记账。去「语气守卫」页填，改完下一句生效'),
-      })
-    }
-    return items
-  }
+  const { onboardingOf, featuresOf } = createOverview({ getPath, configAccessOk, pluginCfgRuntime, pluginCfg, toStr, toStrList })
 
   // ── 功能自检（2026-11-25）────────────────────────────────────
   //
-  // 新手向导回答的是「能不能开始用」；这里回答的是「我到底用上了哪些功能」。
-  // 每一项都给出 state + 一句现状 + **去哪配**（where），因为最常见的困惑不是
-  // "没配"，而是"不知道在哪配"。
-  //
-  // state 语义：
-  //   on          = 已启用且依赖就绪
-  //   off         = 功能关着（用户可能压根没开）
-  //   unavailable = 开关开着，但依赖不在（如侧车不通）—— 这种最坑，必须显眼
+  // 总览中的视频和链接功能共用一次侧车状态探测。
   let sidecarCache = { at: 0, val: null }
   async function sidecarState() {
     const now = Date.now()
@@ -544,135 +495,6 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     } finally {
       if (timer) clearTimeout(timer)
     }
-  }
-
-  /**
-   * 生成功能自检清单。
-   * @param {object} raw  实例配置
-   * @param {object} sc   侧车状态（可能为 null = 插件不在/没暴露）
-   */
-  function featuresOf(raw, sc, extra = {}) {
-    const on = (b) => b === true
-    const pcfg = (id) => ({ ...pluginCfgRuntime(id), ...pluginCfg(raw, id) })
-    const enabled = (id, config) => raw?.plugins?.[id] !== false && config.enabled !== false
-    const items = []
-    const push = (id, label, state, hint, where) => items.push({ id, label, state, hint, where })
-
-    // ── 视频三路 ──
-    const sidecarUp = sc?.up === true
-    const sidecarWhy = sc?.why || '侧车状态未知'
-    const videoRead = pcfg('video-read')
-    const vrOn = enabled('video-read', videoRead)
-    push('videoRead', '群里的视频·抽帧',
-      !vrOn ? 'off' : (sidecarUp ? 'on' : 'unavailable'),
-      !vrOn ? '这个插件被关掉了'
-        : (sidecarUp ? `侧车在线（${sc?.url || '127.0.0.1:3972'}），受「叫它才看」限制`
-          : `侧车不可达：${sidecarWhy}。装包自带 sidecar，但要在控制台把「侧车目录」指过去并启动`),
-      '文件与图片 → 群里的视频；侧车在 侧车运维')
-
-    const videoLink = pcfg('video-link-read')
-    const vlOn = enabled('video-link-read', videoLink)
-    push('videoLink', 'B站链接 / BV 号',
-      !vlOn ? 'off' : (sidecarUp ? 'on' : 'unavailable'),
-      !vlOn ? '这个插件被关掉了'
-        : (sidecarUp ? (videoLink.subtitle === false ? '侧车在线；字幕开关是关的，只读画面' : '侧车在线，画面与可用字幕都能读')
-          : `侧车不可达：${sidecarWhy}`),
-      '文件与图片 → B站链接；字幕与 Cookie 见 侧车运维')
-
-    const wander = pcfg('video-wander')
-    const wanderOn = enabled('video-wander', wander)
-    push('videoWander', '自己找视频看',
-      !wanderOn ? 'off' : (wander.autoEnabled !== true ? 'off' : (sidecarUp ? 'on' : 'unavailable')),
-      !wanderOn ? '这个插件被关掉了'
-        : (wander.autoEnabled !== true
-          ? '自动看是关的（还能用工具手动叫它看）；要它自己定时看，打开「自动看」'
-          : (sidecarUp ? `自动看已开，每 ${Number(wander.everyMinutes) || 240} 分钟一次` : `侧车不可达：${sidecarWhy}`)),
-      '自己找视频看')
-
-    // ── 链接媒体搬运（默认关）──
-    const lp = pcfg('link-parser')
-    const lpOn = raw?.plugins?.['link-parser'] !== false && on(lp.enabled)
-    push('linkParser', '链接媒体搬运',
-      lpOn ? (sidecarUp ? 'on' : 'unavailable') : 'off',
-      lpOn
-        ? (sidecarUp ? '会把链接里的媒体下载后发到群里' : `侧车不可达：${sidecarWhy}`)
-        : '默认关：它会把下载的媒体发到 QQ，不需要就别开',
-      '链接解析')
-
-    // ── 语音 / 唱歌 ──
-    const voice = pcfg('voice')
-    const ttsOn = enabled('voice', voice) && on(voice.ttsEnabled)
-    const singOn = enabled('voice', voice) && on(voice.singEnabled)
-    push('tts', '语音说话',
-      ttsOn ? 'on' : 'off',
-      ttsOn ? '已开启；配置 PC 网关后仅在 PC 计算，后端不可用会明确报错' : '默认关。要发语音消息才开；本机没 TTS 环境就接 PC 算力网关',
-      '语音与唱歌')
-    push('sing', '唱歌（RVC）',
-      singOn ? 'on' : 'off',
-      singOn
-        ? '已开启；需要能跑 RVC 的 Python 环境或 PC 网关'
-        : '默认关。要走本机需先跑仓库 tools/singing-pack 的安装脚本（约 6~10 GB），或接 PC 算力网关',
-      '语音与唱歌')
-
-    // ── 长期记忆 ──
-    const lm = pcfg('long-memory')
-    const lmMode = toStr(lm.groupsMode) || 'none'
-    const lmHasLlm = lm.useSessionModel !== false || Boolean(toStr(lm.llmBaseUrl) && toStr(lm.llmModel))
-    const lmHasPrivate = toStrList(lm.privateInclude).length > 0 || lm.privateAll !== false
-    const lmHasGroups = lmMode === 'all' || (lmMode === 'list' && toStrList(lm.groupsInclude).length > 0)
-    const lmScope = [lmHasPrivate ? '私聊' : '', lmHasGroups ? (lmMode === 'all' ? '所有群聊' : '指定群聊') : ''].filter(Boolean).join('、')
-    if (!enabled('long-memory', lm)) {
-      push('longMemory', '长期记忆', 'off', '插件被关掉了', '记忆')
-    } else if (!lmHasPrivate && !lmHasGroups) {
-      push('longMemory', '长期记忆', 'off',
-        '未选择任何私聊或群聊；已有记忆保留，选择范围后恢复记忆功能',
-        '记忆')
-    } else if (!lmHasLlm) {
-      push('longMemory', '长期记忆', 'unavailable',
-        `范围：${lmScope}；会话模型已关闭且独立整理接口地址/模型未配齐，可检索已有记忆，自动整理暂不可用`,
-        '记忆 → 整理接口')
-    } else {
-      push('longMemory', '长期记忆', 'on',
-        `范围：${lmScope}；${lm.useSessionModel !== false ? '优先使用会话模型' : '使用独立整理接口'}${lm.autoOrganize === false ? '；自动整理已关闭，可手动整理' : ''}`, '记忆')
-    }
-
-    // ── 表情包 ──
-    const stickers = pcfg('stickers')
-    const stats = extra.stickerStats
-    if (!enabled('stickers', stickers)) {
-      push('stickers', '表情包', 'off', '插件被关掉了', '表情包')
-    } else if (on(stickers.collect)) {
-      push('stickers', '表情包', 'on',
-        `会收集新表情${stats?.usable != null ? `，现有 ${stats.usable} 张可用` : ''}`,
-        '表情包')
-    } else {
-      push('stickers', '表情包', 'on',
-        `只读模式：能挑现有图发${stats?.usable != null ? `（${stats.usable} 张）` : ''}，但不收新图。要收新表情打开「收表情」`,
-        '表情包')
-    }
-
-    // ── 空间日记 ──
-    const qzone = pcfg('qzone')
-    if (!enabled('qzone', qzone)) {
-      push('qzone', '空间日记', 'off', '插件被关掉了', '空间日记')
-    } else if (!toStr(qzone.nudgeTo)) {
-      push('qzone', '空间日记', 'unavailable',
-        '到点不会提醒 —— 没填「提醒发到哪」。可用工具手动让它写，或填上 nudgeTo 自动提醒',
-        '空间日记')
-    } else {
-      push('qzone', '空间日记', 'on', `每天 ${Number(qzone.nudgeHour) || 22}:${String(Number(qzone.nudgeMinute) || 30).padStart(2, '0')} 提醒`, '空间日记')
-    }
-
-    // ── 群历史看图 ──
-    const hi = extra.historyImageStatus
-    if (hi) {
-      push('historyImages', '群历史看图', hi.enabled === false ? 'off' : 'on',
-        hi.enabled === false ? '已关掉：它只能看到当前这条消息里的图'
-          : `能回头看最近 ${Number(hi.keepHours) || 24} 小时内的图（缓存）`,
-        '文件与图片 → 群历史图片')
-    }
-
-    return items
   }
 
   // ── schema ─────────────────────────────────────────────────
@@ -787,7 +609,6 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const sidecar = await sidecarState()
     const features = featuresOf(raw, sidecar, {
       stickerStats: safe(() => kernel?.shared?.stickerStats?.(), null),
-      historyImageStatus: safe(() => kernel?.shared?.historyImageStatus, null),
     })
 
     const modules = collectModules(kernel, raw)

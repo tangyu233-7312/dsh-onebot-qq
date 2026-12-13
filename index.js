@@ -37,7 +37,8 @@ import {
   normalizeEvent, parseKeywordLines,
 } from './kernel/format.js'
 import { appendQuotedMessage } from './kernel/quoted-message.js'
-import { buildBatchPrompt, collectBatchImages } from './kernel/turn-batch.js'
+import { buildBatchPrompt } from './kernel/turn-batch.js'
+import { createBatchSubmitter, sourceSnapshots } from './kernel/inbound-batch.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
 import { groupBehaviorOf, groupAllows } from './kernel/group-behavior.js'
 import { appendForwardContext } from './kernel/forward-context.js'
@@ -51,6 +52,7 @@ import { ChatState, Pipeline, createDeliver, turnStore } from './kernel/state-pi
 import { createPacing } from './kernel/pacing.js'
 import { createSelfLog } from './kernel/self-log.js'
 import { createProactiveContext } from './kernel/proactive-context.js'
+import { seedGroups, seedPrivate } from './kernel/proactive-baseline.js'
 import { createChatPreferences } from './kernel/chat-preferences.js'
 import { createChatArchive } from './kernel/chat-archive.js'
 import { createDshDriver } from './kernel/dsh-driver.js'
@@ -143,7 +145,7 @@ export async function apply(ctx, bundleConfig = {}) {
    */
   const promptText = (id, vars = {}) => renderText(promptTextValue(runtime, id), vars)
   // 「待配置模式」：全新安装只有 adminQq 未填（其余都有通用默认值）→ 不拖垮整行激活，
-  // 控制台/工具照常可用，等用户在「QQ 控制台 → 新手向导」里填完再自动连接。
+  // 待配置时保留控制台和工具入口。
   // 其它任何必填项错误仍然直接抛（真正跑不起来的配置不能静默半启动）。
   let configReady = true
   const errors = validateConfig(runtime)
@@ -152,7 +154,7 @@ export async function apply(ctx, bundleConfig = {}) {
     if (onlyAdminQqMissing) {
       configReady = false
       log.warn('实例配置未完成（缺 adminQq）：已进入**待配置模式** —— 控制台与工具可用、暂不连接 OneBot；'
-        + '请在 设置 → QQ 控制台 → 新手向导 里填写「主人 QQ」和 OneBot 协议端地址并保存，配置就绪后会自动连接。'
+        + '请从「设置 → QQ 控制台 → 总览 → 初始配置」进入对应设置，填写主人 QQ 和 OneBot 地址。配置就绪后会自动连接。'
         + `（配置文件：${configPath}）`)
     } else {
       throw new Error(`QQ 机器人配置未就绪：${errors.join('；')}（配置文件：${configPath}）`)
@@ -852,6 +854,7 @@ export async function apply(ctx, bundleConfig = {}) {
     get selfLog() { return kernel.selfLog },
     flushArchive: archive.flush,
     allowedInGroup,
+    groupBehavior,
     /** 当前生效的人设版本名（人设版本化）：工具回执与每轮头顶那行都用它。 */
     get personaLabel() { return kernel.personaLabel() },
     /** 跨插件共享能力槽（只读视图）：插件把自己的能力挂上来供内核/控制台调用（如 longMemory）。 */
@@ -1364,12 +1367,6 @@ export async function apply(ctx, bundleConfig = {}) {
   }
 
   // ── 入站：一条消息走完全部阶段，末端交给 agent ───────────────
-  const sourceSnapshots = events => events.map(event => ({ messageId: event.messageId, sender: { ...event.sender },
-    text: event.text, rawText: event.rawText, wake: event._scratch?.awakeNormalWake ?? event.wake,
-    _scratch: { awakeNormalWake: event._scratch?.awakeNormalWake,
-      turnExtras: { fileReadGrants: [...(event._scratch?.turnExtras?.fileReadGrants || [])],
-        awakeRecallShown: event._scratch?.turnExtras?.awakeRecallShown,
-        awakeRecallReinforced: event._scratch?.turnExtras?.awakeRecallReinforced } } }))
   const runTurn = async (ev) => {
     if (!ev.wake) return
     for (const item of ev._scratch.batchEvents || [ev]) kernel.shared.appendTimeHint?.(item)
@@ -1441,6 +1438,7 @@ export async function apply(ctx, bundleConfig = {}) {
         const finishOffer = ev.isGroup && preferences.video(ev.chatKey) !== 'off' && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev) : null
         try {
           turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
+          replyTrace.context(turnCtx._traceIds, items, ev.imageParts)
           pushPendingTurn(sid, turnCtx)
           await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, { requestId: turnCtx.requestId, mode: turnCtx.deliveryMode })
         } catch (error) {
@@ -1484,66 +1482,7 @@ export async function apply(ctx, bundleConfig = {}) {
     //    真正的清理在 turn/end 回调（finishRunningTurn）。
   }
 
-  // Prepare after collection. Each message keeps its own reference, media and identity.
-  const submitBatch = (events) => state.serialize(events[0].chatKey, async () => {
-    if (awake?.isActive(events[0].chatKey)) {
-      for (const event of events) if (!event.stopped) {
-        replyTrace.mark([event._scratch.traceId], 'awakeBuffered', 'awake_buffered')
-        awake.capture(event)
-      }
-      return
-    }
-    replyTrace.mark(events.map(event => event._scratch.traceId), 'preparing', 'preparing')
-    const current = item => item.wake.kind !== 'followup' || conversation.current(item)
-    const candidates = events.filter(current)
-    const skip = item => replyTrace.mark([item._scratch.traceId], 'skipped', 'skipped')
-    const prepared = []
-    const contextBatch = candidates.length > 1
-      ? { events: candidates, quotes: new Map(), recallShown: new Map(), snapshot: { ...candidates[0], _scratch: {} } } : null
-    for (const item of candidates) {
-      if (!current(item)) continue
-      if (contextBatch) item._scratch.contextBatch = contextBatch
-      try { await pipeline.prepare(item) } finally { delete item._scratch.contextBatch }
-      if (!item.stopped && current(item)) prepared.push(item)
-    }
-    for (const item of events) if (!prepared.includes(item)) skip(item)
-    if (!prepared.length) return
-    // Reset/reload may occur while preparing a later item.
-    if (prepared.some(item => !current(item))) { prepared.forEach(skip); return }
-    const base = prepared.at(-1)
-    const images = collectBatchImages(prepared)
-    if (contextBatch) {
-      const scratch = contextBatch.snapshot._scratch
-      const stillIncluded = prepared.length === candidates.length
-      if (stillIncluded) base._scratch.commitGroupContext = scratch.commitGroupContext
-      const media = { ...base, imageParts: [...images], imagePaths: [], hint: [], _scratch: {
-        'media:historyMessages': scratch['media:historyMessages'],
-        'media:excludedMessages': new Set(candidates.map(item => String(item.messageId))),
-        'media:currentHashes': new Set(prepared.flatMap(item => [...(item._scratch['media:currentHashes'] || [])])),
-      } }
-      await appendHistory(media)
-      if (prepared.some(item => !current(item))) { prepared.forEach(skip); return }
-      base.hint.push(...media.hint)
-      base.imagePaths.push(...media.imagePaths)
-      images.push(...media.imageParts.slice(images.length))
-    }
-    base._scratch.batchEvents = prepared
-    base._scratch.awakeSourceEvents = sourceSnapshots(prepared)
-    base.imageParts = images
-    // ⚠️ 顺序：先按合批结果归一 sender.isMaster，再建 turnCtx —— createTurnContext 会把它
-    //    写进 turnCtx.isMaster（2026-12-01，供 imagegen 判定主人免冷却）。反过来就会拿到
-    //    "唤醒者一个人是主人"的错误身份，混合批次会被误当成主人轮。
-    base.sender = { ...base.sender, isMaster: prepared.every((e) => e.sender?.isMaster === true) }
-    // 只合并各条已由文件插件校验的显式授权，不让合批中的普通接续替别人借权。
-    const fileReadGrants = prepared.flatMap(e => e._scratch?.turnExtras?.fileReadGrants || [])
-    if (fileReadGrants.length) {
-      const extras = base._scratch.turnExtras || (base._scratch.turnExtras = {})
-      extras.fileReadGrants = fileReadGrants
-    }
-    base.turnCtx = createTurnContext(base)
-    replyTrace.mark(prepared.map(item => item._scratch.traceId), 'prepared', 'prepared')
-    await runTurn(base)
-  })
+  const submitBatch = createBatchSubmitter({ state, getAwake: () => awake, replyTrace, conversation, pipeline, appendHistory, runTurn })
 
   awake = createAwakeRuntime({ ctx, kernel, state, pipeline, config: freeTimeConfig, enabled: freeTimeEnabled, log,
     retain: sid => {
@@ -1566,7 +1505,9 @@ export async function apply(ctx, bundleConfig = {}) {
       input._awakeSourceEvents = sourceSnapshots(events)
       pushPendingTurn(meta.sessionId, input)
       try {
-        await dsh.prompt(meta.sessionId, text, events.flatMap(event => event.imageParts || []),
+        const images = events.flatMap(event => event.imageParts || [])
+        replyTrace.context(traceIds, events, images)
+        await dsh.prompt(meta.sessionId, text, images,
           { requestId: meta.requestId, mode: 'steer' })
         replyTrace.mark(traceIds, 'admitted', input._turnStarted ? undefined : 'awaiting_consumption')
       } catch (error) { removePendingTurn(meta.sessionId, input); throw error }
@@ -1742,84 +1683,18 @@ export async function apply(ctx, bundleConfig = {}) {
       return runTurn(ev)
     })
   }
+  const seedPrivateChats = () => seedPrivate({ pacing, state, archive, log,
+    archiveDir: path.resolve(dataDir, runtime.archive?.dir || 'logs/qq_chat') })
+  const seedGroupChats = () => seedGroups({ pacing, state, onebot, log })
+  kernel.seedProactiveBaseline = () => Promise.all([seedPrivateChats(), seedGroupChats()])
+  // 首次冷场判断需要本地私聊基线。群历史依赖协议端，单独在后台读取。
+  await seedPrivateChats().catch(e => log.warn(`私聊冷场起点读取失败：${e.code || '未知原因'}`))
   pacing.start({
     onProactiveTurn: runProactiveTurn,
     isBusy: (chatKey) => awake.isActive(chatKey) || kernel.activeTurns.has(String(chatKey)) || hasPendingTurn(String(chatKey)) || conversation.hasOpen(chatKey),
     // 私聊主动接话的「只对好友开口」：好友名单走白名单视图
     friendList: () => onebot.friendList(),
   })
-
-  // 冷场判据的"起点"：开机时把每个允许主动接话的群的**最后一条消息时间**播种进 ChatState。
-  // 否则重启后必须等群里有人说话才会进入冷场判定 —— 而"一直没人说话"恰恰是冷场要找话的情况。
-  const seedProactiveBaseline = async () => {
-    const groups = pacing.allowedGroupIds?.() ?? []
-    for (const gid of groups) {
-      try {
-        const msgs = await onebot.groupHistory(gid, 1)
-        const last = Array.isArray(msgs) ? msgs[msgs.length - 1] : null
-        if (!last) continue
-        const ts = Number(last.time) * 1000 || Date.now()
-        state.get(`group:${gid}`).lastInboundAt = ts
-        log.info(`[主动接话] 播种 ${gid}：最后一条消息 ${Math.round((Date.now() - ts) / 60000)} 分钟前`)
-      } catch (e) {
-        log.debug(`[主动接话] 播种失败 ${gid}: ${e.message}`)
-      }
-    }
-
-    // ── 私聊播种（2026-10-30）──────────────────────────────
-    // 之前只播种了群：重启后 private 会话的 ChatState 是空的（lastInboundAt=0），
-    // tickPrivateSilence 的判据 `now - lastTouch >= coldMs` 直接 continue ——
-    // 表现就是「重启后它永远不主动私聊我，直到我先发一条消息」。
-    // 私聊没有历史接口，基线从留档推；连留档都没有就按开机时间起算（别一开机就冒出来）。
-    const privateQqs = pacing.allowedPrivateQqs?.() ?? []
-    if (privateQqs.length) {
-      await archive.flush()
-      const archRaw = String(runtime.archive?.dir || 'logs/qq_chat')
-      const archDir = path.isAbsolute(archRaw) ? archRaw : path.join(dataDir, archRaw)
-      // 匹配 private_<QQ>.jsonl 或 private_<QQ>.jsonl.<分片号>
-      const fileRe = (qq) => new RegExp('^private_' + qq + '[.]jsonl([.]\\d+)?$')
-      for (const qq of privateQqs) {
-        try {
-          let ts = 0
-          let from = ''
-          let names = []
-          try { names = fs.readdirSync(archDir).filter((n) => fileRe(qq).test(n)) } catch { /* 没有留档目录 */ }
-          for (const n of names) {
-            const rows = fs.readFileSync(path.join(archDir, n), 'utf8').split('\n')
-            for (let i = rows.length - 1; i >= 0; i -= 1) {
-              const s = rows[i].trim()
-              if (!s) continue
-              try {
-                const r = JSON.parse(s)
-                const t0 = Number(r && r.ts) || 0
-                if (t0 > ts) ts = t0
-              } catch { /* 坏行跳过 */ }
-              break
-            }
-          }
-          if (ts) from = '留档'
-          if (!ts) { ts = Date.now(); from = '无历史，按开机起算' }
-          const st = state.get('private:' + qq)
-          // 诊断：把「打算种的值」和「实际生效的值」都打出来 ——
-          // 线上出现过「日志说 106 分钟前，紧接着 tick 却说安静 0 分钟」，
-          // 因为旧日志打的是局部变量 ts，不是 st 里真正生效的值。
-          const hadInbound = Number(st.lastInboundAt) || 0
-          const hadSend = Number(st.lastSendAt) || 0
-          if (!hadInbound) st.lastInboundAt = ts
-          const nowInbound = Number(st.lastInboundAt) || 0
-          log.info('[主动接话] 播种 private:' + qq + '：' + from
-            + '｜计划 ' + Math.round((Date.now() - ts) / 60000) + ' 分钟前'
-            + '｜旧 inbound ' + (hadInbound ? Math.round((Date.now() - hadInbound) / 60000) + ' 分钟前' : '空')
-            + '｜生效 inbound ' + (nowInbound ? Math.round((Date.now() - nowInbound) / 60000) + ' 分钟前' : '空')
-            + '｜lastSendAt ' + (hadSend ? Math.round((Date.now() - hadSend) / 60000) + ' 分钟前' : '空'))
-        } catch (e) {
-          log.debug('[主动接话] 播种私聊失败 ' + qq + ': ' + e.message)
-        }
-      }
-    }
-  }
-  seedProactiveBaseline().catch(() => {})
-  kernel.seedProactiveBaseline = seedProactiveBaseline
 
   onebot.onEvent(async (raw) => {
     const t0 = Date.now()
@@ -2180,7 +2055,8 @@ export async function apply(ctx, bundleConfig = {}) {
       })
     : null
   if (configReady && bundleConfig.autoConnect !== false) {
-    onebot.connect().catch((e) => log.error(`OneBot 连接失败: ${e.message}`))
+    onebot.connect().then(seedGroupChats, e => log.error(`OneBot 连接失败: ${e.message}`))
+      .catch(e => log.warn(`群冷场起点读取失败：${e.code || '未知原因'}`))
   } else if (!configReady) {
     log.warn('待配置模式：已跳过协议端自动连接（填完 adminQq / 协议端地址后自动连接，或在控制台手动重连）')
   }
