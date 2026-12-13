@@ -57,6 +57,7 @@ function storedMemory(m, fallbackId = '') {
     recallCount: 0, forgottenAt: 0, forgetReason: '', origin: String(m.origin || 'organize'),
   }
   if (['plan', 'commitment'].includes(memory.memoryType)) {
+    if (m.alarmId) memory.alarmId = String(m.alarmId)
     memory.state = MEMORY_STATES.has(String(m.state || '')) ? String(m.state) : 'active'
     if (Number.isFinite(Number(m.dueAt)) && Number(m.dueAt) > 0) memory.dueAt = Number(m.dueAt)
   }
@@ -389,8 +390,11 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       updated += 1
     }
     const ids = []
+    const obsolete = new Set([...candidateRows.values()].filter(m => m.scope === key)
+      .flatMap(m => (m.revisions || []).map(rev => normalizedText(rev.text))))
     for (let i = 0; i < batch.memories.length; i += 1) {
       const input = batch.memories[i]
+      if (obsolete.has(normalizedText(input.text))) continue
       const duplicate = [...candidateRows.values()].find((m) => !Number(m.forgottenAt) && m.scope === key && normalizedText(m.text) === normalizedText(input.text))
       if (duplicate) {
         const importance = Math.max(Number(duplicate.importance) || 0, Number(input.importance) || 0)
@@ -406,7 +410,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         ids.push(memory.id)
       }
     }
-    const result = { ok: true, scope: key, added: ids.length, ids, updated, updates: batch.updates, items: batch.memories.map((m) => m.text), ms: batch.ms, ...(batch.input || {}), batchId: batch.batchId }
+    const result = { ok: true, scope: key, added: ids.length, ids, updated, updates: batch.updates, items: ids.map(id => candidateRows.get(id).text), ms: batch.ms, ...(batch.input || {}), batchId: batch.batchId }
     const ev = { op: 'organize_batch', at, scope: key, batchId: batch.batchId, watermark: batch.watermark, actions, result }
     append(ev, { durable: true })
     applyEvent(ev, { count: false })
@@ -515,6 +519,9 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         if (r.forgottenAt) continue
         if (String(r.memory.scope || '') !== scope) continue
         if (normalizedText(r.memory.text) === normalizedText(m.text)) {
+          if (m.origin === 'manual' && m.dueAt && (m.alarmId !== r.memory.alarmId || (!m.alarmId && m.dueAt !== r.memory.dueAt))) {
+            return { ok: false, reason: '已有同名记忆，期限或闹钟不同。请核对原记录，未改写。' }
+          }
           const imp = Math.max(Number(r.memory.importance) || 0, Number(m.importance) || 0)
           const tags = [...new Set([...(r.memory.tags || []), ...(Array.isArray(m.tags) ? m.tags : [])])]
           boostEntry(r.memory.id, imp, tags)
@@ -611,6 +618,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         changes.relatedIds = []
         changes.sourceMsgIds = []
         changes.sourceKind = 'moved'
+        unset.add('alarmId')
         unset.add('revisions')
       }
 
@@ -661,6 +669,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
           changes.state = 'active'
         }
         if (!['plan', 'commitment'].includes(nextType)) {
+          unset.add('alarmId')
           unset.add('state')
           unset.add('dueAt')
           unset.add('stateUpdatedAt')
@@ -677,6 +686,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       if (Object.prototype.hasOwnProperty.call(patch, 'dueAt')) {
         if (!['plan', 'commitment'].includes(nextType)) throw new Error('只有计划或承诺可以设置截止日期')
         const rawDue = patch.dueAt
+        if (old.alarmId && !unset.has('alarmId') && Number(rawDue) !== old.dueAt) throw new Error('关联记忆请从闹钟改时')
         if (rawDue == null || rawDue === '') {
           unset.add('dueAt')
         } else {

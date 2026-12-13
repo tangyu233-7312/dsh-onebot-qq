@@ -456,6 +456,43 @@ test('群纠错要求主人明确提及，歧义、取消、过期、并发编�
   }
 })
 
+test('临时事项到期仅保留历史，约定跟随已有闹钟的改时和取消', async t => {
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const scope = `private:${ADMIN_QQ}`
+  const turn = { chatKey: scope, participants: [ADMIN_QQ], wakeKind: 'private' }
+  const alarms = h.kernel.shared.alarms
+  const save = (args, actor = turn) => turnStore.run(actor, () => h.kernel.toolDefs.get('remember').execute(args))
+  const read = query => turnStore.run(turn, () => h.kernel.toolDefs.get('recall_memory').execute({ query }))
+  const current = text => lm.recall(scope, { text, currentOnly: true }).block
+  for (const args of [{ ttlMinutes: 0 }, { dueAt: '2020-01-01T10:00:00Z' }, { alarmId: 'missing' }]) {
+    assert.equal((await save({ text: '喝水', ...args })).ok, false)
+  }
+  const temp = await save({ text: '下午取件', ttlMinutes: 15 })
+  assert.match(current('取件'), /下午取件/)
+  lm.store.edit(temp.id, { dueAt: Date.now() - 1 })
+  assert.doesNotMatch(current('取件'), /下午取件/)
+  assert.equal((await read('取件')).items[0].pastDue, true)
+  assert.equal(alarms.snapshot().length, 0)
+  const { id } = alarms.create({ note: '游泳', delaySeconds: 3600 }, turn)
+  const args = { text: '游泳约定', type: 'commitment', alarmId: id }
+  for (const actor of [{ ...turn, chatKey: `group:${GROUP_ID}` }, { ...turn, participants: ['123456'] }]) {
+    assert.equal((await save(args, actor)).ok, false)
+  }
+  const result = await save(args)
+  assert.equal(result.ok, true)
+  assert.equal((await save(args)).merged, true)
+  const changed = alarms.update({ id, delaySeconds: 7200 }, turn)
+  assert.equal((await read('游泳')).items[0].dueAt, changed.dueAt)
+  alarms.cancel({ id }, turn)
+  assert.doesNotMatch(current('游泳'), /游泳约定/)
+  assert.equal((await read('游泳')).items[0].state, 'cancelled')
+  assert.equal(alarms.snapshot().length, 1)
+  lm.store.edit(result.id, { text: '已经取消游泳' })
+  lm.store.prepareOrganizeBatch({ batchId: 'a'.repeat(64), scope, watermark: Date.now(), memories: [{ text: '游泳约定', scope }], updates: [] })
+  assert.equal(lm.store.commitOrganizeBatch(scope).added, 0)
+  assert.equal(lm.store.all().length, 2)
+})
+
 test('集成：工具 remember 只写本作用域，recall_memory 不跨作用域', async (t) => {
   const { h, lm } = await boot(t)
   const runAs = (chatKey, fn) => turnStore.run({ chatKey, triggerMsgId: 88, ev: { chatKey } }, fn)

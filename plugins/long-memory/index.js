@@ -23,6 +23,7 @@ import { resolveDataPath } from '../../platform/paths.js'
 import { createStore } from './store.js'
 import { createCorrections } from './corrections.js'
 import { pendingConflicts } from './conflicts.js'
+import { memoryDeadline, resolveDeadlines } from './deadlines.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
 import { rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText } from './decay.js'
 import { chatComplete, normalizeLlmConfig } from './relay.js'
@@ -362,7 +363,7 @@ export default {
       const now = Date.now()
       sweepForgotten(now)
       const o = { ...decayOpts(now), scope: chatKey, text, qqList, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
-      const rows = store.all().filter(m => m.scope === chatKey)
+      const rows = resolveDeadlines(store.all().filter(m => m.scope === chatKey), bot.shared.alarms)
       const conflicts = pendingConflicts(rows)
       const hits = rankMemories(currentOnly ? rows.filter(m => !conflicts.has(m.id)) : rows, o)
       for (const hit of hits) if (conflicts.has(hit.memory.id)) hit.needsConfirmation = true
@@ -482,11 +483,15 @@ export default {
     if (cfgOf().toolRemember !== false) {
       bot.registerTool('remember', {
         description: '把一件值得长期记住的事记下来（对方说「记住…」、或刚说了一件重要的事时用）。'
-          + '只有你和当前这个人的对话里能记；群里记的是这个群的事。不要记寒暄和一次性的闲聊。',
+          + '只记当前聊天的事。短期事项给出期限。未来提醒先成功 set_alarm，再用 alarmId 关联。记忆本身不会发提醒。',
         parameters: {
           text: { type: 'string', required: true, description: '一句话记忆，以「我」的口吻写（≤200 字）' },
           importance: { type: 'number', description: '重要性 0~1：承诺/关键转折 0.85+，喜好/计划/强烈情绪 0.6+，日常 0.5' },
           type: { type: 'string', description: 'commitment | plan | preference | event | emotion | fact（可省）' },
+          ttlMinutes: { type: 'number', description: '临时事项的有效分钟数，正整数，到期后只作历史查询' },
+          dueAt: { type: 'string', description: '计划的截止时间，带时区 ISO 格式，与 ttlMinutes、alarmId 三选一' },
+          alarmId: { type: 'string', description: '当前聊天已有的待提醒闹钟 ID，跟随改时和取消' },
+          recipientQq: { type: 'string', description: '多人合批时关联闹钟的实际请求者' },
           tags: { type: 'string', description: '2~4 个短标签，用逗号或空格分开（可省）' },
         },
         async execute(args) {
@@ -500,14 +505,19 @@ export default {
           if (!text) return { ok: false, reason: 'text 不能为空' }
           const tags = String(a.tags || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean).slice(0, 6)
           const types = ['commitment', 'plan', 'preference', 'event', 'emotion', 'fact']
-          const type = types.includes(String(a.type || '')) ? String(a.type) : 'fact'
+          let deadline
+          try { deadline = memoryDeadline(a, turn, bot.shared.alarms) }
+          catch (error) { return { ok: false, reason: error.message } }
+          const type = deadline.dueAt ? (a.type === 'commitment' ? 'commitment' : 'plan')
+            : types.includes(String(a.type || '')) ? String(a.type) : 'fact'
           const r = store.add({
-            key: scope, scope, text,
+            key: scope, scope, text, ...deadline,
             importance: Number.isFinite(Number(a.importance)) ? Number(a.importance) : 0.6,
             memoryType: type, tags, origin: 'manual', createdAt: Date.now(),
             sourceKind: 'trigger', sourceMsgIds: turn.triggerMsgId == null ? [] : [turn.triggerMsgId],
           })
-          return { ok: true, id: r.id, merged: Boolean(r.merged), hint: r.merged ? '这条之前记过，已合并' : '记住了' }
+          if (!r.ok) return r
+          return { ok: true, id: r.id, ...deadline, merged: Boolean(r.merged), hint: r.merged ? '这条之前记过，已合并' : '记住了' }
         },
       })
     }
@@ -536,6 +546,7 @@ export default {
             count: hits.length,
             items: hits.map((h) => ({
               text: h.memory.text,
+              ...(h.memory.alarmStatus ? { alarmStatus: h.memory.alarmStatus } : {}),
               ...(h.needsConfirmation ? { needsConfirmation: true, note: '同一会话有相反的偏好，请先确认' } : {}),
               ...(h.memory.state ? { state: h.memory.state, dueAt: h.memory.dueAt,
                 pastDue: Boolean(h.memory.dueAt && h.memory.dueAt <= Date.now()) } : {}),
@@ -628,6 +639,7 @@ export default {
 
     // ── 给控制台用的能力（`bot.shared.longMemory`；与旧插件的 shared 槽完全无关）──
     bot.shared.longMemory = {
+      resolvedRows: () => resolveDeadlines(store.all(), bot.shared.alarms),
       store,
       organizer,
       recall,

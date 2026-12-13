@@ -1146,7 +1146,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       const scope = toStr(payload.scope)
       const showForgotten = payload.forgotten === true
       const limit = Math.max(1, Math.min(1000, Number(payload.limit) || 200))
-      const all = api.store.all()
+      const all = api.resolvedRows?.() ?? api.store.all()
       const alive = all.filter((m) => !Number(m.forgottenAt))
       const conflicts = pendingConflicts(alive)
       const pool = showForgotten ? all : alive
@@ -1166,7 +1166,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
         .map((m) => ({
           id: m.id, scope: m.scope, text: m.text, importance: m.importance, tags: m.tags,
           needsConfirmation: conflicts.has(m.id),
-          memoryType: m.memoryType, state: m.state, dueAt: m.dueAt, relatedIds: m.relatedIds, entities: m.entities,
+          memoryType: m.memoryType, state: m.state, dueAt: m.dueAt, alarmStatus: m.alarmStatus, relatedIds: m.relatedIds, entities: m.entities,
           createdAt: m.createdAt, forgottenAt: m.forgottenAt, recallCount: m.recallCount,
           // 清晰度：已经低于遗忘阈值就显示 0（下一轮扫描会把它标成已遗忘）
           effective: expired(m) ? 0 : Math.round(Number(m.importance) * 100) / 100,
