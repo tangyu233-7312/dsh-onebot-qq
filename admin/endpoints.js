@@ -38,6 +38,7 @@ import {
 } from './schema.js'
 import { hasOps } from '../ops/provider.js'
 import { isForgettable } from '../plugins/long-memory/decay.js'
+import { pendingConflicts } from '../plugins/long-memory/conflicts.js'
 import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
 /** 8 个端点名（host 的未知端点报错信息也用它）。 */
@@ -1139,6 +1140,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       const limit = Math.max(1, Math.min(1000, Number(payload.limit) || 200))
       const all = api.store.all()
       const alive = all.filter((m) => !Number(m.forgottenAt))
+      const conflicts = pendingConflicts(alive)
       const pool = showForgotten ? all : alive
       const filtered = pool.filter((m) => {
         if (scope && String(m.scope || '') !== scope) return false
@@ -1155,6 +1157,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
         .slice(0, limit)
         .map((m) => ({
           id: m.id, scope: m.scope, text: m.text, importance: m.importance, tags: m.tags,
+          needsConfirmation: conflicts.has(m.id),
           memoryType: m.memoryType, state: m.state, dueAt: m.dueAt, relatedIds: m.relatedIds, entities: m.entities,
           createdAt: m.createdAt, forgottenAt: m.forgottenAt, recallCount: m.recallCount,
           // 清晰度：已经低于遗忘阈值就显示 0（下一轮扫描会把它标成已遗忘）

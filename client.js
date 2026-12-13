@@ -1556,7 +1556,7 @@ window.__ModuleLoader__.load({
 		      patch.dueAt = editDraft.dueAt ? Date.parse(editDraft.dueAt) : ''
 		    }
 		    if (editDraft.scope === editDraft.originalScope) patch.relatedIds = splitList(editDraft.relatedIds)
-		    return act('保存记忆', patch, async () => { setEditDraft(null); await loadList(); await loadStatus() })
+		    return act('保存记忆', patch, async () => { setEditDraft(null); setDetail(null); await loadList(); await loadStatus() })
 		  }
 
 		  // 取数的两道保险（2026-11-10：卡片显示「一条记忆 / 未配置 / 还没跑过」但「测试接口 ✓」，
@@ -1600,8 +1600,8 @@ window.__ModuleLoader__.load({
 		  const act = async (label, payload, after) => {
 		    setBusy2(true); say('')
 		    try {
-		      const r = await call(payload)
-		      if (r && r.ok === false) throw new Error(r.error)
+		      const r = unwrap(await call(payload))
+		      if (!r || r.ok === false) throw new Error(r?.error || r?.reason || '未收到操作结果')
 		      say(`${label} ✓${r && r.message ? ` ${r.message}` : ''}`)
 		      if (after) await after(r)
 		    } catch (e) { say(`${label} ✗ ${e.message}`) } finally { setBusy2(false) }
@@ -1623,7 +1623,7 @@ window.__ModuleLoader__.load({
 		  // when() 在本组件上方已经定义（“今天是第几天”），这里只补一个完整时间格式化
 		  const fmtTime = (ts) => { try { return new Date(ts).toLocaleString() } catch { return String(ts) } }
 		  const top = h('div', { style: S.card, key: 'top' }, [
-		    h('div', { style: S.title, key: 't' }, '长期记忆 · 存盘的，不靠压缩'),
+		    h('div', { style: S.title, key: 't' }, '长期记忆'),
 		    h('div', { style: S.row, key: 'r1' }, [
 		      // 0 条不再标红：那是「还没开始记」，不是错误
 		      h('span', { key: 'a', style: S.badge(true) }, `${st.entries ?? '—'} 条记忆`),
@@ -1730,8 +1730,8 @@ window.__ModuleLoader__.load({
 		    h('div', { style: S.title, key: 't' }, `记忆库${list ? `（${list.total ?? items.length ?? 0} 条${list.filtered ? `，筛出 ${items.length}` : ''}）` : ''}`),
 		    h('div', { style: S.row, key: 'q' }, [
 		      h('input', {
-		        key: 'i', style: Object.assign({}, S.input, { width: 220 }), placeholder: '搜索正文/标签', defaultValue: q,
-		        onKeyDown: (e) => { if (e.key === 'Enter') { setQ(e.target.value); loadList(e.target.value) } },
+		        key: 'i', style: Object.assign({}, S.input, { width: 220 }), placeholder: '搜索正文/标签', value: q,
+		        onChange: e => setQ(e.target.value), onKeyDown: e => { if (e.key === 'Enter') loadList(e.target.value) },
 		      }),
 		      h('select', {
 		        key: 's', style: Object.assign({}, S.input, { width: 150 }), value: scopeFilter,
@@ -1772,11 +1772,12 @@ window.__ModuleLoader__.load({
 		          h('span', { key: 'i', style: S.chip }, `重要 ${Number(m.importance || 0).toFixed(2)}`),
 		          m.effective != null ? h('span', { key: 'e', style: S.chip }, `清晰度 ${Number(m.effective).toFixed(2)}`) : null,
 		          Number(m.forgottenAt) > 0 ? h('span', { key: 'f', style: S.badge(false) }, '已遗忘') : null,
+		          m.needsConfirmation ? h('span', { key: 'conflict', style: S.badge(false) }, '偏好冲突，待确认') : null,
 		          ...(Array.isArray(m.tags) ? m.tags.slice(0, 4).map((t, i) => h('span', { key: 't' + i, style: S.chip }, t)) : []),
 		        ]),
 		        h('div', { key: 'b', style: { marginTop: 2 } }, String(m.text || '')),
 		        h('div', { key: 'c', style: S.row }, [
-		          h('button', { key: 'd', style: S.btn, disabled: busy2, onClick: () => act('查看', { op: 'get', id: m.id }, (r) => setDetail(r.item || r)) }, '为什么会被想起来'),
+		          h('button', { key: 'd', style: S.btn, disabled: busy2, onClick: () => showMemory(m.id) }, '来源与修订'),
 		          h('button', { key: 'edit', style: S.btn, disabled: busy2, onClick: () => openEditor(m) }, '编辑'),
 		          Number(m.forgottenAt) > 0
 		            ? h('button', { key: 'r', style: S.btn, disabled: busy2, onClick: () => act('恢复', { op: 'restore', id: m.id }, refreshAll) }, '恢复')
@@ -1800,14 +1801,28 @@ window.__ModuleLoader__.load({
 		      ])) : h('div', { style: S.msg }, list ? '还没有记忆。先在上面配好「整理模型」，或者对面说一句「记住…」。' : '读取中…')),
 		  ])
 
+		  function showMemory(id) {
+		    return act('查看', { op: 'get', id }, r => setDetail({ ...r.item, score: r.score, why: r.why }))
+		  }
+		  const sources = { cited: '整理时引用', batch: '整理批次内的消息', trigger: '触发记忆工具的消息', corrected: '主人更正', edited: '控制台编辑', moved: '从其他会话移入' }
+		  const sourceLabel = m => `${sources[m.sourceKind] || '历史来源'} ${(m.sourceMsgIds || []).join(', ')}`.trim()
+		  const recalls = (st.recentRecalls || []).length ? h('details', { key: 'recent', style: { marginBlock: 12 } }, [
+		    h('summary', { key: 'title', style: { ...S.title, cursor: 'pointer' } }, '近期召回'),
+		    ...st.recentRecalls.map((row, i) => h('div', { key: i, style: S.row }, [
+		      h('span', { key: 'when', style: S.msg }, `${fmtTime(row.at)} · ${row.scope} · ${row.via === 'tool' ? '工具查询' : '上下文准备'}`),
+		      ...row.ids.map(id => h('button', { key: id, style: S.btn, disabled: busy2, onClick: () => showMemory(id) }, id)),
+		    ])),
+		  ]) : null
 		  // ── 分项详情 ────────────────────────────────────────────────────────
 		  const detailBox = detail ? h('div', { style: S.card, key: 'detail' }, [
-		    h('div', { style: S.title, key: 't' }, '这条为什么会被想起来'),
+		    h('div', { style: S.title, key: 't' }, '记忆来源与修订'),
 		    h('div', { style: Object.assign({}, S.msg, { whiteSpace: 'pre-wrap' }), key: 'b' },
 		      `${detail.memory && detail.memory.text}\n\n`
 		      + `相关 ${detail.score ? detail.score.relevance : '—'}｜新鲜 ${detail.score ? detail.score.fresh : '—'}｜重要 ${detail.score ? detail.score.importance : '—'}\n`
-		      + `综合分 ${detail.score ? detail.score.score : '—'}（相关×0.65 + 新鲜×0.20 + 重要×0.15）\n`
-		      + `来源 ${detail.memory && detail.memory.scope}｜来源消息 ${(detail.memory && detail.memory.sourceMsgIds || []).join(',') || '—'}`),
+		      + `当前综合分 ${detail.score ? detail.score.score : '—'}\n`
+		      + `来源 ${detail.memory.scope} · ${sourceLabel(detail.memory)}`),
+		    ...(detail.memory.revisions || []).slice().reverse().map((rev, i) => h('div', { key: `rev-${i}`, style: { ...S.msg, marginBlock: 6 } },
+		      `${fmtTime(rev.at)} 修改前 · ${sourceLabel(rev)}\n${rev.text}`)),
 		    detail.why && detail.why.length ? h('div', { style: S.msg, key: 'w' }, '命中原因：' + detail.why.join(' / ')) : null,
 		    h('button', { key: 'x', style: S.btn, onClick: () => setDetail(null) }, '关闭'),
 		  ]) : null
@@ -1831,7 +1846,7 @@ window.__ModuleLoader__.load({
 		        : `失败：${previewOut.code || ''} ${previewOut.reason || ''}`) : null,
 		  ])
 
-		  return h('div', {}, [top, cfgOpen ? cfgBlock : null, editBox, detailBox, lib, previewBox])
+		  return h('div', { style: { overflowWrap: 'anywhere' } }, [top, cfgOpen ? cfgBlock : null, editBox, recalls, detailBox, lib, previewBox])
 		}
 
 

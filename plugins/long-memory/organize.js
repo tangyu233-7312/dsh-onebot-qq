@@ -16,6 +16,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { stripBom } from '../../platform/atomic.js'
 import { chatComplete, parseMemoryJson } from './relay.js'
+import { isMemoryControl } from './corrections.js'
 
 /** 默认整理提示词（控制台可整段改写；`{scopeLabel}` 之类占位符由 buildPrompt 替换）。 */
 export const DEFAULT_ORGANIZE_PROMPT = [
@@ -34,6 +35,7 @@ export const DEFAULT_ORGANIZE_PROMPT = [
   '- tags：2~4 个短标签（如「面试」「火锅」）',
   '- entities：提到的人，形如 [{"qq":"10086","name":"主人"}]；qq 用聊天记录里的号码，不知道就省掉这项',
   '- relatedIds：与哪条已有记忆确实是同一件事或后续进展；只填下方现有计划 ID，不能因同属一个人就关联',
+  '- sourceMsgIds 填支持这条记忆的对方消息编号数组，仅采用行首方括号内的编号。没有明确依据就不写这条记忆。',
   '- plan/commitment 可加 state：active | completed | cancelled | superseded；有明确截止时间才填 dueAt（ISO 日期或毫秒时间戳）',
   '',
   '已有计划状态：{activePlans}',
@@ -84,11 +86,12 @@ function transcriptOf(rows, { maxChars = 6000 } = {}) {
   let offset = 0
   for (const r of rows) {
     const text = String(r.text || '').replace(/\s+/g, ' ').trim()
-    if (!text) continue
+    if (!text || isMemoryControl(text)) continue
     const who = r.dir === 'out'
       ? '我'
       : `对方${r.sender?.name ? `(${r.sender.name}${r.sender?.qq ? `,${r.sender.qq}` : ''})` : ''}`
-    const line = `${who}: ${text}`
+    const ref = r.dir !== 'out' && /^-?\d+$/.test(String(r.messageId)) ? `[${r.messageId}] ` : ''
+    const line = `${ref}${who.replace(/\s+/g, ' ')}: ${text}`
     entries.push({ row: r, line, end: offset + line.length })
     offset += line.length + 1
   }
@@ -110,7 +113,7 @@ const toTranscript = (rows, opts) => transcriptOf(rows, opts).text
 /** 挑出「水位之后、且来自人的」消息。 */
 function pendingRows(rows, watermark) {
   const since = Number(watermark) || 0
-  return rows.filter((r) => (Number(r.ts) || 0) > since)
+  return rows.filter((r) => (Number(r.ts) || 0) > since && !isMemoryControl(String(r.text || '').trim()))
 }
 
 /**
@@ -388,7 +391,8 @@ export function createOrganizer({
     }
     const maxPer = num(cfg.maxMemoriesPerRound, 5, 1, 20)
     const maxCharsMem = num(cfg.maxCharsPerMemory, 240, 40, 800)
-    const srcIds = [...new Set(input.rows.filter((x) => x.messageId != null && String(x.messageId).trim() !== '').map((x) => Number(x.messageId)).filter((n) => Number.isFinite(n)))]
+    const srcIds = new Set(input.rows.filter(x => x.dir !== 'out' && /^-?\d+$/.test(String(x.messageId)))
+      .map(x => Number(x.messageId)).filter(Number.isSafeInteger))
     const picked = []
     const activePlanById = new Map(activePlans.slice(-20).map((m) => [String(m.id), m]))
     const planUpdates = []
@@ -407,8 +411,12 @@ export function createOrganizer({
     for (const item of parsed.list.slice(0, maxPer * 4 + 40)) {
       if (item && String(item.op || '') === 'update_plan') continue
       if (picked.length >= maxPer) continue
-      const m = normalizeMemory(item, { scope, sourceMsgIds: srcIds, maxChars: maxCharsMem })
+      const cited = Array.isArray(item?.sourceMsgIds) ? [...new Set(item.sourceMsgIds
+        .filter(id => ['string', 'number'].includes(typeof id) && /^-?\d+$/.test(String(id)))
+        .map(Number).filter(id => srcIds.has(id)))] : []
+      const m = normalizeMemory(item, { scope, sourceMsgIds: cited.length ? cited : [...srcIds], maxChars: maxCharsMem })
       if (!m) continue
+      m.sourceKind = cited.length ? 'cited' : 'batch'
       m.relatedIds = m.relatedIds.filter((id) => activePlanById.has(id))
       picked.push(m)
     }

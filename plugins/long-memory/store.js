@@ -52,6 +52,7 @@ function storedMemory(m, fallbackId = '') {
     memoryType: String(m.memoryType || 'fact'), tags: Array.isArray(m.tags) ? m.tags.slice(0, 12).map(String) : [],
     entities: Array.isArray(m.entities) ? m.entities.slice(0, 8) : [],
     sourceMsgIds: Array.isArray(m.sourceMsgIds) ? m.sourceMsgIds.slice(0, 40) : [],
+    ...(m.sourceKind ? { sourceKind: m.sourceKind } : {}),
     createdAt: at, lastRecalledAt: 0, lastReinforcedAt: Number(m.lastReinforcedAt) || 0,
     recallCount: 0, forgottenAt: 0, forgetReason: '', origin: String(m.origin || 'organize'),
   }
@@ -590,7 +591,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     },
 
     /** 完整编辑可维护字段；scope 变更只允许调用方再做作用域策略校验。 */
-    edit(id, patch) {
+    edit(id, patch, { correctionMessageId } = {}) {
       const row = view.get(String(id))
       if (!row) return false
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('编辑内容必须是对象')
@@ -608,6 +609,9 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         changes.key = nextScope
         changes.kind = nextScope.startsWith('group:') ? 'group' : 'private'
         changes.relatedIds = []
+        changes.sourceMsgIds = []
+        changes.sourceKind = 'moved'
+        unset.add('revisions')
       }
 
       if (Object.prototype.hasOwnProperty.call(patch, 'text')) {
@@ -615,6 +619,12 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         if (!text) throw new Error('记忆正文不能为空')
         if (text.length > 2000) throw new Error('记忆正文不能超过 2000 字')
         changes.text = text
+        if (text !== old.text && nextScope === old.scope) {
+          const prior = { text: old.text, at: Date.now(), sourceKind: old.sourceKind || 'legacy', sourceMsgIds: old.sourceMsgIds || [] }
+          changes.revisions = [...(old.revisions || []), prior].slice(-10)
+          changes.sourceKind = correctionMessageId == null ? 'edited' : 'corrected'
+          changes.sourceMsgIds = correctionMessageId == null ? [] : [correctionMessageId]
+        }
       }
       if (Object.prototype.hasOwnProperty.call(patch, 'tags')) {
         if (!Array.isArray(patch.tags)) throw new Error('标签必须是数组')
@@ -695,7 +705,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       if (!changed) return true
 
       const ev = { op: 'edit', id: String(id), at: Date.now(), changes, ...(unsetList.length ? { unset: unsetList } : {}) }
-      append(ev)
+      append(ev, { durable: true })
       applyEvent(ev)
       return true
     },

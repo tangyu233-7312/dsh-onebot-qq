@@ -113,6 +113,24 @@ test('整理批次：合法空提取可靠确认，坏JSON不推进水位', asyn
   })
 })
 
+test('逐条记忆区分实际引用和批次来源，排除虚构编号、管理命令与机器人回复', async t => {
+  const dir = fixture(t)
+  const store = createStore({ dir, log: quiet })
+  const calls = []
+  const rows = rowsOf(5)
+  rows[2].dir = 'out'
+  rows[3].text = '/memory correct old 未确认的修正'
+  rows[4].text = '你记错了，我不喜欢这个了'
+  const answer = JSON.stringify([{ text: '第一条', sourceMsgIds: [2, '2', 3, 4, 5, 99, {}] }, { text: '第二条', sourceMsgIds: [99] }])
+  const result = await organizerOf(store, answer, calls).organizeOne({ scope: 'private:1', rows })
+  assert.equal(result.ok, true)
+  const prompt = calls[0].messages.at(-1).content
+  assert.match(prompt, /\[2\] 对方: 消息2/)
+  assert.doesNotMatch(prompt, /未确认的修正|我不喜欢这个了/)
+  const entries = createStore({ dir, log: quiet }).all()
+  assert.deepEqual(entries.map(m => [m.sourceKind, m.sourceMsgIds]), [['cited', [2]], ['batch', [1, 2]]])
+})
+
 test('整理批次：来源仅包含正文实际纳入的消息，省略窗口不伪装下一轮补齐', async (t) => {
   const dir = fixture(t)
   const store = createStore({ dir, log: quiet })

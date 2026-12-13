@@ -21,6 +21,8 @@
 import path from 'node:path'
 import { resolveDataPath } from '../../platform/paths.js'
 import { createStore } from './store.js'
+import { createCorrections } from './corrections.js'
+import { pendingConflicts } from './conflicts.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
 import { rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText } from './decay.js'
 import { chatComplete, normalizeLlmConfig } from './relay.js'
@@ -360,7 +362,10 @@ export default {
       const now = Date.now()
       sweepForgotten(now)
       const o = { ...decayOpts(now), scope: chatKey, text, qqList, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
-      const hits = rankMemories(store.all(), o)
+      const rows = store.all().filter(m => m.scope === chatKey)
+      const conflicts = pendingConflicts(rows)
+      const hits = rankMemories(currentOnly ? rows.filter(m => !conflicts.has(m.id)) : rows, o)
+      for (const hit of hits) if (conflicts.has(hit.memory.id)) hit.needsConfirmation = true
       const picked = hits.map((h) => h.memory).filter(memory => !(shown instanceof Map) || shown.get(memory.id) !== memoryVersion(memory))
       return { hits, ...buildInjection(picked, { now, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
         // 记忆块抬头（控制台「提示词 → 长期记忆」可改）：传空串 = 不要抬头，别偷偷补默认值
@@ -373,7 +378,12 @@ export default {
         memory.tags, memory.entities, memory.relatedIds, memory.updatedAt, memory.forgottenAt])
     }
 
-    function recordRecall(memories, userTurn) {
+    const recentRecalls = []
+    function recordRecall(memories, userTurn, via = 'context') {
+      if (memories.length) {
+        recentRecalls.unshift({ at: Date.now(), scope: memories[0].scope, ids: memories.map(m => m.id), via })
+        if (recentRecalls.length > 30) recentRecalls.pop()
+      }
       const shown = []
       const reinforce = []
       for (const m of memories) {
@@ -495,6 +505,7 @@ export default {
             key: scope, scope, text,
             importance: Number.isFinite(Number(a.importance)) ? Number(a.importance) : 0.6,
             memoryType: type, tags, origin: 'manual', createdAt: Date.now(),
+            sourceKind: 'trigger', sourceMsgIds: turn.triggerMsgId == null ? [] : [turn.triggerMsgId],
           })
           return { ok: true, id: r.id, merged: Boolean(r.merged), hint: r.merged ? '这条之前记过，已合并' : '记住了' }
         },
@@ -518,13 +529,16 @@ export default {
           if (!scopeAllowed(scope)) return { ok: false, count: 0, items: [], reason: '这个会话不在「存储范围」里' }
           const limit = num(a.limit, 5, 1, 20)
           const { hits } = recall(scope, { text: String(a.query || ''), qqList: [String(a.qq || adminQq())], topK: limit })
-          recordRecall(hits.map((hit) => hit.memory), turn.memoryRecallTurn)
+          recordRecall(hits.map((hit) => hit.memory), turn.memoryRecallTurn, 'tool')
           recordAwakeSeed(turn, hits.map(hit => hit.memory), turn.memoryRecallTurn)
           return {
             ok: true,
             count: hits.length,
             items: hits.map((h) => ({
               text: h.memory.text,
+              ...(h.needsConfirmation ? { needsConfirmation: true, note: '同一会话有相反的偏好，请先确认' } : {}),
+              ...(h.memory.state ? { state: h.memory.state, dueAt: h.memory.dueAt,
+                pastDue: Boolean(h.memory.dueAt && h.memory.dueAt <= Date.now()) } : {}),
               when: agoText(h.memory.createdAt),
               importance: Math.round(Number(h.memory.importance) * 100) / 100,
               score: Math.round(h.score * 100) / 100,
@@ -558,12 +572,17 @@ export default {
     })
 
     // ── 主人命令 ────────────────────────────────────────────────────────
+    const correct = createCorrections({ bot, store, allowed: key => on() && scopeAllowed(key) })
     bot.registerCommand('memory', {
       permission: 'master',
       description: '长期记忆：/memory status | list [N] | forget <id> | restore <id> | organize（群内只管理本群；全局管理请主人私聊）',
       async handler(ev, argv = []) {
+        ev.stopped = true
+        ev.stopReason = 'long-memory:command'
         const sub = String(argv[0] || 'status').toLowerCase()
         const send = (t) => bot.deliver(ev.chatKey, t)
+        if (ev.sender?.isMaster !== true || String(ev.sender.qq) !== adminQq()) return send('这个命令只有主人能用')
+        if (['correct', 'confirm', 'cancel'].includes(sub)) return correct(ev, sub, argv.slice(1))
         const globalAdmin = ev.sender?.isMaster === true && /^\d+$/.test(adminQq()) && ev.chatKey === `private:${adminQq()}`
         const visibleRows = () => store.all().filter(m => globalAdmin || m.scope === ev.chatKey)
         try {
@@ -600,7 +619,7 @@ export default {
             await send(`整理完成：${r.scopes} 个会话，新增 ${r.added} 条${r.failed.length ? `，失败 ${r.failed.length}` : ''}`)
             return
           }
-          await send('用法：/memory status | list [N] | forget <id> | restore <id> | organize')
+          await send('用法：/memory status | list [N] | correct <id> 新正文 | confirm <确认码> | cancel <确认码> | forget <id> | restore <id> | organize')
         } catch (e) {
           await send(`记忆命令出错：${e.message}`)
         }
@@ -627,6 +646,7 @@ export default {
         const now = Date.now()
         return {
           dir: store.dir,
+          recentRecalls: recentRecalls.map(row => ({ ...row, ids: row.ids.filter(id => store.get(id)?.scope === row.scope) })).filter(row => row.ids.length),
           entries: alive.length,
           forgotten: all.length - alive.length,
           scopes: [...byScope].map(([scope, count]) => ({ scope, count })).sort((a, b) => b.count - a.count),

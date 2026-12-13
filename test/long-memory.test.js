@@ -376,15 +376,96 @@ test('集成：打开群记忆后只注入本群的，看不到私聊的', async
   assert.ok(!block.includes('看牙'), '群里绝不能看到私聊记忆')
 })
 
+test('同一主体的相反偏好暂不自动引用，显式查询保留待确认标记，消解后恢复', async t => {
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const scope = `private:${ADMIN_QQ}`
+  const add = (text, key = scope) => lm.store.add({ scope: key, memoryType: 'preference', text, tags: ['咖啡'] }).id
+  const first = add('主人喜欢咖啡。')
+  add('主人不喜欢咖啡', `group:${GROUP_ID}`)
+  const current = () => lm.recall(scope, { text: '咖啡', currentOnly: true }).block
+  assert.match(current(), /主人喜欢咖啡/)
+  const second = add('主人现在不喜欢咖啡了')
+  assert.equal(current(), '')
+  const result = await turnStore.run({ chatKey: scope }, () => h.kernel.toolDefs.get('recall_memory').execute({ query: '咖啡' }))
+  assert.equal(result.items.length, 2)
+  assert.ok(result.items.every(item => item.needsConfirmation))
+  const list = await h.kernel.handleAdminRpc('mem', { op: 'list' })
+  assert.deepEqual(new Set(list.items.filter(m => m.needsConfirmation).map(m => m.id)), new Set([first, second]))
+  lm.store.forget(first)
+  assert.match(current(), /不喜欢咖啡/)
+})
+
+test('主人纠错需要同一会话确认，重开保留修订，迁移会话不携带旧来源', async t => {
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const scope = `private:${ADMIN_QQ}`
+  const old = lm.store.add({ scope, text: '主人喜欢咖啡', tags: ['咖啡'], sourceMsgIds: [31] })
+  const send = (text, messageId) => emitRaw(h.kernel, privateEvent({ text, messageId }))
+  const last = () => h.sent.at(-1).wire
+  await send('你记错了，我现在不喜欢咖啡了', 101)
+  const code = last().match(/confirm ([a-f0-9]{6})/)[1]
+  assert.equal(lm.store.get(old.id).text, '主人喜欢咖啡')
+  await emitRaw(h.kernel, groupAtEvent({ text: `/memory confirm ${code}`, messageId: 102 }))
+  assert.doesNotMatch(last(), /咖啡/)
+  await send(`确认更正 ${code}`, 103)
+  assert.match(last(), /已更正/)
+  await send(`/memory confirm ${code}`, 104)
+  assert.match(last(), /没有匹配/)
+  assert.equal(h.ctx._prompts.length, 0)
+  const row = createStore({ dir: lm.store.dir }).get(old.id)
+  assert.equal(row.revisions[0].text, '主人喜欢咖啡')
+  assert.deepEqual(row.revisions[0].sourceMsgIds, [31])
+  assert.equal(row.sourceKind, 'corrected')
+  assert.deepEqual(row.sourceMsgIds, [101])
+  const updated = lm.recall(scope, { text: '咖啡', currentOnly: true })
+  assert.match(updated.block, /不喜欢咖啡/)
+  assert.doesNotMatch(updated.block, /主人喜欢咖啡/)
+  lm.store.edit(old.id, { scope: `group:${GROUP_ID}` })
+  const moved = lm.store.get(old.id)
+  assert.equal(moved.revisions, undefined)
+  assert.deepEqual(moved.sourceMsgIds, [])
+})
+
+test('群纠错要求主人明确提及，歧义、取消、过期、并发编辑均不覆盖记忆', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const scope = `group:${GROUP_ID}`
+  const old = lm.store.add({ scope, text: '群里周六喝咖啡', tags: ['咖啡'] })
+  lm.store.add({ scope, text: '群里常聊咖啡', tags: ['咖啡'] })
+  let messageId = 200
+  const send = (text, args) => emitRaw(h.kernel, groupAtEvent({ text, messageId: ++messageId, ...args }))
+  const last = () => h.sent.at(-1)?.wire || ''
+  for (const cmd of ['list', 'organize', `forget ${old.id}`, `correct ${old.id} 修改`]) {
+    await send('/memory ' + cmd, { userId: 10002 })
+    assert.match(last(), /只有主人/)
+  }
+  assert.equal(h.ctx._prompts.length, 0)
+  const count = h.sent.length
+  await send('你记错了，咖啡改到周日', { at: false })
+  assert.equal(h.sent.length, count)
+  await send('你记错了，咖啡改到周日')
+  assert.match(last(), /无法唯一/)
+  for (const action of ['cancel', 'expire', 'edit']) {
+    await send(`/memory correct ${old.id} 周日喝咖啡`)
+    const code = last().match(/confirm ([a-f0-9]{6})/)[1]
+    if (action === 'cancel') await send(`/memory cancel ${code}`)
+    if (action === 'expire') t.mock.timers.tick(120001)
+    if (action === 'edit') lm.store.edit(old.id, { text: '人工修改' })
+    await send(`/memory confirm ${code}`)
+    assert.match(last(), /没有匹配|已变化/)
+    assert.equal(lm.store.get(old.id).text, action === 'edit' ? '人工修改' : '群里周六喝咖啡')
+  }
+})
+
 test('集成：工具 remember 只写本作用域，recall_memory 不跨作用域', async (t) => {
   const { h, lm } = await boot(t)
-  const runAs = (chatKey, fn) => turnStore.run({ chatKey, ev: { chatKey } }, fn)
+  const runAs = (chatKey, fn) => turnStore.run({ chatKey, triggerMsgId: 88, ev: { chatKey } }, fn)
   const remember = h.kernel.toolDefs.get('remember')
   const r = await runAs(`private:${ADMIN_QQ}`, () => remember.execute({ text: '主人喜欢下雨天', importance: 0.7, tags: '天气' }))
   assert.equal(r.ok, true)
   const rows = lm.store.all()
   assert.equal(rows.length, 1)
   assert.equal(rows[0].scope, `private:${ADMIN_QQ}`)
+  assert.deepEqual(rows[0].sourceMsgIds, [88])
 
   // 换个会话（群）调 recall_memory：不许看到那条私聊
   const recallTool = h.kernel.toolDefs.get('recall_memory')
@@ -392,6 +473,9 @@ test('集成：工具 remember 只写本作用域，recall_memory 不跨作用�
   assert.equal(r2.count, 0, '群会话查不到私聊记忆')
   const r3 = await runAs(`private:${ADMIN_QQ}`, () => recallTool.execute({ query: '下雨' }))
   assert.equal(r3.count, 1, '本会话能查到自己的记忆')
+  const recent = (await h.kernel.handleAdminRpc('mem', { op: 'status' })).recentRecalls
+  assert.deepEqual(recent[0].ids, [rows[0].id])
+  assert.doesNotMatch(JSON.stringify(recent), /下雨/)
   assert.match(r3.items[0].when, /今天|昨天|天前/)
   assert.equal(lm.store.get(rows[0].id).lastReinforcedAt, 0, '仅有模型的检索词不能代替用户重提')
 })
