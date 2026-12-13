@@ -67,6 +67,86 @@ test('开启后一直收当前会话，在工具收尾通过steer交付，身份
   assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
 })
 
+test('主人明确叫它打断自主观看，普通聊天和人类指定任务不受影响', async t => {
+  const h = await boot(t, { config: { pluginConfig: { 'video-wander': { enabled: true, autoEnabled: false } } } })
+  await h.call('start_awake')
+  const signals = []
+  const deferredRead = (url, { signal }) => new Promise((resolve, reject) => {
+    if (!String(url).endsWith('/read') && !String(url).startsWith('https://api.bilibili.com/')) {
+      return resolve(Response.json({ ok: true }))
+    }
+    signals.push({ signal, resolve })
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+  h.kernel.shared.syncVideoSidecar = async () => {}
+  h.kernel.shared.sidecarFetch = deferredRead
+  t.mock.method(globalThis, 'fetch', deferredRead)
+  step(h, 1)
+  const watching = h.call('watch_now', { url: 'BV1GJ411x7h7' })
+  await waitFor(() => signals.length === 1)
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 981, text: '群内环境消息', at: false }))
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 982, text: '普通群友提及', userId: MEMBER_QQ }))
+  await emitRaw(h.kernel, privateEvent({ messageId: 983, text: '另一会话' }))
+  assert.equal(signals[0].signal.aborted, false)
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 984, text: '先帮我看个问题' }))
+  assert.equal(signals[0].signal.aborted, true)
+  assert.equal((await watching).cancelled, true)
+  assert.equal(h.kernel.awake.dashboard().history[0].result, 'cancelled')
+  assert.equal(h.kernel.selfLog.countToday('watch'), 0)
+  await post(h)
+  await post(h)
+  const deltas = h.ctx._prompts.filter(row => row.mode === 'steer')
+  assert.equal(deltas.length, 1)
+  assert.match(deltas[0].content[0].text, /环境消息.*普通群友提及.*先帮我看个问题/s)
+  await assert.rejects(h.call('watch_now', { request_id: '984' }), /已消费/)
+  consume(h, deltas[0])
+  step(h, 2)
+  const requested = h.call('watch_now', { request_id: '984', url: 'BV1GJ411x7h7' })
+  await waitFor(() => signals.length === 2)
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 985, text: '还有一件事' }))
+  assert.equal(signals[1].signal.aborted, false)
+  signals[1].resolve(Response.json({ ok: false, code: 'too_long' }))
+  assert.equal((await requested).code, 'too_long')
+  await post(h)
+  consume(h, h.ctx._prompts.at(-1))
+  step(h, 3)
+  const ranking = h.call('watch_video')
+  await waitFor(() => signals.length === 3)
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 985, text: '还有一件事' }))
+  assert.equal(signals[2].signal.aborted, false, '旧消息重投不能打断下一次观看')
+  await h.kernel.dsh.cancel(h.req.sessionId, 'owner')
+  assert.equal(signals[2].signal.aborted, true)
+  assert.equal((await ranking).cancelled, true)
+  assert.equal(h.sent.length, 0)
+})
+
+test('主人私聊或原生引用机器人也能中止本活动的自主观看', async t => {
+  for (const scenario of ['私聊', '引用']) await t.test(scenario, async st => {
+    const h = await boot(st)
+    if (scenario === '私聊') {
+      await emitRaw(h.kernel, privateEvent({ messageId: 991 }))
+      const req = h.ctx._prompts.at(-1)
+      consume(h, req, true)
+      h.agent.session.id = req.sessionId
+    } else {
+      h.kernel.onebot.msgById = async id => ({ message_id: id, sender: { user_id: h.kernel.onebot.selfId }, message: '在这里' })
+    }
+    assert.equal((await h.call('start_awake')).ok, true)
+    let active
+    h.kernel.shared.syncVideoSidecar = async () => {}
+    h.kernel.shared.sidecarFetch = (_url, { signal }) => new Promise((_, reject) => {
+      active = signal
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    const watch = h.call('watch_now', { url: 'BV1GJ411x7h7' })
+    await waitFor(() => active)
+    await emitRaw(h.kernel, scenario === '私聊' ? privateEvent({ messageId: 992 })
+      : groupAtEvent({ at: false, replyTo: 700, messageId: 992 }))
+    assert.equal(active.aborted, true)
+    assert.equal((await watch).cancelled, true)
+  })
+})
+
 test('自由时间诊断从缓冲追踪到宿主准入和实际消费且不暴露消息内容', async t => {
   const h = await boot(t)
   await h.call('start_awake'); step(h, 1)

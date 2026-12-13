@@ -15,7 +15,16 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   const ended = new Set()
   const activity = createAwakeActivity()
   const coordinator = createAwakeCoordinator({ dataDir: kernel.dataDir, log,
-    onFinish: activity.finish,
+    onCapture(context, ev, wake) {
+      // 只打断同一活动的自主观看。沿用工具收尾的 steer 顺序和消费后的请求授权。
+      if (!ev.sender?.isMaster || Number(ev.sender.qq) !== Number(kernel.adminQq)) return
+      if (ev.isGroup ? !ev.mentionedSelf && wake?.kind !== 'quote' : wake?.kind !== 'private') return
+      context.inputState?.autonomousWatch?.abort()
+    },
+    onFinish(entry, reason) {
+      entry.context.inputState?.autonomousWatch?.abort()
+      activity.finish(entry, reason)
+    },
     onExpire: sid => kernel.dsh.cancel(sid, 'expired'),
     submitBatch: async (events, meta) => {
       const context = coordinator.state(meta.sessionId)

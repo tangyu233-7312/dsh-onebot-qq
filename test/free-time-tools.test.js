@@ -236,6 +236,27 @@ test('自由时间视频在当前回执提供画面，不给主人另发感想�
   assert.match((await f.tools.get('watch_now').execute({}, exec)).reason, /禁止/)
 })
 
+test('自主选片沿用本段自由时间的兴趣，指定目标和新活动不受前一段影响', async t => {
+  const f = fixture(t, video, { sidecarUrl: 'http://sidecar.example.invalid', autoEnabled: false, excludeDays: 0, regions: ['全站'] })
+  f.limits.video = 6
+  const frame = path.join(f.dir, 'frame.png')
+  fs.writeFileSync(frame, PNG)
+  const options = ['音乐', '知识', '音乐', '生活'].map((tname, i) => ({ tname, title: tname + i, duration: 66,
+    bvid: 'BV1GJ411x7h' + i, owner: { name: '作者' + i } }))
+  t.mock.method(Math, 'random', () => 0)
+  t.mock.method(globalThis, 'fetch', async url => Response.json(String(url).endsWith('/read')
+    ? { ok: true, frames: [{ path: frame, sec: 1 }] } : { code: 0, data: { list: options } }))
+  const watch = async (args = {}) => (await f.tools.get('watch_now').execute(args, { agent: { session: { id: 'fixture' } } })).bvid
+  f.setTurn({ chatKey: 'group:20001', awakeEpoch: 'first', awakeInputState: {} })
+  assert.equal(await watch(), options[0].bvid)
+  assert.equal(await watch(), options[2].bvid)
+  assert.equal(await watch(), options[1].bvid, '同类耗尽时先挑未看过的')
+  assert.equal(await watch({ url: options[2].bvid }), options[2].bvid)
+  f.setTurn({ chatKey: 'group:20001', awakeEpoch: 'second', awakeInputState: {} })
+  assert.equal(await watch(), options[0].bvid)
+  assert.equal(f.claims.length, 5)
+})
+
 test('过期自由时间调用视频工具不能回落主人免冷却通道', async t => {
   const f = fixture(t, video, { sidecarUrl: 'http://sidecar.example.invalid', autoEnabled: false })
   f.turn.awakeEpoch = 'expired'

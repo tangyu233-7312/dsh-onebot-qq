@@ -27,7 +27,8 @@ export function createAwakeActivity() {
     let result = 'failed'
     try {
       const value = await execute()
-      if (value?.ok !== false && !value?.isError) result = value?.accepted ? 'accepted' : 'completed'
+      if (value?.cancelled) result = 'cancelled'
+      else if (value?.ok !== false && !value?.isError) result = value?.accepted ? 'accepted' : 'completed'
       return value
     } finally {
       if (running.get(epoch) === tools) {

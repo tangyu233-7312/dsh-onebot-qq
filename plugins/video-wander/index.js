@@ -25,6 +25,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createWatchHistory } from './history.js'
 import { isInsidePath } from '../../platform/paths.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
@@ -574,10 +575,10 @@ export default {
      * 拉一个接口，返回 { ok, list } 或 { ok:false, why, risked }。
      * ⚠️ B 站风控时 HTTP 200 + code:-352，所以必须判 code，不能只看 res.ok。
      */
-    async function fetchJson(url) {
+    async function fetchJson(url, signal) {
       const res = await fetch(url, {
         headers: { 'user-agent': BRIEF_UA, referer: 'https://www.bilibili.com/', accept: 'application/json' },
-        signal: AbortSignal.timeout(20000),
+        signal: withTimeout(signal, 20000),
       })
       if (!res.ok) return { ok: false, why: 'HTTP ' + res.status }
       let data = null
@@ -592,7 +593,12 @@ export default {
       return { ok: true, list: Array.isArray(list) ? list : [] }
     }
 
-    async function pickVideo(st, tried = new Set()) {
+    function withTimeout(signal, ms) {
+      const timeout = AbortSignal.timeout(ms)
+      return signal ? AbortSignal.any([signal, timeout]) : timeout
+    }
+
+    async function pickVideo(st, tried = new Set(), { signal, interest } = {}) {
       const regions = resolveRegions(cfg().regions)
       const limit = Math.max(1, Math.min(100, num(cfg().candidatesLimit, 30)))
       const maxSec = Math.max(1, num(cfg().maxMinutes, 15)) * 60
@@ -614,9 +620,11 @@ export default {
           if (blocked.has(name)) continue
           // ⚠️ 这个 setTimeout 不能 unref：它在 await 里，一 unref 事件循环就可能变空，
           //    这个 Promise 永远不 resolve，测试会被 Node 判成 "event loop resolved" 而 cancel。
-          if (!firstGap) await new Promise((r) => setTimeout(r, API_GAP_MS))
+          if (!firstGap) await delay(API_GAP_MS, undefined, { signal })
           firstGap = false
-          const got = await fetchJson(urlOf())
+          signal?.throwIfAborted()
+          const got = await fetchJson(urlOf(), signal)
+          signal?.throwIfAborted()
           if (!got.ok) {
             log.warn('[看视频的地方] ' + name + ' 取候选失败（rid=' + rid + '）: ' + got.why)
             if (got.risked) blocked.add(name)   // 风控了：本轮不再打这个接口
@@ -648,7 +656,14 @@ export default {
         }
       }
       if (!pool.size) return null
-      const all = [...pool.values()]
+      let all = [...pool.values()]
+      if (interest) {
+        const fresh = all.filter(video => !interest.recent.includes(video.bvid))
+        const related = fresh.filter(video => (interest.owner && video.owner === interest.owner)
+          || (interest.category && video.tname === interest.category))
+        if (related.length) all = related
+        else if (fresh.length) all = fresh
+      }
       return all[Math.floor(Math.random() * all.length)]
     }
 
@@ -669,12 +684,13 @@ export default {
           truncated: data.subtitle.truncated === true || text.length < raw.length } : null,
       }
     }
-    async function readViaSidecar(url) {
+    async function readViaSidecar(url, signal) {
       const base = String(cfg().sidecarUrl || '').trim().replace(/\/+$/, '')
       if (!base) return { ok: false, code: 'no_sidecar' }
       const timeoutMs = Math.max(30000, num(cfg().sidecarTimeoutSec, 300) * 1000)
       try {
         await bot.shared?.syncVideoSidecar?.(base)
+        signal?.throwIfAborted()
         const res = await requestSidecar(bot, base + '/read', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -691,7 +707,7 @@ export default {
             maxSide: Math.max(256, num(cfg().maxSide, 1024)),
             maxSeconds: Math.max(60, num(cfg().maxMinutes, 15) * 60),
           }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: withTimeout(signal, timeoutMs),
         })
         const data = await res.json()
         return data?.ok
@@ -1339,7 +1355,7 @@ export default {
     // 为什么不再开「看视频的地方」那个会话：用户的原话是
     //  「真的它自己干了什么，而不是点了一个按钮，然后就不是在做了，最后只是得到一个消息」。
     // 工具调用时当场下载、抽帧，回执直接带画面，不等待下一次用户输入。
-    const pickAndRead = async (reason, wantedUrl = '') => {
+    const pickAndRead = async (reason, wantedUrl = '', { signal, interest } = {}) => {
       const st = state()
       // 指定了链接（2026-11-29）：直接看这条，不参与"挑热门"。
       // 用途：先用搜索（platform_search 之类）拿到 B 站链接，看过标题/简介后自己决定要不要看画面。
@@ -1347,18 +1363,19 @@ export default {
         const target = biliTargetOf(wantedUrl)
         if (!target) return { ok: false, code: 'bad_url', error: '这不是 B 站视频链接（要 bilibili.com/video/… 或 BV 号）' }
         log.info('[看视频的地方] 指定视频 ' + target.bvid + '（' + reason + '）')
-        const got = await readViaSidecar(target.url)
+        const got = await readViaSidecar(target.url, signal)
         if (!got.ok) return { ok: false, code: got.code || 'failed', error: got.error || '这个视频抽不到画面' }
         return { ok: true, video: { bvid: target.bvid, title: String(got.title || '') }, data: got }
       }
       const tried = new Set()
       const maxTries = Math.max(1, num(cfg().maxPickTries, 3))
       for (let i = 0; i < maxTries; i += 1) {
-        const cand = await pickVideo(st, tried)
+        const cand = await pickVideo(st, tried, { signal, interest })
         if (!cand) return { ok: false, code: 'no_candidate', error: '没挑到合适的视频' }
         const url = 'https://www.bilibili.com/video/' + cand.bvid
         log.info('[看视频的地方] 挑中 ' + cand.bvid + '「' + String(cand.title || '').slice(0, 30) + '」（' + reason + '）')
-        const got = await readViaSidecar(url)
+        const got = await readViaSidecar(url, signal)
+        signal?.throwIfAborted()
         if (got.ok) return { ok: true, video: cand, data: got }
         log.warn('[看视频的地方] 看不成 ' + cand.bvid + ': ' + (got.code || '') + ' ' + (got.error || '') + ' —— 换一个')
         tried.add(cand.bvid)
@@ -1383,7 +1400,11 @@ export default {
         if (running) return { ok: false, reason: '正在看别的，等这次看完' }
         const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
         if (!turn) return { ok: false, reason: '不在任何一轮对话里，看不了（这条只能聊天里用）' }
-        const cancelled = () => exec?.signal?.aborted || turn._finished
+        const leisure = turn.awakeEpoch && turn.triggerMsgId == null ? turn.awakeInputState : null
+        const interruption = leisure ? new AbortController() : null
+        const signal = interruption && exec?.signal ? AbortSignal.any([exec.signal, interruption.signal])
+          : interruption?.signal || exec?.signal
+        const cancelled = () => signal?.aborted || turn._finished
           || (turn.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次观看已取消' }
         const sid = String(exec?.agent?.session?.id || '')
@@ -1409,12 +1430,15 @@ export default {
         }
 
         running = true
+        if (leisure) leisure.autonomousWatch = interruption
         try {
           // url 可选：模型先搜一遍、看过标题简介后自己决定要看哪条时传进来
           const got0 = await pickAndRead(
             channel === 'leisure' ? '自由时间自己想看' : channel === 'self' ? '它自己起的念头' : '主人叫它看',
             String(args?.url || ''),
+            { signal, interest: leisure?.watchInterest },
           )
+          if (cancelled()) return { ok: false, cancelled: true, reason: '自主观看已中止，请先处理新消息' }
           if (!got0.ok) {
             // 只有"从热门里挑"才需要退避；指定的某条链接失败不该影响自动漫游的节奏
             if (channel !== 'leisure' && got0.code !== 'bad_url') backoff(state())
@@ -1424,16 +1448,17 @@ export default {
             return { ok: false, code: got0.code, reason: why }
           }
           const { video, data } = got0
-          if (cancelled()) return { ok: false, cancelled: true, reason: '本次观看已取消' }
           await history.importLegacy()
           const imageParts = []
           for (const fr of Array.isArray(data.frames) ? data.frames : []) {
+            signal?.throwIfAborted()
             try {
               const buf = await fs.promises.readFile(String(fr.path || ''))
               if (!buf.length) continue
               imageParts.push({ mediaType: mediaTypeOf(buf), data: buf.toString('base64'), name: 'frame@' + (Number(fr.sec) || 0) + 's' })
             } catch (e) { log.warn('[看视频的地方] 读帧失败 ' + fr.path + ': ' + e.message) }
           }
+          if (cancelled()) return { ok: false, cancelled: true, reason: '本次观看已取消' }
           if (!imageParts.length) {
             if (channel !== 'leisure') backoff(state())
             return { ok: false, reason: '一帧都没读出来，这次不看了' }
@@ -1458,6 +1483,11 @@ export default {
             bvid: video.bvid,
           })
           const durSec = Number(data.durationSec) || Number(video.duration) || 0
+          if (leisure) {
+            const recent = (leisure.watchInterest?.recent || []).filter(id => id !== video.bvid)
+            leisure.watchInterest = { recent: [video.bvid, ...recent.slice(0, 5)],
+              owner: video.owner || '', category: video.tname || '' }
+          }
           const meta = []
           if (video.owner) meta.push('UP ' + video.owner)
           if (video.tname) meta.push('分区 ' + video.tname)
@@ -1479,7 +1509,11 @@ export default {
                 : '你现在就把看到的说出来 —— 像平时那样跟对方说，别写成影评、别说"收到画面"这种话。')
               + '只说你看得见的；看不清就说看不清。',
           }
+        } catch (error) {
+          if (cancelled()) return { ok: false, cancelled: true, reason: '本次观看已取消' }
+          throw error
         } finally {
+          if (leisure && leisure.autonomousWatch === interruption) delete leisure.autonomousWatch
           running = false
         }
       },

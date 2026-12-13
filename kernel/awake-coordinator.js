@@ -72,7 +72,7 @@ function unpackEvent(record) {
 /** The coordinator owns collection, never the model loop or the host's inbox. */
 export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
   submitBatch = async () => { throw new Error('持续会话提交入口不可用') },
-  replay = async () => {}, onExpire, onFinish, maxBatch = 20, maxChars = 12000 } = {}) {
+  replay = async () => {}, onExpire, onFinish, onCapture, maxBatch = 20, maxChars = 12000 } = {}) {
   if (!dataDir) throw new Error('持续会话需要实例数据目录')
   const root = path.join(path.resolve(dataDir), 'awake')
   const bySession = new Map()
@@ -196,6 +196,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
       throw error
     }
     signalWaiters(entry, 'message')
+    onCapture?.(entry.context, ev, normalWake)
     return true
   }
 
