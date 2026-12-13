@@ -141,6 +141,15 @@ export const PROMPT_TEXT_DEFS = [
   },
 
   // ══════════════════ 主动开口（原来那四个框） ══════════════════
+  ...[
+    ['brief', '偏好简短', '闲聊尽量简短，遇到需要认真解释的问题再展开。'],
+    ['detail', '偏好详细', '这次回答可以展开，优先给出具体依据和步骤。'],
+    ['continue', '接续追问', '优先接着当前发言人的上一件事回答。有明确引用时以引用为准，指代不清就先问清楚。'],
+    ['newTopic', '切换话题', '对方已切换话题，不要沿用上一个问题的假设。'],
+    ['share', '偏好视频分享', '当前聊天欢迎分享合适的公开视频。只在确有相关内容时分享，不必专门去看。'],
+    ['quietVideo', '暂停视频分享', '当前聊天不希望收到主动的视频推荐，请换个话题或保持安静。'],
+  ].map(([id, label, text]) => ({ id: `chat.preference.${id}`, section: '聊天偏好', label, vars: [], default: text,
+    hint: '只在当前聊天命中对应偏好或明确表达时使用。' })),
   {
     id: 'proactive.prompt.private',
     path: 'pacing.reply.prompts.private',

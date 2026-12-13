@@ -168,6 +168,7 @@ export default {
         const lines = ['📖 可用命令:']
         const source = bot.commands instanceof Map && bot.commands.size ? bot.commands : registry
         for (const [name, def] of source) {
+          if (name === 'quota' && typeof bot.core?.usage?.report !== 'function' && typeof bot.quotaReport !== 'function') continue
           lines.push(`/${name} - ${def.description}${def.permission === 'master' ? '（仅主人）' : ''}`)
         }
         lines.push('', '直接发消息即可对话；群聊需 @本机 或命中唤醒词。')
@@ -196,6 +197,8 @@ export default {
     define('quiet', { permission: 'master', description: '临时暂停当前聊天的主动接话，支持分钟数、today 或 off', run: quiet })
     bot.on('wake', (ev) => {
       if (ev.stopped || !ev.wake || !ev.sender?.isMaster || (ev.isGroup && !ev.mentionedSelf)) return
+      const preference = bot.shared?.chatPreferences?.change(ev)
+      if (preference) return reply(ev, preference, 'preference')
       const text = String(ev.text || '').trim().replace(/[。！!]+$/, '')
       if (/^今天(?:先)?(?:别|不要)主动(?:找我|接话|说话|搭话)(?:了)?$/.test(text)) return quiet(ev, ['today'])
       if (/^恢复主动(?:接话|说话|搭话)$/.test(text)) return quiet(ev, ['off'])

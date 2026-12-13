@@ -271,7 +271,8 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     if (allow.size && !allow.has(id)) return false
     if (cfg.reply.privateFriendsOnly === false) return true
     const f = await friendIds()
-    return f.ok && f.ids.has(Number(id))
+    const current = allowedPrivate()
+    return (!current.size || current.has(id)) && f.ok && f.ids.has(Number(id))
   }
 
   /** 写一条进"最近群消息环"（只收允许主动接话的群；自检也用它造样本） */

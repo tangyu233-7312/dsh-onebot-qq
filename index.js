@@ -51,6 +51,7 @@ import { ChatState, Pipeline, createDeliver, turnStore } from './kernel/state-pi
 import { createPacing } from './kernel/pacing.js'
 import { createSelfLog } from './kernel/self-log.js'
 import { createProactiveContext } from './kernel/proactive-context.js'
+import { createChatPreferences } from './kernel/chat-preferences.js'
 import { createChatArchive } from './kernel/chat-archive.js'
 import { createDshDriver } from './kernel/dsh-driver.js'
 import { createTextCompletion } from './kernel/llm-text.js'
@@ -502,6 +503,8 @@ export async function apply(ctx, bundleConfig = {}) {
     }
   }
   const proactiveContext = createProactiveContext(promptText)
+  const preferences = createChatPreferences(path.join(dataDir, 'state', 'chat-preferences.json'), log)
+  kernel.shared.chatPreferences = preferences
   kernel.shared.recordPublicVideo = proactiveContext.recordVideo
   kernel.selfLog = createSelfLog({
     dataDir,
@@ -1145,6 +1148,7 @@ export async function apply(ctx, bundleConfig = {}) {
 
   pipeline.use('before-turn', ev => {
     if (ev.stopped || !ev.wake) return
+    if (ev.wake.kind !== 'proactive' || !ev.isGroup || allowedInGroup(ev.chatKey, 'experience')) preferences.apply(ev, promptText)
     const hint = webLookupHint(ev.rawText || ev.text || '')
     if (hint) ev.hint.push(hint)
   }, { order: 25, pluginId: 'kernel:web-lookup' })
@@ -1534,7 +1538,7 @@ export async function apply(ctx, bundleConfig = {}) {
         if (turnCtx.alarmId && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, ev.chatKey)) {
           throw Object.assign(new Error('闹钟已取消或修改，未提交本次唤醒'), { code: 'alarm_cancelled' })
         }
-        const finishOffer = ev.isGroup && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev) : null
+        const finishOffer = ev.isGroup && preferences.video(ev.chatKey) !== 'off' && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev) : null
         try {
           turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
           pushPendingTurn(sid, turnCtx)

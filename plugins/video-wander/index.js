@@ -973,7 +973,7 @@ export default {
         // 只出站、**不插话**（不会触发新一轮），但这条内容进入该会话的记录，
         // 再配上出站后写的那行流水账，它就记得「我看了什么、想到了什么」。
         const autonomous = trigger === 'self' || trigger === 'timer'
-        if (autonomous && bot.pacing?.pause?.paused(to)) {
+        if (autonomous && (bot.pacing?.pause?.paused(to) || bot.shared.chatPreferences?.video(to) === 'off')) {
           history.put({ ...row, sent: false, deliveryReason: 'paused' })
           st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid,
             title: video.title.slice(0, 60), ok: true, reason: 'paused' })

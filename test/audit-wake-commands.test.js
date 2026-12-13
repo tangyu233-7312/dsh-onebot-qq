@@ -312,12 +312,37 @@ test('CMD-1 /help：任意人可用，从命令表动态生成，零 token', asy
   await waitFor(() => h.sent.length === 1, { label: '/help 回复' })
   const text = h.sent[0].wire
   for (const cmd of ['/status', '/reset', '/cancel', '/history']) assert.ok(text.includes(cmd), `应列出 ${cmd}`)
-  for (const cmd of ['quota', 'history', 'tone']) {
+  assert.doesNotMatch(text, /\/quota/)
+  for (const cmd of ['history', 'tone']) {
     const line = text.split('\n').find(s => s.startsWith('/' + cmd + ' - '))
     assert.ok(line, `应列出 ${cmd}`)
     assert.equal((line.match(/仅主人/g) || []).length, 1, `${cmd} 权限只标一次`)
   }
   assert.equal(h.ctx._prompts.length, 0, '/help 不进模型')
+})
+
+test('聊天偏好由明确唤醒的主人设置，追问与换话题只对当前聊天有效', async t => {
+  const h = await boot(t)
+  let id = 900
+  const send = (text, extra) => emitRaw(h.kernel, groupAtEvent({ messageId: ++id, text, ...extra }))
+  await send('以后回复简短点')
+  await send('以后可以多给我分享这种视频')
+  assert.equal(h.ctx._prompts.length, 0)
+  assert.equal(h.kernel.shared.chatPreferences.video(`group:${GROUP_ID}`), 'more')
+  await send('以后别分享视频了', { userId: MEMBER_QQ })
+  assert.equal(h.kernel.shared.chatPreferences.video(`group:${GROUP_ID}`), 'more')
+  await send('然后呢')
+  const last = () => h.ctx._prompts.at(-1).content[0].text
+  assert.match(last(), /闲聊尽量简短/)
+  assert.match(last(), /上一件事/)
+  await send('换个话题，展开讲一下')
+  assert.match(last(), /切换话题/)
+  assert.doesNotMatch(last(), /闲聊尽量简短/)
+  await emitRaw(h.kernel, { ...groupAtEvent({ messageId: ++id, text: '新聊天' }), group_id: 20002 })
+  assert.doesNotMatch(last(), /闲聊尽量简短/)
+  await send('恢复默认回复长度')
+  await send('新的消息')
+  assert.doesNotMatch(last(), /闲聊尽量简短/)
 })
 
 test('CMD-2 非主人调用主人命令一律被拒', async (t) => {
