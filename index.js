@@ -1627,14 +1627,18 @@ export async function apply(ctx, bundleConfig = {}) {
     admit: async (events, meta, text) => {
       const base = events.at(-1)
       const input = createTurnContext(base)
+      const traceIds = events.map(event => event._scratch?.traceId)
+        .filter(traceId => Number.isSafeInteger(traceId) && traceId > 0)
       Object.assign(input, { sessionId: meta.sessionId, requestId: meta.requestId, promptText: text,
         awakeEpoch: meta.epoch, awakeBatchId: meta.batchId, wakeKind: 'free-time', isMaster: false,
-        senderQq: 0, participants: [], _hasAnchor: false, _triggeredBy: 'self', _turnStarted: false })
+        senderQq: 0, participants: [], _hasAnchor: false, _triggeredBy: 'self', _turnStarted: false,
+        _traceIds: traceIds })
       input._awakeSourceEvents = sourceSnapshots(events)
       pushPendingTurn(meta.sessionId, input)
       try {
         await dsh.prompt(meta.sessionId, text, events.flatMap(event => event.imageParts || []),
           { requestId: meta.requestId, mode: 'steer' })
+        replyTrace.mark(traceIds, 'admitted', input._turnStarted ? undefined : 'awaiting_consumption')
       } catch (error) { removePendingTurn(meta.sessionId, input); throw error }
     },
     replay: async (events, meta) => {

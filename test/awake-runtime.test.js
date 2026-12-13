@@ -67,6 +67,31 @@ test('开启后一直收当前会话，在工具收尾通过steer交付，身份
   assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
 })
 
+test('自由时间诊断从缓冲追踪到宿主准入和实际消费且不暴露消息内容', async t => {
+  const h = await boot(t)
+  await h.call('start_awake'); step(h, 1)
+  const known = new Set(h.kernel.replyTrace.snapshot().map(row => row.id))
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '仅用于诊断的自由时间正文', messageId: 930 }))
+  const traceId = h.kernel.replyTrace.snapshot().find(row => !known.has(row.id))?.id
+  assert.ok(traceId, '自由时间入站应创建有限轨迹记录')
+  const trace = () => h.kernel.replyTrace.snapshot().find(row => row.id === traceId)
+  assert.equal(trace().outcome, 'awake_buffered')
+  assert.equal(typeof trace().stages.awakeBuffered, 'number')
+
+  const result = await h.call('wait_for_events')
+  assert.equal(result.count, 1)
+  const delta = h.ctx._prompts.at(-1)
+  assert.equal(delta.mode, 'steer')
+  assert.equal(typeof trace().stages.admitted, 'number')
+  assert.equal(trace().outcome, 'awaiting_consumption')
+
+  consume(h, delta)
+  assert.equal(typeof trace().stages.consumed, 'number')
+  assert.equal(trace().outcome, 'consumed')
+  const serialized = JSON.stringify(trace())
+  assert.doesNotMatch(serialized, /仅用于诊断的自由时间正文|10002|20001|930/)
+})
+
 test('空闲等待不调用模型，收到消息后才提交一次；取消能释放无限等待', async t => {
   const h = await boot(t)
   await h.call('start_awake'); step(h, 1)

@@ -52,6 +52,12 @@ function packEvent(ev) {
     if (Object.keys(source).length) scratch.quote = source
   }
   if (Object.keys(scratch).length) event._scratch = scratch
+  // This opaque local ID joins the buffered event to the bounded, in-memory diagnostic row.
+  const traceId = ev._scratch?.traceId
+  if (Number.isSafeInteger(traceId) && traceId > 0) {
+    event._scratch ||= {}
+    event._scratch.traceId = traceId
+  }
   return event
 }
 
