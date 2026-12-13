@@ -39,6 +39,7 @@ import {
 import { appendQuotedMessage } from './kernel/quoted-message.js'
 import { buildBatchPrompt, collectBatchImages } from './kernel/turn-batch.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
+import { groupBehaviorOf } from './kernel/group-behavior.js'
 import { appendForwardContext } from './kernel/forward-context.js'
 import { loadIncomingImages, readIncomingImage } from './kernel/incoming-images.js'
 import { createMediaCache } from './kernel/media-cache.js'
@@ -402,7 +403,14 @@ export async function apply(ctx, bundleConfig = {}) {
   const pipeline = new Pipeline({ log })
   // dataDir 传给 pacing 是为了把私聊接话的配额（privateRings）落盘 ——
   // 内存态时 DSH 一重启「每天最多 N 次」就清零，等于每天额度乘以重启次数（2026-10-30 修）。
-  const pacing = createPacing({ log: logFor('pacing'), state, dataDir })
+  const groupBehavior = gid => groupBehaviorOf(runtime.groupBehavior, gid)
+  const groupBlocked = gid => {
+    const ignored = runtime.pluginConfig?.['gate-wake']?.ignoreGroups
+    const ids = Array.isArray(ignored) ? ignored : String(ignored ?? '').split(/[,，\s]+/)
+    return ids.some(id => Number(id) === Number(gid))
+      || state.runtimeIgnore?.has?.(String(gid)) === true || state.runtimeIgnore?.has?.(Number(gid)) === true
+  }
+  const pacing = createPacing({ log: logFor('pacing'), state, dataDir, groupBehavior, groupBlocked })
   const replyTrace = createReplyTrace()
   pacing.apply(runtime.pacing)
   const archiveCfg = { ...runtime.archive }
@@ -454,6 +462,7 @@ export async function apply(ctx, bundleConfig = {}) {
   const mediaCache = createMediaCache({ dir: path.join(dataDir, 'media-cache'), config: mediaConfig, log: logFor('media-cache') })
   kernel.shared.mediaCache = mediaCache
   const appendHistory = async (ev) => {
+    if (ev.isGroup && groupBehavior(ev.groupId).historyImages === 'off') return
     const result = await appendHistoryImages(ev, { config: mediaConfig(), cache: mediaCache, onebot, tmp, shrink: shrinkImageForModel, log,
       messages: ev._scratch['media:historyMessages'],
       count: Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5), readGif: kernel.shared.readIncomingGif,
@@ -1000,6 +1009,7 @@ export async function apply(ctx, bundleConfig = {}) {
 
   // ── 内置管线钩子 0：入站留档（passive-tap 阶段，跑在 pre-gate 黑名单之后！） ──
   pipeline.use('passive-tap', (ev) => {
+    if (Number(ev.sender?.qq) > 0 && String(ev.sender.qq) !== String(onebot.selfId)) pacing.noteGroupActivity(ev)
     archive(ev.chatKey, { dir: 'in', ts: ev.time, sender: ev.sender, messageId: ev.messageId, text: ev.text })
   }, { order: 0, pluginId: 'kernel:archive' })
   pipeline.use('passive-tap', (ev) => {
@@ -1709,6 +1719,7 @@ export async function apply(ctx, bundleConfig = {}) {
     // 群聊 / 私聊都走这里：isGroup 由 pacing 传下来，
     // 缺省时按 chatKey 前缀推断（老的调用点只传 chatKey/groupId）
     const groupChat = isGroup != null ? !!isGroup : String(chatKey).startsWith('group:')
+    if (groupChat && !pacing.groupProactiveAllowed(groupId, reason)) return
     const isPrivateChat = !groupChat
     const ev = createEvent({
       chatKey,
@@ -1751,7 +1762,10 @@ export async function apply(ctx, bundleConfig = {}) {
     // 「自己看了 2 个、主人叫了 1 个，可额度显示 3/7」的矛盾。
     ev.turnCtx._wakeKind = ev.wake?.kind || 'proactive'
     log.info('[主动接话] 候选入站 → 交模型判断接不接')
-    return state.serialize(ev.chatKey, () => runTurn(ev))
+    return state.serialize(ev.chatKey, () => {
+      if (groupChat && !pacing.groupProactiveAllowed(groupId, reason)) return
+      return runTurn(ev)
+    })
   }
   pacing.start({
     onProactiveTurn: runProactiveTurn,

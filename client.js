@@ -731,6 +731,13 @@ window.__ModuleLoader__.load({
 			const g = status.groups || {}
 			// 欢迎群 = *（所有未被屏蔽群）时，逐群勾选没有意义 → 禁用并指路去「入群欢迎」页
 			const welcomeAll = (((status.welcome || {}).groups) || []).includes('*')
+			const behaviorSelect = (grp, field, label, options) => h('label', { key: field, style: { ...S.row, gap: 6 } }, [
+				h('span', { key: 'label' }, label),
+				h('select', { key: 'select', value: grp.behavior?.[field] || 'inherit', disabled: busy,
+					'aria-label': `${grp.name || grp.id} ${label}`, style: { ...S.input, width: 'auto', maxWidth: '100%' },
+					onChange: e => run(`保存${label}`, () => call('group', { kind: 'behavior', op: 'set', group_id: grp.id, field, value: e.target.value })),
+				}, options.map(([value, text]) => h('option', { key: value, value }, text))),
+			])
 
 			// 群清单：后端 status.groupList 为准；老后端没这字段时用旧字段拼一个
 			const gl = (status.groupList && status.groupList.length) ? status.groupList : (() => {
@@ -808,6 +815,10 @@ window.__ModuleLoader__.load({
 									h('span', { key: 't' }, '允许入群欢迎'),
 								]),
 							]),
+							grp.behavior ? h('div', { style: S.row, key: 'behavior' }, [
+								behaviorSelect(grp, 'proactive', '主动接话档位', [['inherit', '跟随全局'], ['topic', '仅热聊接话'], ['off', '不主动接话']]),
+								behaviorSelect(grp, 'historyImages', '历史看图', [['inherit', '跟随全局'], ['off', '关闭']]),
+							]) : null,
 							h('div', { style: S.row, key: 'al' }, [
 								h('span', { key: 'l', style: S.flabel, title: '留空＝群里谁叫都理；填了人＝只有名单里的人叫得动' }, grp.allowlist.length ? '白名单（只有他们能叫）' : '白名单（空＝谁都能叫）'),
 								...grp.allowlist.map((qq) => h('span', { style: S.chip, key: 'qq' + qq }, [

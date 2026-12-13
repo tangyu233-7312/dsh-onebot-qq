@@ -115,3 +115,23 @@ test('当前图片优先，关闭历史开关不附图；未唤醒群图后台�
   }
   assert.equal(f.calls.length, 1, '同一完整文件的预处理结果可复用，私聊仍须有自己的原图关联并每轮送6张图')
 })
+
+test('关闭单群历史看图不影响当前图片和另一群历史图片', async t => {
+  const f = await fixture(t)
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } },
+    groupBehavior: { [GROUP_ID]: { historyImages: 'off' } },
+  } })
+  t.after(() => h.dispose())
+  h.kernel.onebot.groupHistory = async () => [{ message_id: 910, time: Math.floor(Date.now() / 1000),
+    sender: { nickname: '历史图片作者' }, message: [{ type: 'image', data: { url: f.url + '/still' } }],
+  }]
+  const current = groupAtEvent({ text: '看当前图片', messageId: 911 })
+  current.message.push({ type: 'image', data: { url: f.url + '/still' } })
+  await emitRaw(h.kernel, current)
+  await emitRaw(h.kernel, { ...groupAtEvent({ text: '看另一群历史', messageId: 912 }), group_id: GROUP_ID + 1 })
+  const attachments = h.ctx._prompts.map(p => p.content.filter(part => part.type === 'image'))
+  assert.equal(attachments[0].length, 1)
+  assert.equal(attachments[0][0].name, 'qq-image')
+  assert.equal(attachments[1].length, 1)
+  assert.match(attachments[1][0].name, /^qq-history:/)
+})

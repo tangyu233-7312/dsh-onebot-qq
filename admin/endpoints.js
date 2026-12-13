@@ -38,6 +38,7 @@ import {
 } from './schema.js'
 import { hasOps } from '../ops/provider.js'
 import { isForgettable } from '../plugins/long-memory/decay.js'
+import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
 /** 8 个端点名（host 的未知端点报错信息也用它）。 */
 export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'action']
@@ -730,6 +731,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       ...blockMap.keys(),
       ...[...keywordMap.keys()].filter((g) => g !== '*'),
       ...welcomeGroups.filter((g) => g !== '*'),
+      ...spontList.map(String),
+      ...Object.keys(raw.groupBehavior || {}),
       ...lineGids,
     ])].filter((g) => g !== '*' && /^\d+$/.test(g))
     const groupList = gids
@@ -742,6 +745,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
         blocklist: (blockMap.get(id) || []).map(String),
         keywords: keywordMap.get(id) || [],
         spont: spontList.includes(Number(id)),
+        behavior: groupBehaviorOf(raw.groupBehavior, id),
         welcome: welcomeGroups.includes(id) || welcomeGroups.includes('*'),
         hasLine: lineGids.includes(id),
       }))
@@ -1002,6 +1006,25 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   async function group(payload = {}) {
     const kind = toStr(payload.kind)
     const op = toStr(payload.op)
+    if (kind === 'behavior') {
+      const id = positiveInt(payload.group_id, 'group_id')
+      const field = toStr(payload.field)
+      const value = toStr(payload.value)
+      if (op !== 'set' || !Object.hasOwn(GROUP_BEHAVIOR, field) || !GROUP_BEHAVIOR[field].includes(value)) {
+        throw new Error('无效的分群行为设置')
+      }
+      const next = store.read()
+      const profiles = isPlainObject(next.groupBehavior) ? next.groupBehavior : {}
+      const profile = { ...profiles[id] }
+      if (value === 'inherit') delete profile[field]
+      else profile[field] = value
+      if (Object.keys(profile).length) profiles[id] = profile
+      else delete profiles[id]
+      if (Object.keys(profiles).length) next.groupBehavior = profiles
+      else delete next.groupBehavior
+      const result = await store.save(next, { what: `群 ${id} 的行为设置`, allowPending: true })
+      return { ok: true, group_id: id, behavior: groupBehaviorOf(profiles, id), pending: Boolean(result.pending), message: '分群行为已保存' }
+    }
     if (!GROUP_KINDS.includes(kind)) throw new Error(`未知群管控类型：${kind}（可用：${GROUP_KINDS.join(' / ')}）`)
     if (!GROUP_OPS.includes(op)) throw new Error(`未知操作：${op}（可用：${GROUP_OPS.join(' / ')}）`)
     const isGlobalKw = kind === 'keywords' && String(payload.group_id) === '*'

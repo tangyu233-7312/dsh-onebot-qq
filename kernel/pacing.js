@@ -186,7 +186,7 @@ function normalize(rawPacing) {
  * @param {{log?: object, state: object}} deps
  *   state — ChatState（用它的 map / get()，不新开一套会话状态）
  */
-export function createPacing({ log = console, state, clock = null, dataDir = '' }) {
+export function createPacing({ log = console, state, clock = null, dataDir = '', groupBehavior = () => ({}), groupBlocked = () => false }) {
   // clock：自检用（可传函数/对象把"现在"钉住）；运行时一律真实时间
   const nowMs = () => {
     const v = typeof clock === 'function' ? Number(clock()) : (clock && typeof clock.now === 'function' ? Number(clock.now()) : NaN)
@@ -223,6 +223,18 @@ export function createPacing({ log = console, state, clock = null, dataDir = '' 
   /** 当前生效的群集合（Set<群号字符串>） */
   function allowedGroups() {
     return new Set(Object.keys(cfg.reply.groups || {}))
+  }
+
+  function groupProactiveAllowed(gid, reason) {
+    if (!proactiveEnabled() || !Object.hasOwn(cfg.reply.groups, String(gid)) || groupBlocked(gid)) return false
+    const mode = groupBehavior(gid).proactive
+    return mode !== 'off' && (reason !== 'silence' || (silenceOn() && mode !== 'topic'))
+  }
+
+  function noteGroupActivity(ev) {
+    if (!ev.isGroup || ev._scratch?.notice) return
+    const o = opp.get(ev.chatKey)
+    if (o) { o.coldStreak = 0; o.coldDueAt = 0 }
   }
 
   /** 私聊主动接话的 QQ 集合（空 = 不按人筛，靠 friendsOnly 把关） */
@@ -404,6 +416,10 @@ export function createPacing({ log = console, state, clock = null, dataDir = '' 
     const now = nowMs()
     o.windowUntil = 0
     o.dueAt = now + opportunityGapMs()
+    if (reason === 'silence' && String(chatKey).startsWith('group:')) {
+      o.coldStreak = Math.min(3, (o.coldStreak || 0) + 1)
+      o.coldDueAt = now + opportunityGapMs() * (2 ** o.coldStreak)
+    }
     o.fired += 1
     // kind：这条机会是群（group）还是私聊（private）——控制台"最近"与统计都按它分开展示
     const isPrivate = String(chatKey).startsWith('private:')
@@ -428,7 +444,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '' 
     const key = String(ev.chatKey ?? '')
     if (!key) return
     const gid = String(ev.groupId ?? key.replace(/^group:/, ''))
-    if (!allowedGroups().has(gid)) return
+    if (!groupProactiveAllowed(gid, 'topic')) return
     if (isBusy(key)) return // 这个群正在被叫的一轮里，不抢
     const now = nowMs()
     const o = ensureWindow(key, now)
@@ -478,11 +494,13 @@ export function createPacing({ log = console, state, clock = null, dataDir = '' 
       log.info('[主动接话] 离开静默时段，重新计时')
     }
     for (const gid of allowedGroups()) {
+      if (!groupProactiveAllowed(gid, 'silence')) continue
       const key = `group:${gid}`
       const st = state.get(key)
       const silence = now - Number(st.lastInboundAt || 0)
       if (silence < num(cfg.reply.coldSilenceMs, 300000)) continue
       if (isBusy(key)) continue
+      if (now < (opp.get(key)?.coldDueAt || 0)) continue
       const o = ensureWindow(key, now)
       if (!o) continue
       o.windowUntil = now // 立即用掉窗口，避免下个 tick 重复
@@ -832,6 +850,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '' 
         lastReason: last ? last.reason : null,
         lastScore: last ? last.score : null,
         nextAt: o && Number.isFinite(o.dueAt) ? o.dueAt : null,
+        coldBackoffUntil: o?.coldDueAt > now ? o.coldDueAt : null,
       }
     })
     return {
@@ -898,7 +917,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '' 
 
   return {
     apply, start, stop,
-    noteInbound, noteOutbound,
+    noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed,
     markProactiveSent: markSent,
     submit, flush,
     consider,
