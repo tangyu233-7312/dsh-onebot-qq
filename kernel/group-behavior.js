@@ -2,6 +2,7 @@ const switchOptions = Object.freeze(['inherit', 'off'])
 
 export const GROUP_BEHAVIOR = Object.freeze({
   proactive: Object.freeze(['inherit', 'topic', 'off']),
+  experience: switchOptions,
   historyImages: switchOptions,
   freeTime: switchOptions,
   tts: switchOptions,

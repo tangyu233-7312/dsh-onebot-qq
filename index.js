@@ -50,6 +50,7 @@ import { OneBotAdapter } from './kernel/onebot-adapter.js'
 import { ChatState, Pipeline, createDeliver, turnStore } from './kernel/state-pipeline.js'
 import { createPacing } from './kernel/pacing.js'
 import { createSelfLog } from './kernel/self-log.js'
+import { createProactiveContext } from './kernel/proactive-context.js'
 import { createChatArchive } from './kernel/chat-archive.js'
 import { createDshDriver } from './kernel/dsh-driver.js'
 import { createTextCompletion } from './kernel/llm-text.js'
@@ -500,6 +501,8 @@ export async function apply(ctx, bundleConfig = {}) {
       return ''
     }
   }
+  const proactiveContext = createProactiveContext(promptText)
+  kernel.shared.recordPublicVideo = proactiveContext.recordVideo
   kernel.selfLog = createSelfLog({
     dataDir,
     log: logFor('self-log'),
@@ -605,7 +608,8 @@ export async function apply(ctx, bundleConfig = {}) {
       }
       if (rec.groupCapability && !allowedInGroup(rec.target, rec.groupCapability)) throw new Error('本群已关闭这项媒体能力')
       const turn = rec.turnCtx
-      if (turn?.wakeKind === 'proactive' && pacing.pause.paused(turn.chatKey)) throw new Error('本聊天已临时安静，停止主动发送')
+      if (['proactive', 'watch-report'].includes(turn?.wakeKind)
+        && (pacing.pause.paused(turn.chatKey) || pacing.pause.paused(rec.target))) throw new Error('本聊天已临时安静，停止主动发送')
       if (turn?.awakeEpoch && !awake.current(turn)) throw new Error('自由时间已结束，停止这次发送')
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
       if (turn?.alarmId && !kernel.shared.alarms?.beginDelivery(turn.alarmId, turn.alarmVersion, rec.target)) {
@@ -1064,10 +1068,13 @@ export async function apply(ctx, bundleConfig = {}) {
     if (ev._scratch.selfLogInjected) return
     ev._scratch.selfLogInjected = true
     try {
-      const all = kernel.selfLog?.readDay?.() || []
-      const visible = visibleSelfRows(all, { chatKey: ev.chatKey, adminQq: kernel.adminQq })
+      // 主动轮不把跨聊天经历当作新话题。公开视频在提交时单独提供，感想已另行发送。
+      const proactive = ev.wake.kind === 'proactive'
+      const all = proactive && !isMasterPrivate(ev.chatKey, kernel.adminQq) ? [] : (kernel.selfLog?.readDay?.() || [])
+      const visible = proactive ? all.filter(row => row.kind !== 'watch' && row.chatKey === ev.chatKey)
+        : visibleSelfRows(all, { chatKey: ev.chatKey, adminQq: kernel.adminQq })
       const tl = kernel.selfLog?.todayLine?.({ rows: visible })
-        || (all.length ? '今天有自己的活动，细节未向本会话公开' : '')
+        || (!proactive && all.length ? '今天有自己的活动，细节未向本会话公开' : '')
       const me0 = kernel.personaLabel?.() || ''
       // 文案在控制台「提示词 → 我自己的事」：人设标记 / 群里极简一句 / 私聊完整一行
       const who = me0 ? promptText('selfLog.personaTag', { persona: me0 }) + ' ' : ''
@@ -1498,13 +1505,14 @@ export async function apply(ctx, bundleConfig = {}) {
       sessionId = ev._scratch.sessionOverride || await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
       const items = ev._scratch.batchEvents || [ev]
       const submit = async (sid) => {
-        if (ev.wake.kind === 'proactive' && pacing.pause.paused(ev.chatKey)) {
+        if (ev.wake.kind === 'proactive' && (pacing.pause.paused(ev.chatKey)
+          || (!ev.isGroup && ev._scratch.ownerPrivate !== isMasterPrivate(ev.chatKey, kernel.adminQq))
+          || (ev.isGroup && !pacing.groupProactiveAllowed(ev.groupId, ev.wake.reason)))) {
           replyTrace.mark(turnCtx._traceIds, 'suppressed', 'proactive_suppressed')
           return false
         }
         turnCtx.sessionId = sid
         kernel.shared.personaRefresh?.prepareSession(sid, ev)
-        turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
         bindTurnHooks(sid)
         turnCtx.requestId = ev._scratch.replayRequestId || crypto.randomUUID()
         // 到点提醒排队，不向正在处理用户输入的模型强行插话。
@@ -1517,8 +1525,16 @@ export async function apply(ctx, bundleConfig = {}) {
         if (turnCtx.alarmId && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, ev.chatKey)) {
           throw Object.assign(new Error('闹钟已取消或修改，未提交本次唤醒'), { code: 'alarm_cancelled' })
         }
-        pushPendingTurn(sid, turnCtx)
-        await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, { requestId: turnCtx.requestId, mode: turnCtx.deliveryMode })
+        const finishOffer = ev.isGroup && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev) : null
+        try {
+          turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
+          pushPendingTurn(sid, turnCtx)
+          await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, { requestId: turnCtx.requestId, mode: turnCtx.deliveryMode })
+        } catch (error) {
+          finishOffer?.(false)
+          throw error
+        }
+        finishOffer?.(true)
         replyTrace.mark(turnCtx._traceIds, 'admitted', turnCtx._turnStarted ? undefined : 'awaiting_consumption')
       }
       try {
@@ -1779,16 +1795,7 @@ export async function apply(ctx, bundleConfig = {}) {
     }
     replyTrace.mark([traceId], 'preparing', 'preparing')
     ev._scratch.silentFailure = true
-    // 合成轮的口径由这里**统一给**（format.js 只留一个极简标签，不再重复写一遍）。
-    // 文案全部来自控制台「提示词」页（默认值在 kernel/prompt-texts.js，{n} = 这期间的新消息条数）。
-    const n = String(Number(humanMsgs) || 0)
-    const tailPrompt = promptText(isPrivateChat ? 'proactive.tail.private' : 'proactive.tail.group', { n }).trim()
-    const bodyId = isPrivateChat ? 'proactive.prompt.private'
-      : reason === 'silence' ? 'proactive.prompt.groupSilence' : 'proactive.prompt.group'
-    const bodyPrompt = promptText(bodyId, { n }).trim()
-    if (bodyPrompt) ev.hint.push(bodyPrompt)
-    // 收尾提醒交给 format.js 贴到最后一行（合成轮才有；普通回话仍是那句通用的）
-    if (tailPrompt) ev._tail = tailPrompt
+    proactiveContext.prepare(ev, kernel.adminQq, humanMsgs)
     // 私聊没有「群上文」可拉（协议端也没有私聊历史接口）：上下文来自 DSH 会话本身，
     // 所以这里只对群拉上文，私聊直接跳过，别去调一个必然失败的接口。
     const ctxCount = Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5)

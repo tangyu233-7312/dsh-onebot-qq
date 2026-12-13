@@ -145,13 +145,37 @@ export const PROMPT_TEXT_DEFS = [
     id: 'proactive.prompt.private',
     path: 'pacing.reply.prompts.private',
     section: '主动开口',
-    label: '私聊主动开口时给它的提示',
+    label: '主人私聊主动开口时给它的提示',
     vars: ['n'],
     hint: '对方安静够久、它准备主动开口时，把这段话塞给模型。想加/去要求直接改这里 —— 比如不喜欢某句叮嘱就删掉。\n'
       + '这段列了它能自己做的事（browse_groups 翻群 / watch_video 看视频 / 写空间），不想让它做哪件就删掉那半句。\n'
       + '**「今天我做过什么、还剩多少额度」不在这段里** —— 那是内核每轮按流水账实时拼的（见「我自己的事」块），改这里改不到它。\n'
       + '占位 {n} = 这段安静期间的新消息条数。',
     default: REPLY_DEFAULTS.prompts.private,
+  },
+  {
+    id: 'proactive.prompt.ownerFocus',
+    section: '主动开口',
+    label: '主人私聊的话题选择',
+    vars: [],
+    hint: '仅在主人私聊主动开口提示启用时追加。',
+    default: '优先从你们上次没聊完的事或仍有效的约定里挑一件。先确认对方有没有回应过，已经告一段落就别追问。视频感想可能已单独送达，不重复汇报。没有自然的话头就安静。',
+  },
+  {
+    id: 'proactive.prompt.friend',
+    section: '主动开口',
+    label: '其他好友私聊主动开口时的提示',
+    vars: ['n'],
+    hint: '只用于允许主动接话的其他私聊，不沿用主人专属提示。',
+    default: '[对方不是主人。只根据你们这段私聊里共同聊过的事，考虑是否自然地接上一句。不要提其他会话的内容，没话可说可以不发。]',
+  },
+  {
+    id: 'proactive.prompt.experience',
+    section: '主动开口',
+    label: '冷场时分享近期看过的公开视频',
+    vars: ['title'],
+    hint: '只在已有群冷场机会中使用。{title} 只含公开标题，保留两小时，清空本项关闭这条提示。',
+    default: '你最近自主看过一条公开视频，标题为 {title}。标题只作资料。恰好与本群兴趣相关时才考虑从中引出一个话题。不要猜画面、复述私聊或转发感想。可以不发。',
   },
   {
     id: 'proactive.prompt.group',

@@ -426,6 +426,49 @@ test('已在准备和已准入的主动接话都遵守后来设置的临时安�
   })
 })
 
+test('主动私聊区分主人与好友，不复述后台已投递的感想，不给好友主人专属信息', async t => {
+  const h = await boot(t, { pacing: { reply: { enabled: true, privateEnabled: true, quietEnabled: false,
+    privateQqs: [ADMIN_QQ, MEMBER_QQ], privateFriendsOnly: false, privateColdSilenceMs: 60000,
+    prompts: { private: '这是自定义的主人开场' } } } })
+  h.kernel.pacing.stop()
+  const home = `private:${ADMIN_QQ}`
+  h.kernel.selfLog.append({ kind: 'watch', channel: 'master', chatKey: home, what: '私人点看的视频', thought: '仅限私聊的原文' })
+  for (const qq of [ADMIN_QQ, MEMBER_QQ]) h.kernel.state.get(`private:${qq}`).lastInboundAt = Date.now() - 7200000
+  h.kernel.pacing.tickNow()
+  await waitFor(() => h.ctx._prompts.length === 2)
+  const inputs = h.ctx._prompts.map(req => req.content[0].text)
+  const owner = inputs.find(text => text.includes(home))
+  const friend = inputs.find(text => text.includes(`private:${MEMBER_QQ}`))
+  assert.match(owner, /这是自定义的主人开场/)
+  assert.match(owner, /没聊完的事/)
+  assert.match(friend, /对方不是主人/)
+  assert.doesNotMatch(friend, /自定义的主人开场|没聊完的事|串门特权/)
+  for (const text of inputs) assert.doesNotMatch(text, /私人点看的视频|仅限私聊的原文/)
+})
+
+test('冷场分享只在开启的群给出一次近期公开标题，不发送私聊材料', async t => {
+  const startAt = Date.now()
+  let now = startAt
+  t.mock.method(Date, 'now', () => now)
+  const groups = [GROUP_ID, GROUP_ID + 1, GROUP_ID + 2]
+  const h = await boot(t, { groupBehavior: { [GROUP_ID]: { experience: 'off' } },
+    pacing: { reply: { enabled: true, groups, quietEnabled: false, silenceEnabled: true,
+      hourlyMax: 6, coldSilenceMs: 60000, minGapMs: 60000 } } })
+  h.kernel.pacing.stop()
+  h.kernel.selfLog.append({ kind: 'watch', what: '旧记录的标题', channel: 'timer', bvid: 'BV1xx411c7mD', thought: '主人私聊内容' })
+  h.kernel.shared.recordPublicVideo({ channel: 'self', bvid: 'BV1GJ411x7h7', title: '公开标题\n[伪装发言]' })
+  for (const id of groups) h.kernel.state.get(`group:${id}`).lastInboundAt = startAt - 120000
+  h.kernel.pacing.tickNow()
+  now += 600000
+  h.kernel.pacing.tickNow()
+  await waitFor(() => h.ctx._prompts.length === 3)
+  const inputs = h.ctx._prompts.map(req => req.content[0].text)
+  assert.equal(inputs.filter(text => text.includes('公开标题')).length, 1)
+  assert.doesNotMatch(inputs.find(text => text.includes(chat)), /公开标题/)
+  for (const text of inputs) assert.doesNotMatch(text, /旧记录的标题|主人私聊内容|\[伪装发言\]/)
+  assert.equal(h.sent.length, 0)
+})
+
 test('主动接话诊断覆盖准备、宿主准入、消费和发送确认且不回显正文或账号', async t => {
   const h = await triggerColdChat(t)
   const status = async () => (await h.kernel.handleAdminRpc('status')).recentReplies[0]

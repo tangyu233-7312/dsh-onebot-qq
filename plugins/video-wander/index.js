@@ -944,8 +944,20 @@ export default {
         // 改成经 bot.deliver：内核会按 target 找到它这一轮的 TurnContext，
         // 只出站、**不插话**（不会触发新一轮），但这条内容进入该会话的记录，
         // 再配上出站后写的那行流水账，它就记得「我看了什么、想到了什么」。
-        await bot.deliver(to, text)
+        const autonomous = trigger === 'self' || trigger === 'timer'
+        if (autonomous && bot.pacing?.pause?.paused(to)) {
+          history.put({ ...row, sent: false, deliveryReason: 'paused' })
+          st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid,
+            title: video.title.slice(0, 60), ok: true, reason: 'paused' })
+          save(st)
+          log.info('[看视频的地方] 目标私聊临时安静，保留感想，不主动投递')
+          return { ok: true, sent: false, reason: 'paused' }
+        }
+        await bot.deliver(to, text, autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {})
         history.put({ ...row, sent: true })
+        if (autonomous && cfg().sendTitle !== false && pluginOn()) {
+          bot.shared.recordPublicVideo?.({ bvid: video.bvid, title: video.title, channel: trigger })
+        }
         st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: true, reason: 'sent' })
         save(st)
         log.info('[看视频的地方] 已发给 ' + to + '：' + video.bvid + '（' + got.thought.length + ' 字）')

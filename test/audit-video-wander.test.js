@@ -335,14 +335,40 @@ test('两段式提交：先回话、后调工具，也能收到（线上真实�
 })
 
 test('watch_video：对话里能自己触发一次观看，立刻返回', async () => {
-  const s = setup({ cfg: { autoEnabled: true } })
+  const shares = []
+  const s = setup({ cfg: { autoEnabled: true }, shared: { recordPublicVideo: item => shares.push(item) } })
   try {
+    s.bot.pacing = { pause: { paused: () => true } }
     assert.equal(typeof s.tools.watch_video?.execute, 'function', '应注册 watch_video 工具')
     const r = await s.tools.watch_video.execute({}, { agent: { session: { id: 'session-normal' } } })
     assert.equal(r.ok, true, '应该接受这次请求：' + JSON.stringify(r))
     await new Promise((res) => setTimeout(res, 1800))
     assert.equal(s.delivered.length, 1, '看完应该发一条')
+    assert.equal(shares.length, 0, '明确点看的内容不进入分享候选')
   } finally { s.restore() }
+})
+
+test('自主观看只在确认投递后提供公开标题，安静期间只保留观看记录', async t => {
+  for (const mode of ['正常', '安静', '关闭标题', '主动跳过']) await t.test(mode, async () => {
+    const shares = []
+    const s = setup({ turnCtx: { _wakeKind: 'proactive', chatKey: 'private:10001' },
+      cfg: { sendTitle: mode !== '关闭标题' }, skipReason: mode === '主动跳过' ? '没话说' : '',
+      shared: { recordPublicVideo: item => shares.push({ item, delivered: s.delivered.length }) } })
+    try {
+      s.bot.pacing = { pause: { paused: target => mode === '安静' && target === 'private:10001' } }
+      const r = await s.tools.watch_video.execute({}, { agent: { session: { id: 'normal' } } })
+      assert.equal(r.ok, true)
+      const end = Date.now() + 5000
+      while (s.shared.videoWanderStatus().running && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(s.selfLogRows.length, 1)
+      assert.equal(s.delivered.length, ['正常', '关闭标题'].includes(mode) ? 1 : 0)
+      assert.equal(shares.length, mode === '正常' ? 1 : 0)
+      if (shares.length) {
+        assert.equal(shares[0].delivered, 1)
+        assert.deepEqual(Object.keys(shares[0].item).sort(), ['bvid', 'channel', 'title'])
+      }
+    } finally { s.restore() }
+  })
 })
 
 test('watch_video：在看视频的会话里拒绝（防递归）', async () => {

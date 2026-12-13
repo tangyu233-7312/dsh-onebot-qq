@@ -871,6 +871,7 @@ window.__ModuleLoader__.load({
 							]),
 							grp.behavior ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 214px), 1fr))', gap: '2px 22px', marginBlock: 10 }, key: 'behavior' }, [
 								behaviorSelect(grp, 'proactive', '主动接话档位', [['inherit', '跟随全局'], ['topic', '仅热聊接话'], ['off', '不主动接话']]),
+								behaviorSelect(grp, 'experience', '冷场经历分享'),
 								behaviorSelect(grp, 'historyImages', '历史看图'),
 								behaviorSelect(grp, 'freeTime', '自由时间'),
 								behaviorSelect(grp, 'tts', '语音输出'),

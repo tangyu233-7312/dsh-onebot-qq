@@ -9,6 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { buildPromptText } from '../kernel/format.js'
+import { createProactiveContext } from '../kernel/proactive-context.js'
 
 const ev = (over = {}) => ({
   chatKey: 'group:1', isGroup: true, groupId: '1', messageId: 1,
@@ -16,6 +17,32 @@ const ev = (over = {}) => ({
   text: '', hint: [], imageParts: [], imagePaths: [], cards: [],
   wake: { kind: 'proactive' },
   ...over,
+})
+
+test('冷场标题在拒绝后可重新提供，成功、过期、关闭或非公开来源不提供', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  let enabled = true
+  const context = createProactiveContext((id, vars) => enabled ? vars.title : '')
+  const candidate = { channel: 'timer', title: '公开标题', bvid: 'BV1xx411c7mD' }
+  const cold = ev({ wake: { kind: 'proactive', reason: 'silence' } })
+  for (const channel of ['master', 'manual', 'leisure', undefined]) context.recordVideo({ ...candidate, channel })
+  assert.equal(context.offer(cold), undefined)
+  context.recordVideo(candidate)
+  assert.equal(context.offer(ev({ wake: { kind: 'proactive', reason: 'topic' } })), undefined)
+  enabled = false
+  assert.equal(context.offer(cold), undefined)
+  enabled = true
+  const finish = context.offer(cold)
+  assert.deepEqual(cold.hint, ['"公开标题"'])
+  assert.equal(context.offer(cold), undefined)
+  finish(false)
+  assert.deepEqual(cold.hint, [])
+  context.offer(cold)(true)
+  context.recordVideo(candidate)
+  assert.equal(context.offer(cold), undefined)
+  context.recordVideo({ ...candidate, bvid: 'BV1GJ411x7h7' })
+  t.mock.timers.tick(7200000)
+  assert.equal(context.offer(cold), undefined)
 })
 
 test('群聊主动开口：保留「不发也要写一行 [不发] 原因」的强约束', () => {
