@@ -7,6 +7,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { ensureDir } from './paths.js'
 
 const RETRYABLE = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -56,6 +57,26 @@ export function atomicWriteFileSync(file, data, opts = {}) {
 /** 原子写 JSON（4 空格缩进 + 末尾换行）。 */
 export function writeJsonFileSync(file, value, opts = {}) {
   return atomicWriteFileSync(file, `${JSON.stringify(value, null, 4)}\n`, opts)
+}
+
+/** 同目录写完后替换，供缓存使用。Windows 临时占用时只挂起当前写入。 */
+export async function atomicWriteFile(file, data, { mode = 0o600 } = {}) {
+  const target = path.resolve(file)
+  await fs.promises.mkdir(path.dirname(target), { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`
+  try {
+    await fs.promises.writeFile(tmp, data, { mode, flag: 'wx' })
+    for (let attempt = 1; ; attempt++) {
+      try { await fs.promises.rename(tmp, target); return }
+      catch (error) {
+        if (!RETRYABLE.has(error.code) || attempt >= 3) throw error
+        await delay(30 * attempt * attempt)
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'EEXIST') await fs.promises.unlink(tmp).catch(() => {})
+    throw error
+  }
 }
 
 /** 复制备份（文件名后缀必须 ASCII，避免跨 locale 工具链问题）。 */

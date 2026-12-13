@@ -2279,13 +2279,13 @@ export async function apply(ctx, bundleConfig = {}) {
     void awake.close().catch(error => log.warn('自由时间卸载清理失败：' + error.message))
     for (const task of detachedAlarms.values()) { clearTimeout(task.timer); task.off() }
     detachedAlarms.clear()
-    mediaCache.close()
+    const saving = Promise.all([mediaCache.close(), archive.close()])
     tmp.cleanup()
     kernel.activeTurns.clear()
     kernel.turnBySession.clear()
     kernel.pendingTurns.clear()
     boundTurnHooks.clear()
-    return archive.close().then(() => log.info('已卸载'))
+    return saving.then(() => log.info('已卸载'))
   })
 
   log.info(`内核就绪（契约 v${CONTRACT_VERSION}，插件 ${kernel.plugins.length}/${discovered.length}，工具 ${kernel.toolDefs.size}，`

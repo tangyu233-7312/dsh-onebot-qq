@@ -1,5 +1,5 @@
 /** 普通图、被引图与转发图共享下载/缩图路径；转发图另外限制数量、字节及耗时。 */
-import fs from 'node:fs'
+import fs from 'node:fs/promises'
 import { detectImageMediaType } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 import { appendForwardStatus } from './forward-context.js'
@@ -63,10 +63,12 @@ export async function readIncomingImage(im, { onebot, ev, maxBytes = 10 * 104857
       else if (/Timeout|Abort/.test(error.name || '')) reason = '图片下载超时'
     }
   }
-  const readLocal = (local) => {
-    if (!local || !fs.existsSync(local) || !fs.statSync(local).isFile()) return null
-    if (fs.statSync(local).size > maxBytes) throw failure('图片体积超限')
-    return fs.readFileSync(local)
+  const readLocal = async (local) => {
+    if (!local) return null
+    const stat = await fs.stat(local)
+    if (!stat.isFile()) return null
+    if (stat.size > maxBytes) throw failure('图片体积超限')
+    return fs.readFile(local)
   }
   const readUrl = (link) => /^https?:\/\//.test(String(link || ''))
     ? download(link, maxBytes, Math.min(timeoutMs, deadline - now()), fetchImpl) : null
@@ -129,7 +131,7 @@ export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf)
         // QQ 即使把 GIF 叫作 .jpg，也以真实文件头为准；在任何缩图/转码前保存原图。
         // 持久缓存不一定在侧车本地文件白名单内，始终在已放行的入站临时目录暂存。
         gifPath = tmp.file('incoming', '.gif')
-        fs.writeFileSync(gifPath, buf)
+        await fs.writeFile(gifPath, buf)
         ev.imagePaths.push(gifPath)
         let frames
         try { frames = await readGif(ev, { file: gifPath, bytes: buf, name, cache, hash: stored.hash,
@@ -154,7 +156,7 @@ export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf)
       const mediaType = detectImageMediaType(buf)
       const ext = mediaType === 'image/png' ? 'png' : mediaType === 'image/gif' ? 'gif' : mediaType === 'image/webp' ? 'webp' : 'jpg'
       const tmpPath = gifPath || tmp.file('incoming', '.' + ext)
-      if (!gifPath) fs.writeFileSync(tmpPath, buf)
+      if (!gifPath) await fs.writeFile(tmpPath, buf)
       ev.imageParts.push({ mediaType, data: buf.toString('base64'), name,
         sourceMessageId: history || im._mediaSource ? source.messageId || ev.messageId : undefined })
       if (history) { historyMedia++; historyFrames++; if (stored.hash) historySeen.set(stored.hash, name) }

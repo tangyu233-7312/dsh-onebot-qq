@@ -1,8 +1,8 @@
 /** 原件/抽帧结果的内容寻址缓存。只省下载和预处理，不代表已投递模型。 */
-import fs from 'node:fs'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
+import { readJsonFile, atomicWriteFile } from '../platform/atomic.js'
 
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const validHash = (value) => /^[a-f0-9]{64}$/.test(String(value || ''))
@@ -49,9 +49,26 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
       }
     }
   } catch { /* 首次启动无索引；损坏索引不影响正常收图 */ }
-  const persist = () => {
-    try { writeJsonFileSync(indexFile, db, { mode: 0o600 }) }
-    catch { warn('媒体缓存索引写入失败，聊天仍按原路径处理') }
+  // Serialize capacity checks, file replacement and cleanup. Downloads and cache reads stay concurrent.
+  let writes = Promise.resolve(), dirty = false, indexTimer
+  function mutate(fn) {
+    const next = writes.then(fn)
+    writes = next.catch(() => warn('媒体缓存更新失败，聊天仍按原路径处理'))
+    return next
+  }
+  async function flushIndex() {
+    clearTimeout(indexTimer)
+    indexTimer = null
+    if (!dirty) return
+    dirty = false
+    try { await atomicWriteFile(indexFile, JSON.stringify(db) + '\n') }
+    catch { dirty = true; warn('媒体缓存索引写入失败，聊天仍按原路径处理') }
+  }
+  function persist() {
+    dirty = true
+    if (closed || indexTimer) return
+    indexTimer = setTimeout(() => { void mutate(flushIndex) }, 150)
+    indexTimer.unref?.()
   }
   function warn(message) {
     counters.lastError = message
@@ -60,20 +77,24 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
   const usage = () => Object.values(db.objects).reduce((total, item) => total + (Number(item.bytes) || 0)
     + Object.values(item.variants || {}).reduce((n, frames) => n + frames.reduce((sum, f) => sum + (Number(f.bytes) || 0), 0), 0), 0)
 
-  function sweep() {
-    lastCleanupAt = now()
+  async function sweepExpired(at, cutoff) {
+    lastCleanupAt = at
     let changed = false
     for (const [id, row] of Object.entries(db.records)) {
-      if (!live(row)) { delete db.records[id]; changed = true }
+      if (Number(row.at) <= cutoff) { delete db.records[id]; changed = true }
     }
     const referenced = new Set(Object.values(db.records).map((row) => row.hash))
     for (const [hash, item] of Object.entries(db.objects)) {
       if (referenced.has(hash) || !validHash(hash)) continue
       const names = [hash + '.bin', ...Object.values(item.variants || {}).flat().map((f) => f.file)]
-      for (const name of names) { try { fs.unlinkSync(fileOf(name)) } catch { /* 只清本缓存登记的过期产物 */ } }
+      for (const name of names) { try { await fs.unlink(fileOf(name)) } catch { /* 只清本缓存登记的过期产物 */ } }
       delete db.objects[hash]; changed = true
     }
     if (changed) persist()
+  }
+  function sweep() {
+    const at = now(), cutoff = at - ttl()
+    return closed ? writes : mutate(() => sweepExpired(at, cutoff))
   }
   const idOf = (source, image) => sha(JSON.stringify([source.chatKey, source.messageId, source.index, image._forwardLabels || []]))
   const referenceOf = (image) => sha(JSON.stringify([String(image.file || ''), String(image.url || '')]))
@@ -103,45 +124,46 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
   async function load(ev, image, index, loader) {
     const source = mediaSource(ev, image, index)
     const id = idOf(source, image)
-    const read = () => {
+    const read = async () => {
       const row = find(source, image)
       if (!row || !db.objects[row.hash]) return null
       try {
-        const bytes = fs.readFileSync(fileOf(row.hash + '.bin'))
-        if (sha(bytes) !== row.hash) return null
+        const bytes = await fs.readFile(fileOf(row.hash + '.bin'))
+        if (sha(bytes) !== row.hash || !enabled() || !live(row) || find(source, image)?.hash !== row.hash) return null
         // at 来自原消息；模型读取历史不刷新 24h，用户重新发送才会带来更晚的 at。
-        if (!image._cacheRecord && link(source, image, row.hash)) persist()
+        if (!image._cacheRecord && !closed && link(source, image, row.hash)) persist()
         counters.hits++
         return { bytes, hash: row.hash, file: fileOf(row.hash + '.bin'), cached: true }
       } catch { return null }
     }
-    if (enabled()) {
-      const hit = read()
-      if (hit) return hit
-      if (pending.has(id)) {
-        try { await pending.get(id) } catch { /* 后台预取失败时，当前读取仍按自己的限制重新尝试 */ }
-        const hit = read()
-        if (hit) return hit
-      }
+    while (enabled() && pending.has(id)) {
+      try { await pending.get(id) } catch { /* 后台预取失败时，当前读取仍按自己的限制重新尝试 */ }
     }
     const work = (async () => {
+      if (enabled()) {
+        const hit = await read()
+        if (hit) return hit
+      }
       counters.misses++
       const bytes = await loader()
       const hash = sha(bytes)
+      const fallback = { bytes, hash, file: '', cached: false }
       if (enabled() && !closed && live(source)) {
-        try {
-          if (db.objects[hash] || usage() + bytes.length <= maxBytes()) {
-            fs.mkdirSync(objectsDir, { recursive: true })
-            // 走到下载分支说明未命中：即使索引仍在，也要修复丢失/损坏的原件。
-            fs.writeFileSync(fileOf(hash + '.bin'), bytes, { mode: 0o600 })
-            db.objects[hash] ||= { bytes: bytes.length, variants: {} }
-            link(source, image, hash); persist()
-            return { bytes, hash, file: fileOf(hash + '.bin'), cached: true }
+        return mutate(async () => {
+          if (!enabled() || !live(source)) return fallback
+          if (!db.objects[hash] && usage() + bytes.length > maxBytes()) {
+            counters.refused++; warn('媒体缓存容量不足：本图照常处理但未留存，不提前删除24小时内图片')
+            return fallback
           }
-          counters.refused++; warn('媒体缓存容量不足：本图照常处理但未留存，不提前删除24小时内图片')
-        } catch { warn('媒体缓存写入失败：本图照常处理但未留存') }
+          const file = fileOf(hash + '.bin')
+          try { await atomicWriteFile(file, bytes) }
+          catch { warn('媒体缓存写入失败：本图照常处理但未留存'); return fallback }
+          db.objects[hash] ||= { bytes: bytes.length, variants: {} }
+          link(source, image, hash); persist()
+          return { bytes, hash, file, cached: true }
+        })
       }
-      return { bytes, hash, file: '', cached: false }
+      return fallback
     })()
     pending.set(id, work)
     try { return await work } finally { if (pending.get(id) === work) pending.delete(id) }
@@ -150,35 +172,40 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
   function own(chatKey, hash) {
     return enabled() && Object.values(db.records).some((r) => live(r) && r.chatKey === chatKey && r.hash === hash)
   }
-  function getFrames(chatKey, hash, params) {
+  async function getFrames(chatKey, hash, params) {
     if (!own(chatKey, hash)) return null
     const frames = db.objects[hash]?.variants?.[sha(JSON.stringify(params))]
     if (!frames) return null
     try {
-      const result = frames.map((frame) => ({ ...frame, data: fs.readFileSync(fileOf(frame.file)).toString('base64') }))
+      const result = await Promise.all(frames.map(async frame => ({ ...frame, data: await fs.readFile(fileOf(frame.file), 'base64') })))
+      if (!own(chatKey, hash)) return null
       counters.frameHits++; return result
     } catch { return null }
   }
-  function saveFrames(chatKey, hash, params, parts) {
-    if (!own(chatKey, hash) || closed) return
+  async function writeFrames(chatKey, hash, params, parts) {
+    if (!own(chatKey, hash) || !db.objects[hash]) return
     const key = sha(JSON.stringify(params)), item = db.objects[hash]
     if (item.variants[key]) return
     const size = parts.reduce((n, p) => n + Buffer.byteLength(p.data, 'base64'), 0)
     if (usage() + size > maxBytes()) { counters.refused++; warn('媒体缓存容量不足：GIF本轮可读，但抽帧结果未缓存'); return }
     const written = []
     try {
-      const frames = parts.map((part, i) => {
+      const frames = []
+      for (const [i, part] of parts.entries()) {
         const file = hash + '-' + key + '-' + i + '.bin', data = Buffer.from(part.data, 'base64')
-        fs.writeFileSync(fileOf(file), data, { mode: 0o600 })
+        await atomicWriteFile(fileOf(file), data)
         written.push(file)
-        return { file, mediaType: part.mediaType, sec: part.sec, bytes: data.length,
-          ...(Array.isArray(part.sampleSecs) ? { sampleSecs: [...part.sampleSecs] } : {}) }
-      })
+        frames.push({ file, mediaType: part.mediaType, sec: part.sec, bytes: data.length,
+          ...(Array.isArray(part.sampleSecs) ? { sampleSecs: [...part.sampleSecs] } : {}) })
+      }
       item.variants[key] = frames; persist()
     } catch {
-      for (const file of written) { try { fs.unlinkSync(fileOf(file)) } catch { /* 只回收本次未完成写入 */ } }
+      for (const file of written) { try { await fs.unlink(fileOf(file)) } catch { /* 只回收本次未完成写入 */ } }
       warn('GIF抽帧缓存写入失败，后续可能需要重新抽帧')
     }
+  }
+  function saveFrames(chatKey, hash, params, parts) {
+    if (!closed && own(chatKey, hash)) return mutate(() => writeFrames(chatKey, hash, params, parts))
   }
 
   function enqueue(ev, resolver) {
@@ -201,6 +228,7 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
   }
   async function idle() {
     while (running || queue.length || pending.size) await new Promise((resolve) => setTimeout(resolve, 5))
+    await mutate(flushIndex)
   }
   function recent(chatKey, count, since) {
     return Object.entries(db.records).filter(([, r]) => live(r) && r.chatKey === chatKey && r.at >= since)
@@ -221,11 +249,18 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
     if (nextCleanupAt <= stamp) nextCleanupAt += 24 * 3600000
     // 一次只安排下一次北京时间到点执行；不扫描轮询，重启也不额外扫描。
     cleanupTimer = setTimeout(() => {
-      try { sweep() } finally { scheduleCleanup() }
+      void sweep()
+      scheduleCleanup()
     }, nextCleanupAt - stamp)
     cleanupTimer.unref?.()
   }
   scheduleCleanup()
   return { load, getFrames, saveFrames, enqueue, recent, stats, idle, sweep, scheduleCleanup,
-    close() { closed = true; queue.length = 0; clearTimeout(cleanupTimer); persist() } }
+    close() {
+      closed = true
+      queue.length = 0
+      clearTimeout(cleanupTimer)
+      clearTimeout(indexTimer)
+      return mutate(flushIndex)
+    } }
 }

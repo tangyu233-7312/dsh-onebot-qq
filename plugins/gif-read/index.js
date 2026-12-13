@@ -134,7 +134,7 @@ export default {
       // v1使用全局去重，已丢失A→B→A的末帧；不能复用为新时序结果。
       const params = { version: 2, frames, maxSide: Number(cfg().maxSide) || 1024,
         maxSeconds: Number(cfg().maxSeconds) || 120, sidecar: sidecarUrl() }
-      const cached = hash && cache?.getFrames?.(ev.chatKey, hash, params)
+      const cached = hash && await cache?.getFrames?.(ev.chatKey, hash, params)
       if (cached?.length) return finish(cached)
       let data
       try {
@@ -179,7 +179,7 @@ export default {
         return
       }
       const pictures = mergeAdjacentFrames(parts)
-      if (hash) cache?.saveFrames?.(ev.chatKey, hash, params, pictures)
+      if (hash) await cache?.saveFrames?.(ev.chatKey, hash, params, pictures)
       return finish(pictures)
 
       function finish(parts) {
