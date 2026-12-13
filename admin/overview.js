@@ -1,3 +1,14 @@
+import { watchSettings } from '../kernel/watch-settings.js'
+
+function watchSummary(config) {
+  const limits = watchSettings(config)
+  const timer = limits.timer ? `定时每 ${limits.everyMinutes} 分钟，最多 ${limits.maxPerDay} 次/天`
+    : config.autoEnabled === true ? '定时已停用（日上限为 0）' : '定时已关闭'
+  const proactive = limits.chatMaxPerDay ? `主动接话最多 ${limits.chatMaxPerDay} 次/天` : '主动接话观看已关闭'
+  const request = limits.masterMaxPerDay ? `点看最多 ${limits.masterMaxPerDay} 次/天` : '点看不限次数'
+  return [timer, proactive, request].join(' · ')
+}
+
 export function createOverview({ getPath, configAccessOk, pluginCfgRuntime, pluginCfg, toStr, toStrList }) {
   /** 初始配置清单。可选功能不影响必填项就绪状态。 */
   function onboardingOf(raw, persona, health, imagegen, toneGuard) {
@@ -79,13 +90,10 @@ export function createOverview({ getPath, configAccessOk, pluginCfgRuntime, plug
 
     const wander = pcfg('video-wander')
     const wanderOn = enabled('video-wander', wander)
-    push('videoWander', '自主看视频',
-      !wanderOn ? 'off' : (wander.autoEnabled !== true ? 'off' : (sidecarUp ? 'on' : 'unavailable')),
-      !wanderOn ? '视频观看插件已停用'
-        : (wander.autoEnabled !== true
-          ? '仅在收到请求时观看'
-          : (sidecarUp ? `每 ${Number(wander.everyMinutes) || 240} 分钟一次` : `侧车不可达（${sidecarWhy}）`)),
-      '自己找视频看')
+    const wanderProblem = wander.sidecarUrl !== undefined && !toStr(wander.sidecarUrl)
+      ? '未填写视频解析服务地址' : !sidecarUp ? `侧车不可达（${sidecarWhy}）` : ''
+    push('videoWander', '自己找视频看', !wanderOn ? 'off' : wanderProblem ? 'unavailable' : 'on',
+      !wanderOn ? '视频观看插件已停用' : wanderProblem || watchSummary(wander), '自己找视频看')
 
     // ── 链接媒体搬运（默认关）──
     const lp = pcfg('link-parser')

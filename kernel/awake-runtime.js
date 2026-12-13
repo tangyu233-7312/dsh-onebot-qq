@@ -16,12 +16,19 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   const activity = createAwakeActivity()
   const coordinator = createAwakeCoordinator({ dataDir: kernel.dataDir, log,
     onCapture(context, ev, wake) {
+      // 查询只在当前活动的待处理队列中暂存，不随消息缓冲写盘。
+      if (ev.replyToId && ev._scratch?.quotedMessage) {
+        const pending = context.pendingQuotes ??= new Map()
+        pending.set(String(ev.replyToId), ev._scratch.quotedMessage)
+        if (pending.size > 20) pending.delete(pending.keys().next().value)
+      }
       // 只打断同一活动的自主观看。沿用工具收尾的 steer 顺序和消费后的请求授权。
       if (!ev.sender?.isMaster || Number(ev.sender.qq) !== Number(kernel.adminQq)) return
       if (ev.isGroup ? !ev.mentionedSelf && wake?.kind !== 'quote' : wake?.kind !== 'private') return
       context.inputState?.autonomousWatch?.abort()
     },
     onFinish(entry, reason) {
+      entry.context.pendingQuotes?.clear()
       entry.context.inputState?.autonomousWatch?.abort()
       activity.finish(entry, reason)
     },
@@ -30,6 +37,13 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
       const context = coordinator.state(meta.sessionId)
       if (!context) throw new Error('自由时间状态已失效')
       const tx = beginAwakeInputState(context.inputState || (context.inputState = {}))
+      for (const event of events) {
+        const key = String(event.replyToId || '')
+        if (context.pendingQuotes?.has(key)) {
+          tx.quotes.set(key, context.pendingQuotes.get(key))
+          context.pendingQuotes.delete(key)
+        }
+      }
       try {
         const prepared = []
         for (const event of events) {

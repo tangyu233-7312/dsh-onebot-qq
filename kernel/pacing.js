@@ -680,7 +680,8 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     const gap = prev > 0 ? now - prev : 0
     if (gap > num(c.skipIfSlowMs, 30000)) return run(ev)
 
-    const slot = pending.get(key) || { evs: [], firstAt: nowMs(), timer: null, run }
+    const slot = pending.get(key) || { evs: [], quotes: new Map(), firstAt: nowMs(), timer: null, run }
+    if (ev.replyToId && ev._scratch.quotedMessage) slot.quotes.set(String(ev.replyToId), ev._scratch.quotedMessage)
     slot.evs.push(ev)
     slot.run = run
     if (slot.timer) clearTimeout(slot.timer)
@@ -846,6 +847,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed, pause,
     markProactiveSent: markSent,
     submit, flush,
+    pendingQuote: (chatKey, id) => pending.get(String(chatKey))?.quotes.get(String(id)),
     consider,
     interestFor,
     proactiveEnabled, allowedGroupIds, stats,

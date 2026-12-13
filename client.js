@@ -599,7 +599,12 @@ window.__ModuleLoader__.load({
 				submission_failed: '未确认提交', ingress_failed: '入站处理失败', awake_buffered: '已交自由时间缓冲',
 				proactive_suppressed: '主动候选已拦截', preparation_failed: '上下文准备失败',
 			}
-			const labels = { candidate: '产生候选', waiting: '进入等待', awakeBuffered: '自由时间缓冲', preparing: '开始准备', prepared: '准备完毕', suppressed: '拦截', admitted: '宿主接收', consumed: '宿主消费', sent: 'QQ 确认' }
+			const labels = {
+				candidate: '产生候选', waiting: '进入等待', awakeBuffered: '自由时间缓冲', preparing: '开始准备', prepared: '准备完毕',
+				admitted: '宿主接收', consumed: '宿主消费', modelStart: '模型开始', modelOutput: '首步输出',
+				sending: '开始发送', sendFailed: '发送未确认', sent: 'QQ 确认', ended: '回合结束', ingressFinished: '入站结束',
+				suppressed: '拦截', skipped: '跳过', submissionFailed: '提交失败', prepareFailed: '准备失败', pendingExpired: '等待超时', ingressFailed: '入站失败',
+			}
 			const source = row => row.source === 'topic' ? '热聊接话' : row.source === 'silence' ? '冷场找话'
 				: row.stages.awakeBuffered != null ? '自由时间' : '收到消息'
 			return h('details', { style: { marginTop: 2 } }, [
@@ -607,7 +612,8 @@ window.__ModuleLoader__.load({
 				archive && h('div', { key: 'archive', style: S.msg }, `聊天留档${archive.enabled ? '' : '已关闭'} · 待写 ${archive.queued} · 已写 ${archive.written} · 写入未确认 ${archive.failed} · 未入队 ${archive.refused}`),
 				rows.length ? h('ol', { key: 'rows', style: { listStyle: 'none', margin: '6px 0 0', padding: 0 } }, rows.map(row =>
 					h('li', { key: row.id, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6, overflowWrap: 'anywhere' } }, [
-						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${source(row)} · ${states[row.outcome] || '状态未知'}`),
+						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${source(row)} · ${states[row.outcome] || '状态未知'}`
+							+ (row.stages.sent != null ? ` · 首回 ${row.stages.sent} ms` : '')),
 						row.context && h('div', { key: 'context', style: S.msg }, `本批 ${row.context.messages} 条消息，附图 ${row.context.images} 张（含历史 ${row.context.historyImages} 张），记忆 ${row.context.memories} 条`),
 						h('div', { key: 'stages', style: S.msg }, Object.entries(labels)
 							.filter(([stage]) => row.stages[stage] != null).sort(([a], [b]) => row.stages[a] - row.stages[b])
@@ -742,7 +748,7 @@ window.__ModuleLoader__.load({
 			adminQq: ['adminQq', '群设置'], onebot: ['onebot.wsUrl', '连接设置'], persona: ['persona-version.enabled', '人设版本'],
 			imagegen: ['imagegen.enabled', '生图设置'], toneGuard: ['tone-guard.enabled', '语气守卫'],
 			videoRead: ['video-read.enabled', '群视频'], videoLink: ['video-link-read.enabled', '视频链接'],
-			videoWander: ['video-wander.autoEnabled', '自主观看'], linkParser: ['link-parser.enabled', '链接解析'],
+			videoWander: ['video-wander.enabled', '观看设置'], linkParser: ['link-parser.enabled', '链接解析'],
 			tts: ['voice.ttsEnabled', '语音输出'], sing: ['voice.singEnabled', '唱歌设置'],
 			longMemory: ['long-memory.groupsMode', '记忆设置'], stickers: ['stickers.enabled', '表情包'],
 			qzone: ['qzone.nudgeTo', '空间日记'], historyImages: ['media-context.enabled', '历史图片'],

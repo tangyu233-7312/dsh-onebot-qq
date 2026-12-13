@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { detectImageMediaType, extractText } from '../../kernel/format.js'
+import { loadQuotedMessage } from '../../kernel/quoted-message.js'
 import { fetchWithTimeout, saveBuf } from './local-runtime.js'
 
 export function registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, failReplyText, busyText }) {
@@ -77,7 +78,7 @@ export function registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, fail
       log.info(`[生图] /draw 用机器人上一张图当参考: ${own}`)
       return [own]
     }
-    const msg = await bot.onebot?.msgById?.(quoteId).catch(() => null)
+    const msg = await loadQuotedMessage(ev, bot.onebot).catch(() => null)
     if (!msg) throw new Error('取不到被引用的图（可能太旧或已过期）')
     const got = extractText(msg.message ?? msg.raw_message ?? '', bot.onebot?.selfId)
     const imgs = (got.images || []).filter((im) => !im.isSticker)

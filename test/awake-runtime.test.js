@@ -174,6 +174,29 @@ test('自由时间诊断从缓冲追踪到宿主准入和实际消费且不暴�
   assert.doesNotMatch(JSON.stringify(diagnostic), /仅用于诊断的自由时间正文|10002|20001|\b930\b/)
 })
 
+test('自由时间两人引用同一条只反查并展示一次，下一批重新查询', async t => {
+  const h = await boot(t)
+  await h.call('start_awake')
+  let calls = 0
+  h.kernel.onebot.msgById = async () => {
+    calls++
+    return { sender: { user_id: h.kernel.onebot.selfId }, message: '共同引用的正文' }
+  }
+  step(h, 1)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, messageId: 941, replyTo: 711, text: '问题甲' }))
+  await emitRaw(h.kernel, groupAtEvent({ at: false, messageId: 942, replyTo: 711, text: '问题乙', userId: MEMBER_QQ }))
+  assert.equal((await h.call('wait_for_events')).count, 2)
+  const delta = h.ctx._prompts.at(-1)
+  assert.equal(calls, 1)
+  assert.match(delta.content[0].text, /问题甲[\s\S]*共同引用的正文[\s\S]*问题乙[\s\S]*同上文引用的消息 711/)
+  assert.equal(delta.content[0].text.match(/共同引用的正文/g)?.length, 1)
+  consume(h, delta)
+  step(h, 2)
+  await emitRaw(h.kernel, groupAtEvent({ at: true, messageId: 943, replyTo: 711 }))
+  assert.equal((await h.call('wait_for_events')).count, 1)
+  assert.equal(calls, 2)
+})
+
 test('空闲等待不调用模型，收到消息后才提交一次；取消能释放无限等待', async t => {
   const h = await boot(t)
   await h.call('start_awake'); step(h, 1)

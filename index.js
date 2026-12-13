@@ -17,7 +17,6 @@
  * 子插件按 `plugins/<id>/index.js` **目录自动发现**（不再有 PLUGIN_IDS 硬编码）。
  */
 import z from '@deepseek-ai/schemastery'
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import { Service } from '@deepseek-ai/cordis'
 import fs from 'node:fs'
 import { discoverPlugins, buildPluginCfg, replaceInPlace, capabilityStatus } from './kernel/plugin-loader.js'
@@ -26,9 +25,11 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import crypto from 'node:crypto'
 import { createConversationWindow } from './kernel/conversation-window.js'
-import { createQQWebLookupPolicy, webLookupHint } from './kernel/web-lookup-policy.js'
-import { compactQQSystemPrompt } from './kernel/system-prompt-policy.js'
-import { admitVideoToolImages, renderVideoToolOutput } from './kernel/video-tool-output.js'
+import { webLookupHint } from './kernel/web-lookup-policy.js'
+import { registerNativeTools } from './kernel/native-tools.js'
+import { createTurnLifecycle } from './kernel/turn-lifecycle.js'
+import { createAlarmTurns } from './kernel/alarm-turn.js'
+import { createProactiveTurn } from './kernel/proactive-turn.js'
 import { createAwakeRuntime } from './kernel/awake-runtime.js'
 import { createFreeTimeBudget } from './kernel/free-time-budget.js'
 
@@ -36,7 +37,7 @@ import { CONTRACT_VERSION, STAGES, createEvent, createTurnContext, isMasterPriva
 import {
   normalizeEvent, parseKeywordLines,
 } from './kernel/format.js'
-import { appendQuotedMessage } from './kernel/quoted-message.js'
+import { appendQuotedMessage, createQuoteLookup } from './kernel/quoted-message.js'
 import { buildBatchPrompt } from './kernel/turn-batch.js'
 import { createBatchSubmitter, sourceSnapshots } from './kernel/inbound-batch.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
@@ -528,6 +529,7 @@ export async function apply(ctx, bundleConfig = {}) {
       if (turn?.alarmId && !kernel.shared.alarms?.beginDelivery(turn.alarmId, turn.alarmVersion, rec.target)) {
         throw new Error('闹钟已取消、修改、关闭、过期或已有投递，停止本次提醒')
       }
+      if (turn?.chatKey === rec.target && !turn._submissionFailed) replyTrace.mark(turn._traceIds, 'sending')
     },
     onSendFailed: (rec, error) => {
       const turn = rec.turnCtx
@@ -692,9 +694,6 @@ export async function apply(ctx, bundleConfig = {}) {
     if (fromStore && !fromStore._finished) return fromStore
     return null
   }
-  /** 工具入口只认宿主给出的 session id；缺失或未知时不继承其它调用的上下文。 */
-  const resolveToolTurn = (exec) => turnOfSession(exec?.agent?.session?.id)
-  const qqWebLookup = createQQWebLookupPolicy({ resolveTurn: resolveToolTurn })
 
   // ── 内核自带的 2 个核心工具：send_message 与 recall ───────────
   kernel.toolDefs.set('send_message', {
@@ -1040,7 +1039,7 @@ export async function apply(ctx, bundleConfig = {}) {
       } catch (e) { log.warn(`拉取群上文失败: ${e.message}`) }
     }
     // 2. 引用消息正文与被引图反查（供 buildPromptText 的 quoteText 与识图使用）
-    await appendQuotedMessage(ev, { onebot, promptText, cache: ev._scratch.contextBatch?.quotes })
+    await appendQuotedMessage(ev, { onebot, promptText })
     // 2.5 内联优先展开转发，同时保留条目/图片归属；短期追问只关联同群同人。
     await appendForwardContext(ev, { onebot, state, promptText })
     // 3. 普通图、被引图、转发图复用溯源下载及缩图流程，加载后报告实际状态。
@@ -1056,315 +1055,10 @@ export async function apply(ctx, bundleConfig = {}) {
     if (hint) ev.hint.push(hint)
   }, { order: 25, pluginId: 'kernel:web-lookup' })
 
-  // ── 原生工具注册：必须 inject 后再注册（受限 ctx 的坑，见文件头纪律 3） ──
-  // runIsolatedTask 创建的一次性维护会话只产出文字，所有 QQ 工具在入口统一拒绝。
-  ctx.inject(['tools', 'attachments'], (child) => {
-    const tools = child.tools
-    child.on('tools/execute', (exec, next) => qqWebLookup.execute(exec, next))
-    child.on('tools/post-execute', (exec, result, next) => awake.postExecute(exec, result, next))
-    // 仅显式登记补查预算的观看会话限制外部工具，普通聊天不受影响。
-    tools.guard((exec) => {
-      const scope = kernel.scopedSessions.get(String(exec.agent?.session?.id || ''))
-      if (!scope?.external) return
-      if (scope.closed) return '本次观看已结束，不能继续调用工具'
-      const name = String(exec.name || '').replace(/^.*__/, '')
-      if (String(exec.name || '').startsWith(prefix) && scope.tools.has(name)) return
-      const budget = scope.external
-      if (!budget.names.has(name)) return budget.deniedReason || '观看会话仅允许报告、跳过、查看状态及 web_search / web_fetch 补查'
-      const token = exec.token || exec.callId
-      if (budget.calls.has(token)) return
-      if (budget.used >= budget.maxCalls) return '本视频补查次数已用完；保留不确定处，提交感想或跳过'
-      budget.calls.add(token)
-      budget.inFlight.add(token)
-      budget.used += 1
-    })
-    child.on('tools/result', (exec) => {
-      const scope = kernel.scopedSessions.get(String(exec.agent?.session?.id || ''))
-      scope?.external?.inFlight.delete(exec.token || exec.callId)
-    })
-    for (const [toolName, def] of kernel.toolDefs) {
-      try {
-        const videoImages = def.pluginId === 'video-wander' && ['watch_now', 'watch_read', 'watch_video'].includes(toolName)
-        tools.register(defineTool({
-          name: `${prefix}${toolName}`,
-          description: def.description,
-          parameters: { ...(def.parameters ?? {}), request_id: { type: 'string',
-            description: '自由时间可选：实际请求的消息ID' } },
-          output: {
-            // DSH JSON Schema 子集要求 object 根必须显式声明 additionalProperties: true/false
-            schema: { type: 'object', additionalProperties: true },
-            render: (_args, value) => videoImages ? renderVideoToolOutput(value)
-              : [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
-          },
-          async execute(args, exec) {
-            // 一次性维护任务不允许调用 QQ 工具；观看、空间会话另外按各自白名单限制。
-            const sid = String(exec?.agent?.session?.id || '')
-            const isMaint = kernel.maintSessionIds.has(sid)
-            // 受限会话（见 coreOf().markScope）：白名单之外一律拒。
-            // 空间工作区、看视频的地方都走这一条，各自登记自己的工具集。
-            const scope = kernel.scopedSessions.get(sid)
-            if (scope?.closed) throw new Error('这个受限任务已结束，不能继续调用工具')
-            if (scope && !scope.tools.has(toolName)) {
-              throw new Error('「' + scope.label + '」只允许调用 ' + [...scope.tools].join(' / ') + '（这里不能调用 ' + toolName + '）')
-            }
-            if (isMaint) {
-              throw new Error(`后台任务不能调用 QQ 工具（${toolName}）`)
-            }
-            const turnCtx = awake?.toolTurn(resolveToolTurn(exec), args, exec) ?? resolveToolTurn(exec)
-            if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId)) {
-              if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
-              throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
-            }
-            if (turnCtx?._alarmConflict && !['read_persona', 'list_alarms', 'cancel_alarm'].includes(toolName)) {
-              throw new Error('闹钟与其他输入意外混入同一模型轮，已阻止本轮副作用；请等待下一轮用户消息')
-            }
-            if (turnCtx?.alarmId && !['list_alarms', 'cancel_alarm'].includes(toolName)
-              && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, turnCtx.chatKey)) {
-              throw new Error('闹钟已取消、修改、关闭、过期或已提醒，停止本次闹钟轮操作')
-            }
-            // 会话认出来了就以"本轮会话"为准：模型把 target 写错（或从旧上文抄来）时别发错群。
-            // **唯一例外：主人的私聊**（2026-11-25「串门」）：那里可以指定别的会话当目标。
-            //   · 发到别的**群**：默认就允许（群消息公开、有留档）；
-            //   · 发到别的**私聊**：默认关，要控制台打开 `outbound.visitPrivateAllowed`
-            //     —— 机器人私信陌生人比发错群更难收回。
-            let callArgs = args
-            const wanted = args && typeof args === 'object' && typeof args.target === 'string' ? args.target : ''
-            if (turnCtx?.chatKey && wanted && wanted !== turnCtx.chatKey) {
-              const ownMaster = turnCtx.wakeKind !== 'alarm' && isMasterPrivate(turnCtx.chatKey, kernel.adminQq)
-              const visitGroup = /^group:\d{1,12}$/.test(wanted)
-              const visitPrivate = /^private:\d{1,12}$/.test(wanted) && runtime.outbound?.visitPrivateAllowed === true
-              if (ownMaster && (visitGroup || visitPrivate)) {
-                log.info(`[工具] 串门：${turnCtx.chatKey} → ${wanted}（主人私聊特权，${toolName}）`)
-              } else {
-                const why = ownMaster && /^private:\d{1,12}$/.test(wanted)
-                  ? '（串门到别的私聊没开：控制台「群聊」页 →「串门也允许发到别的私聊」）'
-                  : ''
-                log.warn(`[工具] ${toolName} 的 target=${wanted} 与本次会话 ${turnCtx.chatKey} 不一致 → 按会话纠正${why}`)
-                callArgs = { ...args, target: turnCtx.chatKey }
-              }
-            }
-            const execute = () => turnStore.run(turnCtx, () => def.execute(callArgs, exec))
-            const value = toolName === 'wait_for_events' ? await execute() : await replyTrace.runTool(turnCtx?._traceIds,
-              () => turnCtx?.awakeEpoch ? awake.trackTool(turnCtx, toolName, execute) : execute())
-            return videoImages ? admitVideoToolImages(value, child.get('attachments'), log) : value
-          },
-        }))
-      } catch (e) {
-        log.error(`注册工具 ${toolName} 失败: ${e.message}`)
-      }
-    }
-    log.info(`已注册 ${kernel.toolDefs.size} 个原生工具（前缀 ${prefix}）`)
-  })
-  ctx.inject(['agentPresets'], (child) => {
-    const presets = child.get('agentPresets')
-    child.on('system-prompt/assemble', async (_assembly, context, next) => {
-      const assembly = await next()
-      const agent = context?.agent
-      if (!agent?.ctx || presets?.composedPreset?.(agent.ctx) !== 'qq-chat') return assembly
-      // 借用本轮已解析的集合；宿主负责 resolve/dispose，waterfall 此时尚无 assembly.tools。
-      const tools = [...(context.toolSet?.view(context.scope ?? agent)?.values() ?? [])]
-      const sessionId = String(agent.session?.id || '')
-      return compactQQSystemPrompt(assembly, {
-        toolPrefix: prefix, tools,
-        taskScope: kernel.scopedSessions.get(sessionId),
-        maintenance: kernel.maintSessionIds.has(sessionId),
-        personaRevisionEnabled: kernel.plugins.find(plugin => plugin.id === 'persona-version')?.cfg.enabled !== false,
-        awakeActive: awake?.isActive(sessionId) === true,
-      })
-    }, { prepend: true })
-  })
+  registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRuntime: () => runtime })
 
-  // ── 轮次上下文：绑定到 DSH 的 turn/start → turn/end ─────────
-  // ⚠️ `sessionController.prompt()` 只是 **admission**（内部选择 followup 或 steer），模型真正
-  //    开始跑是之后的事。所以：
-  //    · prompt 提交后先放 pendingTurns（等 turn/start 或 user/message 实际读取）；
-  //    · user/message 实际读取后挂到 turnBySession / activeTurns（工具执行时按它认轮）；
-  //    · turn/end 才清上下文 + 消费引用锚（旧桥接 consumeTrigger 的语义）。
-  //    以前在 runTurn.finally（admission 时）就 pop 锚/清映射，回复发出时只能猜"最后一轮"，
-  //    这正是引用引错人的根因。
-  const ACTIVE_TURN_TTL_MS = 5 * 60000
-  const activeTurnTimers = new Map()
-  // 会话 id → TurnContext：工具 execute 拿到的 exec.agent.session.id 就是它。
-  const turnSessionTimers = new Map()
-  const holdTurnSession = (sessionId, turnCtx) => {
-    if (!sessionId) return
-    const key = String(sessionId)
-    kernel.turnBySession.set(key, turnCtx)
-    const old = turnSessionTimers.get(key)
-    if (old) clearTimeout(old)
-    if (awake?.isActive(key)) { turnSessionTimers.delete(key); return }
-    const timer = setTimeout(() => {
-      if (kernel.turnBySession.get(key) === turnCtx) kernel.turnBySession.delete(key)
-      turnSessionTimers.delete(key)
-    }, ACTIVE_TURN_TTL_MS)
-    timer.unref?.()
-    turnSessionTimers.set(key, timer)
-  }
-  const holdActiveTurn = (chatKey, turnCtx) => {
-    if (turnCtx.alarmId && dsh.sessions.get(chatKey) !== turnCtx.sessionId) return
-    kernel.activeTurns.set(chatKey, turnCtx)
-    const old = activeTurnTimers.get(chatKey)
-    if (old) clearTimeout(old)
-    if (awake?.isActive(chatKey)) { activeTurnTimers.delete(chatKey); return }
-    const timer = setTimeout(() => {
-      if (kernel.activeTurns.get(chatKey) === turnCtx) kernel.activeTurns.delete(chatKey)
-      activeTurnTimers.delete(chatKey)
-    }, ACTIVE_TURN_TTL_MS)
-    timer.unref?.()
-    activeTurnTimers.set(chatKey, timer)
-  }
-
-  // ── DSH 回合与引用锚的绑定 ──────────────────────────────────
-  const boundTurnHooks = new Set()
-  const runningSessions = new Set()
-  const pushPendingTurn = (sessionId, turnCtx) => {
-    const key = String(sessionId || '')
-    if (!key) return
-    const q = kernel.pendingTurns.get(key) || []
-    q.push(turnCtx)
-    kernel.pendingTurns.set(key, q)
-  }
-  const removePendingTurn = (sessionId, turnCtx) => {
-    const key = String(sessionId || '')
-    const q = kernel.pendingTurns.get(key)
-    if (!q) return
-    const i = q.indexOf(turnCtx)
-    if (i >= 0) q.splice(i, 1)
-    if (!q.length) kernel.pendingTurns.delete(key)
-  }
-  /**
-   * 这条线上有没有"已提交、还没开始"的回合。
-   *
-   * ⚠️ 必须带超时（2026-10-30 线上教训）：
-   *   prompt 提交成功 ≠ turn/start 会来。模型那轮要是被取消/超时，turn/start 永远不到，
-   *   这个 turnCtx 就**永久**留在 pendingTurns 里 —— 而 hasPendingTurn 是「主动接话」的
-   *   busy 判据，一旦卡住，那条线**再也不会主动开口**（线上表现：私聊 15:17 说过一次，
-   *   之后三个多小时一声不响，群里照常接话）。
-   *   activeTurns 早就有 5 分钟 TTL，pendingTurns 之前没有，这是漏的一边。
-   */
-  const hasPendingTurn = (chatKey) => {
-    const now = Date.now()
-    let found = false
-    for (const [sid, q] of kernel.pendingTurns) {
-      const alive = []
-      for (const t of q) {
-        const born = Number(t?.startedAt || 0)
-        if (born && now - born > ACTIVE_TURN_TTL_MS && !awake?.current(t)) {
-          t._finished = true
-          replyTrace.mark(t._traceIds, 'pendingExpired', 'consumption_unknown')
-          if (t._hasAnchor) state.consumeTurnAnchor(t.chatKey, t.triggerMsgId)
-          continue
-        }
-        alive.push(t)
-      }
-      if (alive.length !== q.length) {
-        if (alive.length) kernel.pendingTurns.set(sid, alive)
-        else kernel.pendingTurns.delete(sid)
-        log.warn(`[回合] 清理 ${q.length - alive.length} 个超时未开始的 pending 回合（${sid}）`
-          + '—— 不清理的话这条线会永远被判 busy，主动接话再也不触发')
-      }
-      for (const t of alive) if (String(t.chatKey) === String(chatKey)) found = true
-    }
-    return found
-  }
-  function bindTurnHooks(sessionId) {
-    const key = String(sessionId || '')
-    if (!key || boundTurnHooks.has(key)) return
-    boundTurnHooks.add(key)
-    dsh.onTurnStart(key, () => startPendingTurn(key))
-    dsh.onTurnEnd(key, () => finishRunningTurn(key))
-    dsh.onInput(key, (requestId) => consumeInput(key, requestId))
-  }
-  function startPendingTurn(sessionId) {
-    const key = String(sessionId || '')
-    // The first claimed batch can contain steers before a queued input.
-    // Bind attribution only when the durable user/message event names its request.
-    runningSessions.add(key)
-  }
-
-  function finishRunningTurn(sessionId) {
-    const key = String(sessionId || '')
-    runningSessions.delete(key)
-    const turnCtx = kernel.turnBySession.get(key) || null
-    if (turnCtx) {
-      if (kernel.turnBySession.get(key) === turnCtx) kernel.turnBySession.delete(key)
-      if (kernel.activeTurns.get(turnCtx.chatKey) === turnCtx) kernel.activeTurns.delete(turnCtx.chatKey)
-      // 一轮真正结束才消费锚：一轮发多条也只消费一次
-      for (const input of turnCtx._inputs || [turnCtx]) {
-        input._finished = true
-        replyTrace.mark(input._traceIds, 'ended', 'ended_without_confirmed_send')
-        if (input._hasAnchor) state.consumeTurnAnchor(input.chatKey, input.triggerMsgId)
-      }
-      turnCtx._finished = true
-      log.debug(`turn/end 清理 ${key} → ${turnCtx.chatKey}#${turnCtx.triggerMsgId ?? '-'}`)
-    }
-    const st = turnSessionTimers.get(key)
-    if (st) { clearTimeout(st); turnSessionTimers.delete(key) }
-    if (turnCtx) {
-      const at = activeTurnTimers.get(turnCtx.chatKey)
-      if (at) { clearTimeout(at); activeTurnTimers.delete(turnCtx.chatKey) }
-    }
-  }
-  // Attribution snapshots differ per input; effects belong to the whole DSH turn.
-  // Accessors also retain late updates from an async tool using an earlier snapshot.
-  function bindTurnEffects(turn, previous) {
-    const effects = previous?._effects || {
-      stickersSent: turn.stickersSent || 0,
-      imagegenUsed: turn.imagegenUsed || 0,
-      stickerNudged: turn.stickerNudged || 0,
-      voiceSpoke: turn.voiceSpoke || 0,
-      voiceSang: turn.voiceSang || 0,
-    }
-    turn._effects = effects
-    for (const key of Object.keys(effects)) Object.defineProperty(turn, key, {
-      enumerable: true, configurable: true,
-      get: () => effects[key], set: (value) => { effects[key] = value },
-    })
-  }
-  function consumeInput(sessionId, requestId) {
-    if (!requestId) return
-    const input = kernel.pendingTurns.get(sessionId)?.find((t) => t.requestId === requestId)
-    if (!input) return
-    removePendingTurn(sessionId, input)
-    input._turnStarted = true
-    replyTrace.mark(input._traceIds, 'consumed', 'consumed')
-    awake?.onConsumed(input)
-    const previous = kernel.turnBySession.get(sessionId)
-    if (!previous) {
-      bindTurnEffects(input)
-      holdTurnSession(sessionId, input)
-      holdActiveTurn(input.chatKey, input)
-      return
-    }
-    const inputs = input.awakeEpoch
-      ? [...(previous?._inputs || [previous]).filter(item => item._hasAnchor), input]
-      : [...(previous?._inputs || (previous ? [previous] : [])), input]
-    // 正式准入把闹钟与其它输入分轮；若宿主/人工控制台仍强行合并，宁可停止副作用，
-    // 也不能丢掉alarmId后把已取消提醒冒充普通回复发出去。
-    const alarmInputs = inputs.filter(t => t.alarmId)
-    const alarmConflict = alarmInputs.length > 0 && inputs.some(t =>
-      !t.alarmId || t.alarmId !== alarmInputs[0].alarmId || t.alarmVersion !== alarmInputs[0].alarmVersion)
-    if (alarmConflict || previous._alarmConflict) {
-      previous._alarmConflict = true
-      for (const t of inputs) t._alarmConflict = true
-    }
-    // A consumed steer is part of the current turn, not another pending turn.
-    // Use a fresh snapshot so an already executing send keeps its original attribution.
-    const combined = { ...input, _inputs: inputs, _steered: true,
-      _alarmConflict: previous._alarmConflict || alarmConflict,
-      // Renew only the newest consumed input, not everybody in this turn.
-      participants: input.participants,
-      _triggeredBy: inputs.every((t) => t._triggeredBy === 'master') ? 'master' : 'other',
-    }
-    bindTurnEffects(combined, previous)
-    if (combined._alarmConflict) log.error('[闹钟] 宿主混合消费了独立提醒与其它输入，已拦截本轮副作用')
-    if (inputs.some((t) => ['at', 'quote', 'keyword', 'private'].includes(t.wakeKind))) {
-      combined.wakeKind = inputs.findLast((t) => t.wakeKind !== 'followup')?.wakeKind || input.wakeKind
-    }
-    holdTurnSession(sessionId, combined)
-    holdActiveTurn(combined.chatKey, combined)
-    log.debug(`插话已读取 ${combined.chatKey}#${input.triggerMsgId}`)
-  }
+  const turns = createTurnLifecycle(kernel)
+  const { holdTurnSession, holdActiveTurn, bindTurnHooks, pushPendingTurn, removePendingTurn, hasPendingTurn, runningSessions } = turns
 
   // ── 入站：一条消息走完全部阶段，末端交给 agent ───────────────
   const runTurn = async (ev) => {
@@ -1544,145 +1238,25 @@ export async function apply(ctx, bundleConfig = {}) {
     return archived
   }
   ctx.on('agent/turn-stopping', payload => awake.stopping(payload))
-  ctx.on('agent/assistant-stream', payload => awake.stream(payload))
-  ctx.on('session/event', (session, event) => awake.sessionEvent(session, event))
+  ctx.on('agent/assistant-stream', payload => {
+    if (payload.frame?.type === 'start') {
+      const turn = turnOfSession(payload.agent?.session?.id)
+      replyTrace.mark(turn?._traceIds, 'modelStart')
+    }
+    awake.stream(payload)
+  })
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'assistant/message') replyTrace.mark(turnOfSession(session?.id)?._traceIds, 'modelOutput')
+    awake.sessionEvent(session, event)
+  })
   ctx.on('agent/pre-step', async (payload, next) => {
     const sid = String(payload.agent?.session?.id || '')
     if (awake.isActive(sid) && !freeTimeEnabled(awake.snapshot(sid).chatKey)) await dsh.cancel(sid, 'disabled')
     return next()
   })
 
-  const detachedAlarms = new Map()
-  async function runDetachedAlarm(ev, alarm) {
-    const created = await ctx.sessionController.create({ cwd: kernelPaths.workspaceDir,
-      agentPreset: runtime.dsh.agentPreset || 'qq-chat' })
-    const sid = String(created.sessionId)
-    kernel.scopedSessions.set(sid, { label: '自由时间到期提醒',
-      tools: new Set(['read_persona', 'send_message', 'speak']),
-      external: { names: new Set(), calls: new Set(), inFlight: new Set(), used: 0, maxCalls: 0,
-        deniedReason: '提醒会话只允许读取人设及向原会话发送提醒' } })
-    ev._scratch.sessionOverride = sid
-    let timer
-    const off = dsh.onTurnEnd(sid, () => {
-      clearTimeout(timer); off(); detachedAlarms.delete(sid)
-      const scope = kernel.scopedSessions.get(sid)
-      if (scope) scope.closed = true
-      const parent = dsh.sessions.get(alarm.chatKey)
-      if (parent && awake.isActive(parent)) {
-        const note = createEvent({ chatKey: alarm.chatKey, isGroup: ev.isGroup, groupId: ev.groupId,
-          sender: { qq: 0, name: '内部闹钟状态', isMaster: false },
-          text: '内部状态：闹钟 ' + alarm.id + ' 的独立提醒处理已结束；实际是否发出以闹钟账本为准。' })
-        note._scratch.awakeNormalWake = null
-        awake.capture(note)
-      }
-      void dsh.archive(sid).catch(error => log.warn('提醒任务归档失败：' + error.message))
-    })
-    timer = setTimeout(() => { void dsh.cancel(sid).finally(() => { off(); detachedAlarms.delete(sid)
-      const scope = kernel.scopedSessions.get(sid); if (scope) scope.closed = true
-      void dsh.archive(sid, { stopActivity: true }).catch(() => {})
-    }) }, Math.max(30000, Number(kernel.shared.alarms?.settings().waitMs) || 180000))
-    timer.unref?.()
-    detachedAlarms.set(sid, { timer, off })
-    await runTurn(ev)
-  }
-
-  // ── 闹钟：内部事件而非伪造人类入站，不运行旁路采集或命令解析。 ──
-  const runAlarmTurn = async (alarm) => state.serialize(alarm.chatKey, async () => {
-    const valid = () => kernel.shared.alarms?.valid(alarm.id, alarm.version, alarm.chatKey)
-    if (!valid()) return { ok: false, blocked: true, reason: '闹钟已取消、修改或暂停' }
-    const sid = dsh.sessions.get(alarm.chatKey)
-    const detached = sid && awake.isActive(sid)
-    if (!detached && sid && (runningSessions.has(String(sid)) || hasPendingTurn(alarm.chatKey))) {
-      return { ok: false, deferred: true, reason: '当前会话正在处理或等待用户消息，稍后再唤醒' }
-    }
-    const group = alarm.chatKey.startsWith('group:')
-    const ev = createEvent({ chatKey: alarm.chatKey, isGroup: group,
-      groupId: group ? Number(alarm.chatKey.slice(6)) : null, messageId: null,
-      sender: { qq: group ? Number(alarm.ownerQq) : Number(alarm.chatKey.slice(8)), name: '', card: null, isMaster: false },
-      text: '', time: Date.now(), subType: group ? 'normal' : 'friend' })
-    ev.wake = { kind: 'alarm', reason: '持久闹钟到点' }
-    ev._scratch.silentFailure = true
-    ev._scratch.turnExtras = { alarmId: alarm.id, alarmVersion: alarm.version,
-      alarmOwnerQq: alarm.ownerQq, alarmDepth: Number(alarm.depth || 0) + 1 }
-    for (const guard of pipeline.stages.get('pre-gate') || []) {
-      try { await guard.fn(ev) } catch (e) { log.warn('[闹钟] 门禁失败：' + e.message); return { ok: false, blocked: true, reason: '门禁校验失败' } }
-      if (ev.stopped) return { ok: false, blocked: true, reason: ev.stopReason || '当前门禁拦截' }
-    }
-    ev.sender.isMaster = false
-    const hint = promptText('alarm.wake', { id: alarm.id, due: new Date(alarm.dueAt).toISOString(),
-      now: new Date().toISOString(), note: JSON.stringify(alarm.note), owner: alarm.ownerQq })
-    if (!hint) return { ok: false, blocked: true, reason: '闹钟唤醒提示词为空' }
-    ev.hint.push(hint)
-    await pipeline.prepare(ev)
-    if (ev.stopped || !valid()) return { ok: false, blocked: true, reason: '准备期间闹钟已失效或门禁拦截' }
-    ev.turnCtx = createTurnContext(ev)
-    if (detached) await runDetachedAlarm(ev, alarm)
-    else await runTurn(ev)
-    return { ok: !ev.turnCtx._submissionFailed, requestId: ev.turnCtx.requestId,
-      reason: ev.turnCtx._submissionFailed ? '模型提交未确认，不自动重复唤醒' : '' }
-  })
-
-  // ── 主动接话：没入站也能起一轮候选（走正规管线语义，出站不 @ 不引用由 decorate 钩子硬挡） ──
-  const runProactiveTurn = async ({ chatKey, groupId, reason, humanMsgs, isGroup }) => {
-    // 群聊 / 私聊都走这里：isGroup 由 pacing 传下来，
-    // 缺省时按 chatKey 前缀推断（老的调用点只传 chatKey/groupId）
-    const groupChat = isGroup != null ? !!isGroup : String(chatKey).startsWith('group:')
-    const isPrivateChat = !groupChat
-    const ev = createEvent({
-      chatKey,
-      isGroup: groupChat,
-      groupId: groupChat ? groupId : null,
-      messageId: null,
-      // 主动轮的触发不是「某个人发的消息」，两种场景都不挂说话人前缀；
-      // 私聊仍带上对方 QQ，让门禁 / 人设插件能认出「这是谁」，而不是一个匿名 0
-      sender: { qq: isPrivateChat ? (Number(String(chatKey).slice(8)) || 0) : 0, name: '', card: null, isMaster: false },
-      text: '', time: Date.now(),
-    })
-    ev.wake = { kind: 'proactive', reason }
-    if (isPrivateChat) ev.wake.chatType = 'private'
-    const traceId = replyTrace.begin(ev, ev.time)
-    ev._scratch.traceId = traceId
-    if (conversation.hasOpen(chatKey) || awake.isActive(chatKey) || pacing.pause.paused(chatKey)
-      || (groupChat && !pacing.groupProactiveAllowed(groupId, reason))) {
-      replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')
-      return
-    }
-    replyTrace.mark([traceId], 'preparing', 'preparing')
-    ev._scratch.silentFailure = true
-    proactiveContext.prepare(ev, kernel.adminQq, humanMsgs)
-    // 私聊没有「群上文」可拉（协议端也没有私聊历史接口）：上下文来自 DSH 会话本身，
-    // 所以这里只对群拉上文，私聊直接跳过，别去调一个必然失败的接口。
-    const ctxCount = Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5)
-    if (groupChat && ctxCount > 0 && typeof dsh.fetchGroupContext === 'function') {
-      try {
-        const block = await dsh.fetchGroupContext(ev, ctxCount)
-        if (block) ev.historyBlock = block.replace(/^\n+/, '')
-      } catch (e) { log.warn(`[主动接话] 拉取群上文失败: ${e.message}`) }
-    }
-    try { await pipeline.prepare(ev) } catch (error) {
-      replyTrace.mark([traceId], 'prepareFailed', 'preparation_failed')
-      throw error
-    }
-    if (ev.stopped) {
-      replyTrace.mark([traceId], 'skipped', 'skipped')
-      return
-    }
-    replyTrace.mark([traceId], 'prepared', 'prepared')
-    ev.turnCtx = createTurnContext(ev)
-    // 2026-10-30：给工具留一个"这一轮是谁起的"的标记。
-    // watch_video 靠它区分「它自己起的念头（占额度）」和「主人叫的（不占额度）——
-    // 不给这个标记，工具只能一律当"对话里自己看"，就会出现
-    // 「自己看了 2 个、主人叫了 1 个，可额度显示 3/7」的矛盾。
-    ev.turnCtx._wakeKind = ev.wake?.kind || 'proactive'
-    log.info('[主动接话] 候选入站 → 交模型判断接不接')
-    return state.serialize(ev.chatKey, () => {
-      if (pacing.pause.paused(chatKey) || (groupChat && !pacing.groupProactiveAllowed(groupId, reason))) {
-        replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')
-        return
-      }
-      return runTurn(ev)
-    })
-  }
+  const { detachedAlarms, runAlarmTurn } = createAlarmTurns({ ctx, kernel, turns, runTurn, promptText, getRuntime: () => runtime })
+  const runProactiveTurn = createProactiveTurn({ kernel, conversation, proactiveContext, runTurn, getRuntime: () => runtime })
   const seedPrivateChats = () => seedPrivate({ pacing, state, archive, log,
     archiveDir: path.resolve(dataDir, runtime.archive?.dir || 'logs/qq_chat') })
   const seedGroupChats = () => seedGroups({ pacing, state, onebot, log })
@@ -1696,6 +1270,7 @@ export async function apply(ctx, bundleConfig = {}) {
     friendList: () => onebot.friendList(),
   })
 
+  const lookupQuote = createQuoteLookup()
   onebot.onEvent(async (raw) => {
     const t0 = Date.now()
     let ev
@@ -1707,6 +1282,11 @@ export async function apply(ctx, bundleConfig = {}) {
     }
     if (!ev) return
     ev._scratch.traceId = replyTrace.begin(ev, t0)
+    if (ev.replyToId) {
+      ev._scratch.lookupQuote = lookupQuote
+      ev._scratch.quotedMessage = awake.state(ev.chatKey)?.pendingQuotes?.get(String(ev.replyToId))
+        ?? pacing.pendingQuote(ev.chatKey, ev.replyToId)
+    }
 
     // 同群"本轮期间又插了几条"——出站要靠它决定要不要自动挂引用。
     // ⚠️ 只对真正的消息算：notice（入群/戳一戳…）没有 messageId，算进去会把未答复锚 +1、
@@ -1836,6 +1416,7 @@ export async function apply(ctx, bundleConfig = {}) {
       replaceInPlace(entry.cfg, nextCfg)
     }
     mediaCache.scheduleCleanup()
+    kernel.shared.videoWanderReload?.()
     refreshKeywordTable()
     refreshPluginDefs()
     await Promise.all(awake.snapshot().filter(row => row.active && !freeTimeEnabled(row.chatKey))
@@ -2086,10 +1667,7 @@ export async function apply(ctx, bundleConfig = {}) {
     detachedAlarms.clear()
     const saving = Promise.all([mediaCache.close(), archive.close(), replyTrace.flush()])
     tmp.cleanup()
-    kernel.activeTurns.clear()
-    kernel.turnBySession.clear()
-    kernel.pendingTurns.clear()
-    boundTurnHooks.clear()
+    turns.close()
     return saving.then(() => log.info('已卸载'))
   })
 

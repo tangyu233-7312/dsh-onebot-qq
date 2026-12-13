@@ -25,6 +25,9 @@ export function createBatchSubmitter({ state, getAwake, replyTrace, conversation
     const prepared = []
     const contextBatch = candidates.length > 1
       ? { events: candidates, quotes: new Map(), recallShown: new Map(), snapshot: { ...candidates[0], _scratch: {} } } : null
+    if (contextBatch) for (const item of candidates) {
+      if (item.replyToId && item._scratch.quotedMessage) contextBatch.quotes.set(String(item.replyToId), item._scratch.quotedMessage)
+    }
     for (const item of candidates) {
       if (!current(item)) continue
       if (contextBatch) item._scratch.contextBatch = contextBatch

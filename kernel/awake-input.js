@@ -1,9 +1,11 @@
 import { senderNameOf, toWellFormedText, promptSpeakerName, promptMessageBody } from './format.js'
 import { beijingTime } from '../platform/device-time.js'
+import { batchQuoteText } from './quoted-message.js'
 
 /** A batch can prepare hints and recall bookkeeping before prompt admission commits. */
 export function beginAwakeInputState(previous = {}) {
   const state = {
+    quotes: new Map(),
     shown: new Map(previous.shown || []),
     reinforced: new Set(previous.reinforced || []),
     hints: new Map(previous.hints || []),
@@ -32,7 +34,7 @@ export function beginAwakeInputState(previous = {}) {
   })
 }
 
-function messageBody(ev) {
+function messageBody(ev, quotes) {
   const rows = []
   const id = ev.messageId == null ? '-' : String(ev.messageId)
   const time = beijingTime(Number(ev.time) || Date.now())
@@ -43,7 +45,7 @@ function messageBody(ev) {
   rows.push(`[消息 ${id} | ${time}${flags.length ? ' | ' + flags.join(' | ') : ''}]`)
   rows.push(`[${speaker}]: ${promptMessageBody(ev.text) || '[媒体/事件]'}`)
   const scratch = ev._scratch || {}
-  if (scratch.quoteText) rows.push(`[引用内容]\n${scratch.quoteText}`)
+  if (scratch.quoteText) rows.push(`[引用内容]\n${batchQuoteText(ev, quotes)}`)
   if (scratch.fileHint) rows.push(String(scratch.fileHint))
   if (ev.cards?.length) rows.push(`[卡片] ${ev.cards.join(' ')}`)
   if (ev.imagePaths?.length) rows.push(`[本条图片路径] ${ev.imagePaths.join(', ')}`)
@@ -63,5 +65,6 @@ export function buildAwakePrompt(events, { chatKey, batchId = '' } = {}) {
   if (!items.length) return ''
   if (items.some(ev => String(ev.chatKey) !== key)) throw new Error('持续模式消息批次不能混合不同会话')
   const tag = `[QQ会话 ${key} | 新消息${batchId ? ' 批次:' + batchId : ''}]`
-  return toWellFormedText([tag, ...items.map(messageBody)].join('\n\n'))
+  const quotes = items.length > 1 ? new Map() : null
+  return toWellFormedText([tag, ...items.map(item => messageBody(item, quotes))].join('\n\n'))
 }

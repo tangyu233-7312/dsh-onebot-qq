@@ -1,5 +1,5 @@
 /**
- * admin/endpoints.js — 控制台 **8 端点**实现（响应形状与浏览器半边 client.js 的读取字段对齐）。
+ * admin/endpoints.js — 控制台端点实现（响应形状与浏览器半边 client.js 的读取字段对齐）。
  *
  *   schema  控制表 + 子插件 + 动作按钮 + 当前值
  *   status  健康 / QQ 线 / 群管控 / 人设 / 句池 / 主动接话 / 迎宾 / 子插件 / 服务
@@ -42,7 +42,7 @@ import { createOverview } from './overview.js'
 import { createMemoryEndpoints } from './memory.js'
 import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
-/** 8 个端点名（host 的未知端点报错信息也用它）。 */
+/** 端点名（host 的未知端点报错信息也用它）。 */
 export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'action']
 
 /** 包版本兜底（优先 kernel.version；内核没给时读自身 package.json）。 */
@@ -1071,7 +1071,11 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     // ── 自己找视频看（按钮长在它自己的配置页）──────────────────
     if (id === 'wander-run-now') {
       const fn = kernel?.shared?.videoWanderRunNow
-      if (typeof fn !== 'function') return { ok: false, error: '「自己找视频看」插件没启用（或还没装配）' }
+      const cfg = pluginCfgRuntime('video-wander')
+      if (typeof fn !== 'function' || cfg.enabled === false || store.read().plugins?.['video-wander'] === false) {
+        return { ok: false, error: '「自己找视频看」插件未启用' }
+      }
+      if (!toStr(cfg.sidecarUrl)) return { ok: false, error: '未填写视频解析服务地址' }
       // 异步：下载 + 抽帧 + 起一轮模型要一两分钟，别让控制台转圈等到超时
       fn('控制台手动触发').catch(() => {})
       return { ok: true, message: '已经让它去看了，去「看视频的地方」会话等一会儿' }

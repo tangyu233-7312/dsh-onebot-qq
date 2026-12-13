@@ -257,15 +257,12 @@ test('功能自检：状态三态正确，每项都给「去哪配」', async (t
   }
 
   // 使用内核探针接口控制依赖状态，避免读取开发机实际运行的侧车。
-  for (const id of ['videoRead', 'videoLink']) {
+  for (const id of ['videoRead', 'videoLink', 'videoWander']) {
     const f = st.features.find((x) => x.id === id)
     assert.ok(f, `缺 ${id}`)
     assert.equal(f.state, 'unavailable', `${id}: 侧车不通时不能报 on`)
     assert.match(String(f.hint), /侧车不可达|不可达/, `${id} 要说清是侧车的问题`)
   }
-  // 「自己找视频看」的定时自动看默认关 → 即便侧车不通也只报 off（用户根本没开这条）
-  const wander = st.features.find((x) => x.id === 'videoWander')
-  assert.equal(wander.state, 'off', '自动看默认关 → off，不该冒充 unavailable')
 
   // 默认关的功能要标 off，别让用户以为在用
   assert.equal(st.features.find((f) => f.id === 'linkParser').state, 'off', '链接搬运默认关')
@@ -275,9 +272,47 @@ test('功能自检：状态三态正确，每项都给「去哪配」', async (t
   sidecarUp = true
   const onlineEndpoints = createAdminEndpoints({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet(), ops: null })
   const available = await onlineEndpoints.handle('status', {})
-  for (const id of ['videoRead', 'videoLink']) {
+  for (const id of ['videoRead', 'videoLink', 'videoWander']) {
     assert.equal(available.features.find((f) => f.id === id).state, 'on', `${id}: 侧车可达时应可用`)
   }
+})
+
+test('总览跟随观看总开关，单列定时、主动接话和点看上限，保存后实际调度同步', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let picks = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('api.bilibili.com')) picks++
+    throw new Error('隔离测试不访问网络')
+  })
+  const h = await boot(t, { config: { pluginConfig: { 'video-wander': {
+    enabled: true, autoEnabled: false, everyMinutes: 30, maxPerDay: 7, chatMaxPerDay: 10, masterMaxPerDay: 20, quietEnabled: false,
+  } } } })
+  h.kernel.shared.sidecarStatus = async () => ({ up: true })
+  const rpc = h.kernel.handleAdminRpc
+  const check = async (state, hint) => {
+    const row = (await rpc('status')).features.find(row => row.id === 'videoWander')
+    assert.equal(row.label, '自己找视频看')
+    assert.equal(row.state, state)
+    assert.match(row.hint, hint)
+  }
+  const save = async (field, value) => assert.equal((await rpc('set', { key: `video-wander.${field}`, value })).ok, true)
+  await check('on', /定时已关闭.*主动接话最多 10 次.*点看最多 20 次/)
+  t.mock.timers.tick(60000)
+  assert.equal(picks, 0)
+  await save('autoEnabled', true)
+  await check('on', /定时每 30 分钟.*7 次.*主动接话最多 10 次/)
+  t.mock.timers.tick(60000)
+  await waitFor(() => picks === 1 && !h.kernel.shared.videoWanderStatus().running)
+  await save('maxPerDay', 0)
+  await save('chatMaxPerDay', 0)
+  await save('masterMaxPerDay', 0)
+  await check('on', /定时已停用.*上限为 0.*主动接话观看已关闭.*点看不限次数/)
+  assert.equal(h.kernel.shared.videoWanderStatus().nextDueAt, null)
+  await save('enabled', false)
+  await check('off', /已停用/)
+  assert.equal((await rpc('action', { id: 'wander-run-now' })).ok, false)
+  t.mock.timers.tick(60000)
+  assert.equal(picks, 1)
 })
 
 test('功能自检：开了开关但依赖没配 → unavailable，并指出缺什么', async (t) => {

@@ -356,6 +356,33 @@ test('合批共享群历史和重复图，仍保留两人消息、引用和图�
   end(h, req)
 })
 
+test('合批内引用唤醒、视频和正文只查一次，保留每条归属，下一批能重试失败的引用', async t => {
+  const h = await boot(t, { pacing: { merge: { enabled: true, windowMs: 2000 }, reply: { enabled: false } } })
+  const calls = []
+  h.kernel.onebot.msgById = async id => {
+    calls.push(Number(id))
+    if (Number(id) === 42 && calls.length === 2) throw new Error('协议暂不可用')
+    return { message: `引用正文${id}`, sender: { user_id: h.kernel.onebot.selfId } }
+  }
+  const quote = (messageId, replyTo, at, userId) => emitRaw(h.kernel, groupAtEvent({ text: `问题${messageId}`, messageId, replyTo, at, userId }))
+  await Promise.all([quote(751, 41, false, MEMBER_QQ), quote(752, 41, false, ADMIN_QQ)])
+  await quote(755, 41, false, ADMIN_QQ)
+  await quote(753, 42, true, ADMIN_QQ)
+  h.kernel.pacing.flush(chat)
+  await waitFor(() => h.ctx._prompts.length === 1)
+  const req = h.ctx._prompts[0]
+  assert.deepEqual(calls, [41, 42])
+  assert.equal(req.content[0].text.match(/引用正文41/g)?.length, 1)
+  assert.match(req.content[0].text, /问题751[\s\S]*问题752[\s\S]*同上文引用的消息 41[\s\S]*问题753/)
+  start(h, req)
+  end(h, req)
+  await quote(754, 42, true, MEMBER_QQ)
+  h.kernel.pacing.flush(chat)
+  await waitFor(() => h.ctx._prompts.length === 2)
+  assert.deepEqual(calls, [41, 42, 42])
+  assert.match(h.ctx._prompts[1].content[0].text, /引用正文42/)
+})
+
 test('宿主拒绝后仍补群历史，成功提交后只补增量', async (t) => {
   const h = await boot(t)
   const now = Math.floor(Date.now() / 1000)
@@ -384,11 +411,27 @@ test('回复诊断区分未唤醒、宿主接收、模型消费和 QQ 确认，�
   assert.equal(pending.stages.consumed, undefined)
   start(h, req)
   assert.equal((await status())[0].outcome, 'consumed')
-  await send(h, req, '发送后才确认')
+  const session = { id: req.sessionId }
+  h.ctx.emit('agent/assistant-stream', { agent: { session }, frame: { type: 'start' } })
+  h.ctx.emit('session/event', session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: body }] } } })
+  const pendingSend = Promise.withResolvers()
+  h.kernel.onebot.sendMessage = () => pendingSend.promise
+  const sending = send(h, req, '发送后才确认')
+  await waitFor(() => h.kernel.replyTrace.snapshot()[0].stages.sending != null)
+  assert.equal((await status())[0].stages.sent, undefined)
+  pendingSend.resolve(123)
+  await sending
   end(h, req)
   const rows = await status()
   assert.equal(rows[0].outcome, 'sent')
-  assert.ok(rows[0].stages.sent >= rows[0].stages.consumed)
+  assert.ok(rows[0].stages.sent >= rows[0].stages.sending)
+  assert.ok(rows[0].stages.modelStart >= rows[0].stages.consumed)
+  assert.ok(rows[0].stages.modelOutput >= rows[0].stages.modelStart)
+  assert.ok(rows[0].stages.sending >= rows[0].stages.modelOutput)
+  await emitRaw(h.kernel, groupAtEvent({ text: body, messageId: 762 }))
+  start(h, h.ctx._prompts[1])
+  end(h, h.ctx._prompts[1])
+  assert.equal((await status())[0].outcome, 'ended_without_confirmed_send')
   assert.doesNotMatch(JSON.stringify(rows.map(({ at, ...row }) => row)), new RegExp(`${body}|${ADMIN_QQ}|${GROUP_ID}`))
 })
 

@@ -907,7 +907,7 @@ test('watch_now：自己起的念头受 chatMaxPerDay 限制', async () => {
     s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, false)
-    assert.match(r.reason, /每天最多/)
+    assert.match(r.reason, /主动接话观看每日上限.*设成 0/)
   } finally { s.restore() }
 })
 

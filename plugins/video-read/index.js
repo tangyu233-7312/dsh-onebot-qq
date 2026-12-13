@@ -28,6 +28,7 @@
 import fs from 'node:fs'
 import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
 import { withVideoQuota } from '../../kernel/video-quota.js'
+import { loadQuotedMessage } from '../../kernel/quoted-message.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
 import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
@@ -299,21 +300,10 @@ export default {
         else diag('内核没留原始段', 'replyRawSegments=' + (Array.isArray(raw) ? raw.length + '段' : typeof raw))
       }
       if (!seg) {
-        // ── 被引视频：QQ 里"转发视频"只能**先发视频、再引用它说话**（客户端限制，绕不开）。
-        //    内核的引用反查只取文本，视频段变成 `[媒体/富文本]` 且原始段被丢弃（index.js:744），
-        //    所以这里**自己再反查一次**。
-        //    ⚠️ 必须放在 before-turn（顺序 await，安全），**不能放在 passive-tap**——
-        //    那个阶段内核是 fire-and-forget 的，不等 async 完成，会出现
-        //    "before-turn 判定没有视频段 → 0.5 秒后才反查回来"的时序 bug（踩过）。
-        // 不再用 typeof 前置检查：万一 bot.onebot 的 getter 有问题，typeof 会直接把整块跳过、
-        // 表现得像"没有视频"（这次就是这么被坑的）。改成直接调用 + catch 记录真实原因。
-        diag('反查准备', 'hasMsgById=' + typeof bot.onebot?.msgById + ' hasOnebot=' + (bot.onebot ? 'yes' : 'no'))
+        // before-turn 早于正文装配。与唤醒、正文、文件和转发共用当前引用的查询。
         if (ev.replyToId) {
-          // 每条引用都会走到这里：不是视频的结论按 messageId 缓存 100 条，别反复打协议端。
-          const noVideo = (ev._scratch['video-read:noVideo'] ||= new Set())
-          if (noVideo.has(String(ev.replyToId))) return
           try {
-            const q = await bot.onebot.msgById(ev.replyToId)
+            const q = await loadQuotedMessage(ev, bot.onebot)
             const msgSegs = q?.message ?? q?.raw_message ?? []
             diag('反查', `q=${q ? 'ok' : 'null'} msgSegs=${Array.isArray(msgSegs) ? msgSegs.length + '段' : typeof msgSegs}`
               + (Array.isArray(msgSegs) ? ' 类型=' + msgSegs.map((x) => x?.type).join('/') : ''))
@@ -333,9 +323,6 @@ export default {
               qSeg.__via = '引用反查'
               seg = qSeg
               ev._scratch[SLOT] = qSeg
-            } else {
-              noVideo.add(String(ev.replyToId))
-              if (noVideo.size > 100) noVideo.delete(noVideo.values().next().value)
             }
           } catch (e) { diag('反查异常', String(e?.message || e)) }
         }

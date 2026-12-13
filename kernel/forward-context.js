@@ -1,6 +1,7 @@
 /** 合并转发的文字、图片及短期来源索引；仅在真人唤醒的轮次读取。 */
 import { extractText, clipChars } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
+import { loadQuotedMessage } from './quoted-message.js'
 
 const FORWARD_LIMITS = Object.freeze({
   maxCards: 2, maxItems: 30, perItemChars: 80, totalChars: 2000,
@@ -120,7 +121,7 @@ export async function appendForwardContext(ev, { onebot, state, limits = {}, now
     sourceId = ev.replyToId
     if (Array.isArray(ev._scratch.replyForwards)) items = ev._scratch.replyForwards
     else {
-      try { items = parseMessage(await onebot.msgById(ev.replyToId), onebot.selfId).forwards } catch { /* 降级 */ }
+      try { items = parseMessage(await loadQuotedMessage(ev, onebot), onebot.selfId).forwards } catch { /* 降级 */ }
     }
   }
   const user = String(ev.sender?.qq || '')
