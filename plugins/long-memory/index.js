@@ -404,6 +404,7 @@ export default {
       store,
       cfgOf,
       archiveDirOf,
+      flushArchive: bot.flushArchive,
       llmOf: () => bot.llm,
       sessionIdOf: (scope) => bot.dsh?.sessionOf?.(scope) || '',
       log: (m) => log.info?.(m),

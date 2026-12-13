@@ -464,7 +464,7 @@ window.__ModuleLoader__.load({
 
 		// ═══════════ 标签页①：运维（健康 / 新手向导 / 人设 / 动作按钮）═══════════
 		// 2026-10-18：原「运维」页并入总览（主人要求）—— 动作按钮与可选模块排在总览最下面。
-		function RecentReplies({ rows }) {
+		function RecentReplies({ rows, archive }) {
 			const states = {
 				processing: '处理中', not_woken: '未唤醒', cooldown: '冷却中', gated: '门禁拦截',
 				handled_or_blocked: '已拦截或由命令处理', waiting_for_batch: '等候合批', skipped: '已跳过',
@@ -479,6 +479,7 @@ window.__ModuleLoader__.load({
 				: row.stages.awakeBuffered != null ? '自由时间' : '收到消息'
 			return h('details', { style: { borderBlock: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 10, marginBlock: 12 } }, [
 				h('summary', { key: 'title', style: { cursor: 'pointer', fontWeight: 600 } }, '最近回复诊断'),
+				archive && h('div', { key: 'archive', style: S.msg }, `聊天留档${archive.enabled ? '' : '已关闭'} · 待写 ${archive.queued} · 已写 ${archive.written} · 写入未确认 ${archive.failed} · 未入队 ${archive.refused}`),
 				rows.length ? h('ol', { key: 'rows', style: { listStyle: 'none', margin: '6px 0 0', padding: 0 } }, rows.map(row =>
 					h('li', { key: row.id, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6, overflowWrap: 'anywhere' } }, [
 						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${source(row)} · ${states[row.outcome] || '状态未知'}`),
@@ -630,7 +631,7 @@ window.__ModuleLoader__.load({
 					}),
 				]) : null,
 
-				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [] }),
+				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive }),
 				// ═══ 版本 / 数据目录 / 配置文件（小字，排查时一眼看到）═══
 				meta ? h('div', {
 					key: 'meta',

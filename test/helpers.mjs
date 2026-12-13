@@ -265,13 +265,16 @@ export async function bootKernel(opts = {}) {
   if (!kernel) throw new Error('apply() 后 qqBot 服务为空（内核装配失败）')
   const sent = stubNapcat(kernel)
   const dispose = () => {
+    const tasks = []
     for (const fn of [...ctx._effects].reverse()) {
       try {
-        fn()
+        const result = fn()
+        if (result?.then) tasks.push(result)
       } catch {
         /* ignore */
       }
     }
+    return Promise.all(tasks)
   }
   return { kernel, ctx, dataDir, configPath: file, raw, sent, dispose }
 }

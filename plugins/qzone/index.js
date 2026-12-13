@@ -619,6 +619,7 @@ export default {
       if (deskRunning) return { skipped: 'running' }
       deskRunning = true
       try {
+        await bot.flushArchive?.()
         const archiveRaw = String(bot.core?.archive?.dir || 'logs/qq_chat')
         const archiveDir = path.isAbsolute(archiveRaw) ? archiveRaw : path.join(dataDir, archiveRaw)
         const material = buildDailyMaterial({

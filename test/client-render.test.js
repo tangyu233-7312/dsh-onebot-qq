@@ -38,7 +38,8 @@ test('总览区分主动候选、自由时间和工具耗时', async t => {
     { id: 1, at: 1, chatType: 'group', source: 'topic', outcome: 'proactive_suppressed', stages: { candidate: 0, suppressed: 10 } },
     { id: 2, at: 2, chatType: 'private', outcome: 'consumed', stages: { awakeBuffered: 1, consumed: 30 },
       tools: { calls: 2, failed: 1, running: 0, elapsedMs: 54 } },
-  ] } })
+  ], chatArchive: { enabled: true, queued: 3, written: 20, failed: 1, refused: 2 } } })
+  assert.match(textOfNode(tree), /聊天留档.*待写 3.*已写 20.*写入未确认 1.*未入队 2/)
   assert.match(textOfNode(tree), /热聊接话.*主动候选已拦截.*自由时间缓冲.*QQ 工具 2 次.*54 ms.*失败 1/)
 })
 

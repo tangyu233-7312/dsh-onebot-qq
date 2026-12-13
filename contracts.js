@@ -166,6 +166,7 @@ export function createTurnContext(ev) {
  * | `bot.currentTurn()` | 取已绑定本轮 TurnContext：工具执行时只按可信 **DSH 会话 id** 绑定，参数 target 不授予身份；拿不到返回 null，请自己报错让模型重试 |
  * | `bot.onebot` | 只读适配器（`groupHistory / memberInfo / recall / fetchAvatar / friendList / msgById / getFile`）；**没有 raw send** |
  * | `bot.core` | 只读核心配置快照：`{ adminQq, dataDir, configPath, toolPrefix, outbound, archive, pacing, credentials, dsh, onebot, compat, keywordTable, tmp }` |
+ * | `await bot.flushArchive()` | 读取聊天留档前等待已入队的写入尝试完成，保留原有读取权限 |
  * | `bot.credentials` | 实例配置的凭据段（如 `credentials.gptImage`）；也能从 `bot.core.credentials` 取 |
  * | `bot.dsh` | 会话驱动：`{ ensureSession(chatKey), rename(sessionId,title), cancel(sessionId), readSessionEvents(sessionId) }`；历史读取固定截点、只读、不激活模型 |
  */

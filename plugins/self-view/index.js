@@ -135,6 +135,7 @@ export default {
           const list = await bot.onebot.groupList()
           groups = (Array.isArray(list) ? list : []).map((g) => ({ id: String(g.id), name: String(g.name || '') }))
         } catch { /* 取不到就往下走 */ }
+        await bot.flushArchive?.()
         if (!groups.length) {
           // 协议端不可用：退化成「留档里出现过的群」
           try {

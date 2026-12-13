@@ -108,3 +108,28 @@ test('坏行跳过、不抛（用户可能手改过日志）', () => {
   assert.equal(rows.length, 1)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('经历按本地日隔离，追加和外部替换立即可见，修改读出的记录不会污染下一次读取', () => {
+  let at = new Date(2026, 10, 8, 23, 59).getTime()
+  const log = createSelfLog({ dataDir: tmp(), log: quiet, now: () => at })
+  log.append({ kind: 'watch', what: '第一条' })
+  const yesterday = at
+  const file = log.fileOf(at)
+  log.readDay()[0].what = '篡改'
+  const rows = log.readDay()
+  assert.equal(rows[0].what, '第一条')
+  rows[0].what = '第二次篡改'
+  assert.equal(log.readDay()[0].what, '第一条')
+  log.append({ kind: 'browse', what: '第二条' })
+  assert.equal(log.readDay().length, 2)
+  fs.appendFileSync(file, `bad\n${JSON.stringify({ ts: at, what: '外部追加' })}\n`)
+  assert.equal(log.readDay().at(-1).what, '外部追加')
+  fs.writeFileSync(file, JSON.stringify({ ts: at, what: '新内容', extra: { tag: 1 } }) + '\n')
+  log.readDay()[0].extra.tag = 2
+  assert.deepEqual(log.readDay(), [{ ts: at, what: '新内容', extra: { tag: 1 } }])
+  at += 120000
+  assert.deepEqual(log.readDay(), [])
+  log.append({ what: '今天' })
+  assert.equal(log.readDay(yesterday)[0].what, '新内容')
+  assert.deepEqual(log.recent(2).map(row => row.what), ['新内容', '今天'])
+})

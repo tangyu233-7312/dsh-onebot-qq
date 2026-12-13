@@ -50,6 +50,7 @@ import { OneBotAdapter } from './kernel/onebot-adapter.js'
 import { ChatState, Pipeline, createDeliver, turnStore } from './kernel/state-pipeline.js'
 import { createPacing } from './kernel/pacing.js'
 import { createSelfLog } from './kernel/self-log.js'
+import { createChatArchive } from './kernel/chat-archive.js'
 import { createDshDriver } from './kernel/dsh-driver.js'
 import { createTextCompletion } from './kernel/llm-text.js'
 import { startCompatServer } from './kernel/compat-server.js'
@@ -83,21 +84,6 @@ function logFor(prefix) {
     info: (m) => console.error(`${tag} ${m}`),
     warn: (m) => console.error(`${tag} WARN ${m}`),
     error: (m) => console.error(`${tag} ERROR ${m}`),
-  }
-}
-
-/** 按聊天窗口归档（JSONL，一行一条）。失败了绝不影响聊天。 */
-function makeArchiver(archiveCfg, log) {
-  let readyDir = ''
-  return (chatKey, rec) => {
-    if (!archiveCfg?.enabled) return
-    const dir = String(archiveCfg.dir || '')
-    if (!dir) return
-    try {
-      if (readyDir !== dir) { fs.mkdirSync(dir, { recursive: true }); readyDir = dir }
-      const [kind, id] = String(chatKey).split(':')
-      fs.appendFileSync(path.join(dir, `${kind}_${id}.jsonl`), `${JSON.stringify(rec)}\n`)
-    } catch (e) { log.warn(`留档失败: ${e.message}`) }
   }
 }
 
@@ -414,7 +400,7 @@ export async function apply(ctx, bundleConfig = {}) {
   const replyTrace = createReplyTrace()
   pacing.apply(runtime.pacing)
   const archiveCfg = { ...runtime.archive }
-  const archive = makeArchiver(archiveCfg, log)
+  const archive = createChatArchive(archiveCfg, log)
   const greetedSessions = new Set() // sessionId 集合：首轮带 [QQ会话 chatKey｜...]，后续轮只带 [本条消息ID ...]
 
   const kernel = {
@@ -946,6 +932,7 @@ export async function apply(ctx, bundleConfig = {}) {
     get llm() { return kernel.textCompletion },
     /** 我自己的流水账（跨会话）：插件用它记「我今天干了什么」，内核用它拼每轮的一行提示。 */
     get selfLog() { return kernel.selfLog },
+    flushArchive: archive.flush,
     /** 当前生效的人设版本名（人设版本化）：工具回执与每轮头顶那行都用它。 */
     get personaLabel() { return kernel.personaLabel() },
     /** 跨插件共享能力槽（只读视图）：插件把自己的能力挂上来供内核/控制台调用（如 longMemory）。 */
@@ -1857,6 +1844,7 @@ export async function apply(ctx, bundleConfig = {}) {
     // 私聊没有历史接口，基线从留档推；连留档都没有就按开机时间起算（别一开机就冒出来）。
     const privateQqs = pacing.allowedPrivateQqs?.() ?? []
     if (privateQqs.length) {
+      await archive.flush()
       const archRaw = String(runtime.archive?.dir || 'logs/qq_chat')
       const archDir = path.isAbsolute(archRaw) ? archRaw : path.join(dataDir, archRaw)
       // 匹配 private_<QQ>.jsonl 或 private_<QQ>.jsonl.<分片号>
@@ -2297,7 +2285,7 @@ export async function apply(ctx, bundleConfig = {}) {
     kernel.turnBySession.clear()
     kernel.pendingTurns.clear()
     boundTurnHooks.clear()
-    log.info('已卸载')
+    return archive.close().then(() => log.info('已卸载'))
   })
 
   log.info(`内核就绪（契约 v${CONTRACT_VERSION}，插件 ${kernel.plugins.length}/${discovered.length}，工具 ${kernel.toolDefs.size}，`

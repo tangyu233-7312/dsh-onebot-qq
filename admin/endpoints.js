@@ -843,6 +843,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       },
       groupList,
       recentReplies: kernel.replyTrace?.snapshot() || [],
+      chatArchive: kernel.archive?.status?.(),
       freeTime: kernel.awake?.dashboard?.(),
       persona,
       linesPool,

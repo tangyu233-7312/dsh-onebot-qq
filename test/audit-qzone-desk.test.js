@@ -116,8 +116,12 @@ test('当日回顾：读取素材与配置额度，提醒公开边界，然后�
     env.ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end', reason: 'done' })
   })
   try {
+    env.kernel.archive(`group:${GROUP_ID}`, msg(1004, '群友', '刚刚加入的回顾素材'))
+    env.kernel.archive(`private:${ADMIN_QQ}`, msg(ADMIN_QQ, '主人', '本次私聊内容'))
     const r = await env.kernel.shared.qzoneDesk.runNow('测试')
     assert.equal(r.ok, true)
+    assert.match(promptText, /刚刚加入的回顾素材/)
+    assert.doesNotMatch(promptText, /本次私聊内容/)
     assert.match(promptText, /【(今天|最近 \d+ 天)的经历】/)
     assert.match(promptText, /今天龙放出来了/)
     assert.doesNotMatch(promptText, /早点睡|私聊 10001/, '真实回顾入口不得将私聊原文送进发表会话')

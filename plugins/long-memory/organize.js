@@ -71,7 +71,7 @@ function readArchiveLines(file, { limit = 400, maxBytes = 4 * 1024 * 1024 } = {}
   return rows.slice(-Math.max(1, limit))
 }
 
-/** 留档文件路径：<archiveDir>/<kind>_<id>.jsonl（与内核 makeArchiver 的命名一致）。 */
+/** 留档文件路径：<archiveDir>/<kind>_<id>.jsonl（与内核 createChatArchive 的命名一致）。 */
 export function archiveFileOf(archiveDir, scope) {
   const [kind, id] = String(scope || '').split(':')
   if (!kind || !id) return ''
@@ -188,7 +188,7 @@ export function normalizeMemory(raw, { scope, key, sourceMsgIds = [], now = Date
  * @param {Function} [o.fetchImpl]             测试注入
  */
 export function createOrganizer({
-  store, cfgOf, archiveDirOf, log = () => {}, inScope = () => true, fetchImpl = null,
+  store, cfgOf, archiveDirOf, flushArchive, log = () => {}, inScope = () => true, fetchImpl = null,
   llmOf = () => null, sessionIdOf = () => '',
 }) {
   let running = null
@@ -271,6 +271,7 @@ export function createOrganizer({
 
   /** 只跑一个作用域（控制台“预览/手动整理指定会话”用）。 */
   async function organizeOneImpl({ scope, rows = null, dryRun = false, promptOverride = '', ignoreWatermark = false } = {}) {
+    if (!Array.isArray(rows) && flushArchive) await flushArchive()
     const cfg = cfgOf() || {}
     if (!scopeAllowed(scope)) return { ok: false, scope, code: 'out_of_scope', reason: '这个会话不在「存储范围」里' }
     const commitPrepared = (batch, recovered = false) => {
@@ -433,6 +434,7 @@ export function createOrganizer({
     if (running) return { ok: false, code: 'busy', reason: '上一轮还在跑' }
     const t0 = Date.now()
     running = (async () => {
+      if (flushArchive) await flushArchive()
       const due = dueScopes({ force })
       const result = { at: t0, reason, scopes: due.length, added: 0, failed: [], skipped: [] }
       for (const d of due) {

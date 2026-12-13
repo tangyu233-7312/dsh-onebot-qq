@@ -57,6 +57,9 @@ const THOUGHT_MAX = 600
 export function createSelfLog({ dataDir, log = console, keepDays = 7, now = () => Date.now() } = {}) {
   const rootOf = () => path.join(String(dataDir || '.'), 'state', 'self-log')
   const fileOf = (ms) => path.join(rootOf(), localDateOf(ms) + '.jsonl')
+  const days = new Map()
+  const cacheLimit = 2 * 1024 * 1024
+  const versionOf = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 
   /** 顺手清理过期文件（append 时做，不另开定时器） */
   let lastPrune = 0
@@ -111,7 +114,9 @@ export function createSelfLog({ dataDir, log = console, keepDays = 7, now = () =
         }
       }
       fs.mkdirSync(rootOf(), { recursive: true })
-      fs.appendFileSync(fileOf(ms), JSON.stringify(row) + '\n', 'utf8')
+      const file = fileOf(ms)
+      days.delete(file)
+      fs.appendFileSync(file, JSON.stringify(row) + '\n', 'utf8')
       pruneIfNeeded(ms)
       return true
     } catch (e) {
@@ -124,15 +129,32 @@ export function createSelfLog({ dataDir, log = console, keepDays = 7, now = () =
   /** 读某一天的行（默认今天）。坏行跳过，绝不抛 */
   function readDay(ms = now()) {
     const out = []
-    let text = ''
-    try { text = fs.readFileSync(fileOf(ms), 'utf8') } catch { return out }
+    const file = fileOf(ms)
+    let text, version, cacheable
+    try {
+      const stat = fs.statSync(file, { bigint: true })
+      version = versionOf(stat)
+      const cached = days.get(file)
+      if (cached?.version === version) return cached.rows.map(row => ({ ...row }))
+      days.delete(file)
+      text = fs.readFileSync(file, 'utf8')
+      cacheable = stat.size <= cacheLimit
+    } catch { days.delete(file); return out }
     for (const line of text.split('\n')) {
       const s = line.trim()
       if (!s) continue
       try {
         const row = JSON.parse(s)
-        if (row && typeof row === 'object' && Number.isFinite(Number(row.ts))) out.push(row)
+        if (row && typeof row === 'object' && Number.isFinite(Number(row.ts))) {
+          out.push(row)
+          // Only cache scalar rows so callers can safely edit their own copies.
+          if (cacheable && Object.values(row).some(value => value && typeof value === 'object')) cacheable = false
+        }
       } catch { /* 坏行跳过 */ }
+    }
+    if (cacheable) {
+      if (days.size >= 2) days.delete(days.keys().next().value)
+      days.set(file, { version, rows: out.map(row => ({ ...row })) })
     }
     return out
   }
