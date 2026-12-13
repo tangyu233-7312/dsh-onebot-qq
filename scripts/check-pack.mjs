@@ -84,11 +84,14 @@ const REQUIRED = [
   'sidecar/stop.bat',
 ]
 
-const npmCmd = IS_WIN ? 'npm.cmd' : 'npm'
-const run = spawnSync(npmCmd, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+const packArgs = ['pack', '--dry-run', '--json', '--ignore-scripts']
+const npmCli = process.env.npm_execpath
+const viaNode = npmCli && path.basename(npmCli) === 'npm-cli.js'
+const command = viaNode ? process.execPath : IS_WIN ? 'npm.cmd pack --dry-run --json --ignore-scripts' : 'npm'
+const run = spawnSync(command, viaNode ? [npmCli, ...packArgs] : IS_WIN ? [] : packArgs, {
   cwd: ROOT,
   encoding: 'utf8',
-  shell: IS_WIN,
+  shell: IS_WIN && !viaNode,
   env: { ...process.env, npm_config_loglevel: 'error' },
 })
 

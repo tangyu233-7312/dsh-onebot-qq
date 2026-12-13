@@ -17,8 +17,6 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
     const api = safe(() => kernel?.shared?.longMemory, null)
     if (!api) return { ok: false, error: '长期记忆插件没加载（到「子插件」页看看有没有加载失败）' }
     const id = toStr(payload.id)
-    // ⚠️ 展开顺序不能反：`{ ok:true, ...status }` 会被 status 里的同名键覆盖成 undefined 之外的值吗？
-    // 不会覆盖 ok（status 没有 ok 键），但会让 ok 出现在对象中间；更稳妥的写法是「先展开、后置 ok」。
     if (op === 'status') return { ...safe(() => api.status(), {}), ok: true }
     if (op === 'list') {
       const kw = toStr(payload.q).toLowerCase()
@@ -132,7 +130,6 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
     if (op === 'import') {
       const text = String(payload.text || '')
       if (!text.trim()) throw new Error('导入内容为空')
-      api.store.backupBook?.('import')
       const r = api.store.importJson(text)
       return { ok: true, ...r, message: `导入 ${r.added} 条` + (r.skipped?.length ? `，跳过 ${r.skipped.length} 条` : '') }
     }

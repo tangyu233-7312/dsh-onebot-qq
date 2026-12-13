@@ -340,12 +340,10 @@ const baseCfg = (extra = {}) => ({
   },
 })
 
-/** 起一个内核 + 假接口，返回常用句柄。 */
-async function boot(t, { plugin = {}, fetchImpl = null } = {}) {
+async function boot(t, { plugin = {} } = {}) {
   const h = await bootKernel({ config: baseCfg(plugin) })
   const lm = h.kernel.shared.longMemory
   if (!lm) throw new Error('longMemory 共享槽未注册（插件没加载？）')
-  if (fetchImpl) lm.organizer.setFetch?.(fetchImpl)
   t.after(() => h.dispose())
   return { h, lm }
 }

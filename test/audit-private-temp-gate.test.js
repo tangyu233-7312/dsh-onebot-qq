@@ -9,9 +9,6 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 
 import { normalizeEvent, buildPromptText } from '../kernel/format.js'
 import { renderPromptText } from '../kernel/prompt-texts.js'

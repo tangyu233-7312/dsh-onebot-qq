@@ -4,11 +4,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 const root = new URL('../', import.meta.url)
-const files = fs.readdirSync(new URL('test/', root)).filter(name => name.endsWith('.test.js')).sort()
+const available = fs.readdirSync(new URL('test/', root)).filter(name => name.endsWith('.test.js')).sort()
+const args = process.argv.slice(2)
+const selected = args.filter(arg => !arg.startsWith('-') && /\.test\.js$/.test(arg))
+const files = selected.length ? [...new Set(selected.map(arg => arg.replace(/^(?:\.\/)?test\//, '').replace(/^test\\/, '')))] : available
+const missing = files.filter(file => !available.includes(file))
+if (missing.length) {
+  console.error(`[test] 没有找到测试文件：${missing.join('、')}`)
+  process.exit(1)
+}
 let runDir
 try {
   runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-test-run-'))
-  const result = spawnSync(process.execPath, ['--test', ...process.argv.slice(2), ...files.map(name => 'test/' + name)], {
+  const result = spawnSync(process.execPath, ['--test', ...args.filter(arg => !selected.includes(arg)), ...files.map(name => 'test/' + name)], {
     cwd: root, stdio: 'inherit',
     env: { ...process.env, TEMP: runDir, TMP: runDir, TMPDIR: runDir },
   })

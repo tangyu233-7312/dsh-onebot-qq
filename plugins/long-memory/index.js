@@ -700,11 +700,9 @@ export default {
       },
       resolvedRows: () => resolveDeadlines(store.all(), bot.shared.alarms),
       store,
-      organizer,
       recall,
       scopeAllowed,
       decayOpts,
-      sweep: sweepForgotten,
       status() {
         const cfg = cfgOf()
         const all = store.all()
@@ -755,7 +753,7 @@ export default {
         }
       },
       /** 控制台「预览」：不落库地抽一次，看模型会记成什么。 */
-      async preview({ scope = '', limit = 60 } = {}) {
+      async preview({ scope = '' } = {}) {
         const target = String(scope || '').trim()
         if (!target) throw new Error('预览需要指定会话（scope，如 private:123456）')
         // 预览不看旧水位：那批消息可能早就整理过了，但用户就是想看“现在会记成什么”

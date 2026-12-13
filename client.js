@@ -45,7 +45,6 @@ window.__ModuleLoader__.load({
 			btnOff: { opacity: .45, cursor: 'not-allowed' },
 			// 标签页（页内切换，不占设置左侧导航）
 			tabOn: { padding: '6px 12px', borderRadius: 5, border: 0, background: '#295cad', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 },
-			pgroup: { fontSize: 12, opacity: .65, marginTop: 10, marginBottom: 2, borderTop: '1px solid rgba(127,127,127,.18)', paddingTop: 8 },
 		}
 		const styles = `
 		.qq-console {
@@ -1707,7 +1706,7 @@ window.__ModuleLoader__.load({
 		 * 渲染逻辑完全不同；硬塞进旧组件只会让两边都变难读。旧页在新插件跑通后整体移除。
 		 */
 		function LongMemoryTab(props) {
-		  const { ctx, schema, msg, tip, setTip } = props
+		  const { ctx, schema, tip, setTip } = props
 		  const { useState, useEffect, useCallback } = react
 		  const call = useCallback((payload) => ctx.connection.rpc.call(CHANNEL, 'mem', payload ?? {}), [ctx])
 
@@ -1759,10 +1758,7 @@ window.__ModuleLoader__.load({
 		    return act('保存记忆', patch, async () => { setEditDraft(null); setDetail(null); await loadList(); await loadStatus() })
 		  }
 
-		  // 取数的两道保险（2026-11-10：卡片显示「一条记忆 / 未配置 / 还没跑过」但「测试接口 ✓」，
-		  // 说明这一页的 call 没真正拿到返回值 —— 要么宿主包了一层 {ok:true,value}，要么根本没调成）。
-		  //  ① 兼容两种形状：{ok, ...} 直接当数据；{ok, value:{...}} 取 value。
-		  //  ② 每次调用都记一句结果并显示在卡片上，不再静默。
+		  // 兼容宿主直接返回结果和包装为 { ok, value } 两种形式。
 		  const unwrap = (r) => {
 		    if (!r || typeof r !== 'object') return r
 		    if (r.ok === false) return r
@@ -1794,9 +1790,7 @@ window.__ModuleLoader__.load({
 		    } finally { if (id === requestId.current) setListPending(false) }
 		  }, [call, q, scopeFilter, memoryView])
 
-		  // 操作后刷新：先状态卡，再列表。别直接把 loadList 当 act 的回调传 ——
-		  // act 会把操作结果 r 作为第一个参数传进去，而 loadList 的第一个参数是搜索词，
-		  // 结果 q 变成 "[object Object]"，列表被筛空（2026-11-30 彻底删除后复现）。
+		  // act 会传入操作结果，不能直接用接收搜索词的 loadList 作回调。
 		  const refreshAll = async () => { await Promise.all([loadStatus(), loadList(q, scopeFilter, memoryView, list?.page || 0)]) }
 
 		  useEffect(() => { loadStatus(); loadList() }, []) // 只在挂载时拉一次

@@ -214,7 +214,6 @@ export function createOrganizer({
   llmOf = () => null, sessionIdOf = () => '',
 }) {
   let running = null
-  let lastRun = null
   const scopeRuns = new Map()
 
   const num = (v, d, min, max) => {
@@ -264,14 +263,13 @@ export function createOrganizer({
     const cfg = cfgOf() || {}
     const minNew = num(cfg.minNewMessages, 8, 0, 500)
     const maxMsgs = num(cfg.maxMessagesPerRound, 120, 10, 2000)
-    const maxChars = num(cfg.maxCharsPerRound, 6000, 500, 60000)
     const due = []
     const seen = new Set()
     // 已付出模型调用的结果优先恢复，不受本轮新消息门槛或原留档是否仍在窗口里影响。
     for (const scope of store.pendingOrganizeScopes()) {
       if (!scopeAllowed(scope)) continue
       seen.add(scope)
-      due.push({ scope, rows: [], chars: 0, pending: true })
+      due.push(scope)
     }
     for (const tag of scopesOf(cfg)) {
       for (const scope of expandScope(tag)) {
@@ -283,10 +281,9 @@ export function createOrganizer({
         const rows = readArchiveLines(file, { limit: maxMsgs + 50 })
         const fresh = pendingRows(rows, wm)
         const human = fresh.filter((r) => r.dir !== 'out' && String(r.text || '').trim())
-        const chars = toTranscript(fresh, { maxChars }).length
         if (!force && human.length < minNew) continue
         if (!fresh.length) continue
-        due.push({ scope, rows: fresh.slice(-maxMsgs), chars })
+        due.push(scope)
       }
     }
     return due
@@ -483,13 +480,13 @@ export function createOrganizer({
       if (flushArchive) await flushArchive()
       const due = dueScopes({ force })
       const result = { at: t0, reason, scopes: due.length, added: 0, failed: [], skipped: [] }
-      for (const d of due) {
+      for (const scope of due) {
         try {
-          const r = await organizeOne({ scope: d.scope })
+          const r = await organizeOne({ scope })
           if (r.ok) result.added += Number(r.added) || 0
-          else result.failed.push({ scope: d.scope, code: r.code, reason: r.reason })
+          else result.failed.push({ scope, code: r.code, reason: r.reason })
         } catch (e) {
-          result.failed.push({ scope: d.scope, code: 'exception', reason: String(e?.message || e) })
+          result.failed.push({ scope, code: 'exception', reason: String(e?.message || e) })
         }
       }
       result.ms = Date.now() - t0
@@ -499,7 +496,6 @@ export function createOrganizer({
           error: result.failed.length ? `${result.failed[0].scope}: ${result.failed[0].reason}` : '',
         })
       }
-      lastRun = result
       if (due.length) log(`[long-memory] 整理一轮：${result.scopes} 个会话，新增 ${result.added} 条，失败 ${result.failed.length}`)
       return result
     })().finally(() => { running = null })
@@ -509,10 +505,6 @@ export function createOrganizer({
   return {
     run,
     organizeOne,
-    scopesOf,
-    scopeAllowed,
-    dueScopes,
     isRunning: () => Boolean(running),
-    lastRun: () => lastRun,
   }
 }

@@ -8,6 +8,9 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createStore } from '../plugins/long-memory/store.js'
 
 import { bootKernel, ADMIN_QQ } from './helpers.mjs'
 import { createAdminEndpoints } from '../admin/endpoints.js'
@@ -27,7 +30,7 @@ test('schema：「记忆」页控件齐全，扁平 key，Key 不回显', async 
   assert.ok(mine.length >= 20, `控件数=${mine.length}`)
   for (const c of mine) assert.match(c.key, /^long-memory\.[A-Za-z0-9]+$/, `key 要是扁平段：${c.key}`)
   const keys = mine.map((c) => c.field)
-  for (const want of ['privateAll', 'privateInclude', 'groupsMode', 'groupsInclude', 'llmBaseUrl', 'llmApiKey', 'llmModel', 'orgainzePrompt'.replace('orgainze', 'organize'), 'topK', 'graceDays']) {
+  for (const want of ['privateAll', 'privateInclude', 'groupsMode', 'groupsInclude', 'llmBaseUrl', 'llmApiKey', 'llmModel', 'organizePrompt', 'topK', 'graceDays']) {
     assert.ok(keys.includes(want), `缺少控件 ${want}`)
   }
   const secret = mine.find((c) => c.field === 'llmApiKey')
@@ -125,15 +128,31 @@ test('mem.edit：控制台能改正文、标签和类型字段，并拒绝越界
   assert.equal(sameScope.ok, true)
 })
 
-test('mem：purge 先备份；organize 要 confirm；没配接口时 organize 如实失败', async (t) => {
+test('记忆导入和彻底删除前保存原记录，备份失败时两种操作都停止', async t => {
   const { api, lm } = await boot(t)
   const scope = `private:${ADMIN_QQ}`
-  const add = lm.store.add({ scope, text: '这条要被彻底删除', importance: 0.5 })
-  const p = await api.handle('mem', { op: 'purge', id: add.id })
-  assert.equal(p.ok, true)
-  assert.equal(lm.store.get(add.id), null)
-  const files = lm.store.files()
-  assert.ok(files.some((f) => f.name === '.revisions'), '彻底删除前要落备份目录')
+  const { dir } = lm.store
+  const { id } = lm.store.add({ scope, text: '原记录' })
+  const revisions = path.join(dir, '.revisions')
+  const payloads = [{ op: 'import', text: JSON.stringify([{ scope, text: '新增记录' }]) }, { op: 'purge', id }]
+  const blocker = fs.openSync(revisions, 'wx')
+  fs.closeSync(blocker)
+  for (const payload of payloads) {
+    const result = await api.handle('mem', payload)
+    assert.equal(result.ok, false)
+    assert.match(result.error, /备份/)
+    assert.deepEqual(createStore({ dir }).all().map(m => m.text), ['原记录'])
+  }
+  fs.unlinkSync(revisions)
+  for (const payload of payloads) assert.equal((await api.handle('mem', payload)).ok, true)
+  const copies = fs.readdirSync(revisions).map(file => JSON.parse(fs.readFileSync(path.join(revisions, file), 'utf8')))
+  assert.deepEqual(copies.find(b => b.tag === 'import').memories.map(m => m.text), ['原记录'])
+  assert.deepEqual(copies.find(b => b.tag === 'purge').memories.map(m => m.text), ['原记录', '新增记录'])
+  assert.deepEqual(createStore({ dir }).all().map(m => m.text), ['新增记录'])
+})
+
+test('mem：整理须确认，没配接口时测试如实失败', async (t) => {
+  const { api } = await boot(t)
 
   const noConfirm = await api.handle('mem', { op: 'organize' })
   assert.equal(noConfirm.ok, false, '没 confirm 不许花 token')

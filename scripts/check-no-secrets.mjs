@@ -196,8 +196,13 @@ const LINE_RULES = [
   },
   {
     name: 'private-path:C:\\Users',
-    re: /C:\\Users\\(?!(?:<|%|你的|YOUR|USER|user|username|用户名)[^\\\s]*)[A-Za-z0-9._-]+/g,
+    re: /[a-z]:[\\/]+Users[\\/]+(?!(?:你的|YOUR|USER|用户名|TestOwner(?=[\\/]|['"\s]|$)))[\p{L}0-9._-]+/giu,
     message: '疑似真实 Windows 用户目录，请改用 C:\\... 或 %USERPROFILE% 占位',
+  },
+  {
+    name: 'private-path:home',
+    re: /\/(?:home|Users)\/(?!(?:YOUR|USER|用户名|testowner)(?:\/|['"\s]|$))[\p{L}0-9._-]+\//giu,
+    message: '疑似真实用户主目录，请改用占位路径',
   },
   {
     name: 'credential:sk-',

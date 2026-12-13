@@ -17,7 +17,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { stripBom, writeJsonFileSync, backupFileSync } from '../../platform/atomic.js'
+import { stripBom, writeJsonFileSync } from '../../platform/atomic.js'
 import { ensureDir } from '../../platform/paths.js'
 
 const EVENT_FILE = 'memories.jsonl'
@@ -438,7 +438,9 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
 
   // 先回收旧事件流（体积回收），再写快照：顺序反了会把“被压缩掉的字节数”当成回放起点，快照之后的事件就丢了。
   function saveNow() {
-    try { compactImpl() } catch (e) { log.warn?.(`[long-memory] 压缩失败（不影响读写）: ${e?.message || e}`) }
+    const result = compactImpl()
+    if (!result.ok) log.warn?.(`[long-memory] 压缩失败：${result.error}`)
+    if (result.compacted) return
     snapshot()
   }
 
@@ -446,8 +448,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
   function compactImpl() {
     if (events < maxEventsBeforeCompact) return { ok: true, compacted: false }
     try {
-      if (appendUncertain) { syncFile(eventFile); replayFrom(replayOffset); appendUncertain = false }
-      backupImpl('compact')
+      backupBook('compact')
       // 先把当前视图 → 新的 jsonl（一记忆一行 add），再写快照指向它的末尾
       const tmp = path.join(root, `${EVENT_FILE}.tmp-${process.pid}`)
       const nextLogId = randomUUID()
@@ -475,23 +476,24 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     }
   }
 
-  /** 硬删前的整库备份（`.revisions/book-<时间戳>.json`，最多留 KEEP_REVISIONS 份）。 */
-  function backupImpl(tag = 'manual') {
+  /** 变更前写入独立备份。即使同一毫秒内连续操作也要保留不同版本。 */
+  function backupBook(tag) {
     try {
+      if (appendUncertain) { syncFile(eventFile); replayFrom(replayOffset); appendUncertain = false }
       ensureDir(revDir)
       const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17)
-      writeJsonFileSync(path.join(revDir, `book-${ts}.json`), {
+      const name = `book-${ts}-${randomUUID()}.json`
+      writeJsonFileSync(path.join(revDir, name), {
         tag, savedAt: Date.now(), memories: [...view.values()].map((r) => r.memory), watermarks,
       })
-      const files = fs.readdirSync(revDir).filter((n) => n.startsWith('book-')).sort()
-      while (files.length > KEEP_REVISIONS) {
+      const files = fs.readdirSync(revDir).filter(n => n !== name && /^book-\d{17}(?:-[a-f0-9-]{36})?\.json$/.test(n)).sort()
+      while (files.length >= KEEP_REVISIONS) {
         const f = files.shift()
         try { fs.unlinkSync(path.join(revDir, f)) } catch { /* ignore */ }
       }
-      return true
     } catch (e) {
-      try { log.warn?.(`[long-memory] 备份失败: ${e.message}`) } catch { /* ignore */ }
-      return false
+      log.warn?.(`[long-memory] 备份失败: ${e.message}`)
+      throw new Error('无法创建记忆备份，已停止操作。请检查记忆目录的写入权限和剩余空间。')
     }
   }
 
@@ -499,16 +501,13 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     dir: root,
     /** 当前全部条目（含已遗忘；含内部 recall 状态）。返回浅拷贝，别改内部对象。 */
     all() {
-      return [...view.values()].map((r) => ({ ...r.memory, _recallAt: r.recallAt, _recallCount: r.recallCount }))
+      return [...view.values()].map(r => ({ ...r.memory }))
     },
     get(id) {
       const r = view.get(String(id))
-      return r ? { ...r.memory, _recallAt: r.recallAt, _recallCount: r.recallCount } : null
+      return r ? { ...r.memory } : null
     },
-    size(predicate) {
-      const rows = [...view.values()].map((r) => r.memory)
-      return typeof predicate === 'function' ? rows.filter(predicate).length : rows.length
-    },
+    size() { return view.size },
 
     /**
      * 新增一条记忆。同作用域内“文本几乎一样”的视为重复 → 合并（提高重要性、补标签），返回 {merged:true}。
@@ -728,7 +727,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     /** 硬删一条（控制台 purge）：先备份库，再追加 purge 事件。 */
     purge(id) {
       if (!view.has(String(id))) return false
-      backupImpl('purge')
+      backupBook('purge')
       const ev = { op: 'purge', id: String(id), at: Date.now() }
       append(ev); applyEvent(ev)
       try { saveNow() } catch { /* 快照失败不影响事件流 */ }
@@ -762,7 +761,6 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     /** 当前视图落成快照（按需调用：写完一轮整理后）。 */
     save() { saveNow() },
 
-    /** 硬删前的整库备份（`.revisions/book-<时间戳>.json`，最多留 KEEP_REVISIONS 份）。 */
     /** 导出（md / json）文本。 */
     exportText(format = 'md') {
       const rows = [...view.values()].map((r) => r.memory).filter((m) => String(m.text || '').trim())
@@ -787,6 +785,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       let list = []
       try { list = JSON.parse(String(text || '')) } catch { throw new Error('导入内容不是合法 JSON') }
       if (!Array.isArray(list)) throw new Error('导入内容必须是记忆数组')
+      if (list.length) backupBook('import')
       let added = 0
       const skipped = []
       for (const m of list) {
@@ -807,20 +806,6 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       return { memory: r.memory, recallAt: r.recallAt, recallCount: r.recallCount }
     },
 
-    /** `.bak` 风格的整库备份（换配置/换作用域前手动置位用）。 */
-    backupFile(tag = 'bak') {
-      try { return backupFileSync(snapFile, tag) } catch { return '' }
-    },
-
-    /** 测试/控制台用：当前目录下有哪些文件。 */
-    files() {
-      try {
-        return fs.readdirSync(root).map((n) => {
-          const st = fs.statSync(path.join(root, n))
-          return { name: n, bytes: st.isFile() ? st.size : 0, isDir: st.isDirectory() }
-        })
-      } catch { return [] }
-    },
   }
 
   // 导出前统一把 api 交回去：方法之间不互相 `this.xxx` 调用，避免解构后静默失效。
