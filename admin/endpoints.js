@@ -844,6 +844,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       },
       groupList,
       recentReplies: kernel.replyTrace?.snapshot() || [],
+      mediaJobs: [...(kernel.shared?.drawJobs?.() || []), ...(kernel.shared?.watchJobs?.() || [])].sort((a, b) => b.at - a.at),
       chatArchive: kernel.archive?.status?.(),
       freeTime: kernel.awake?.dashboard?.(),
       persona,

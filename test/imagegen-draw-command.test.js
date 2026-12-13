@@ -134,12 +134,23 @@ test('DRAW-3 私聊不需要 @', async (t) => {
   const station = await fakeStation()
   t.after(() => station.close())
   const h = await boot(t, station)
+  h.kernel.onebot.friendList = async () => [{ user_id: MEMBER_QQ }]
 
   await emitRaw(h.kernel, privateEvent({ text: '/draw 猫', userId: MEMBER_QQ }))
 
   assert.equal(gens(station).length, 1)
   assert.equal(medias(h).length, 1)
   assert.equal(h.ctx._prompts.length, 0)
+})
+
+test('私聊门禁在生成期间确认不是好友，成品和失败提示均不再发出', async t => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station)
+  await emitRaw(h.kernel, privateEvent({ text: '/draw 花', userId: MEMBER_QQ }))
+  assert.equal(gens(station).length, 1)
+  assert.equal(medias(h).length, 0)
+  assert.equal(h.sent.length, 1, '只有生成开始前的回执')
 })
 
 test('DRAW-4 附图 → 图生图（/images/edits，multipart 里一张图）', async (t) => {

@@ -27,6 +27,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createWatchHistory } from './history.js'
+import { createMediaJobs } from '../../kernel/media-jobs.js'
 import { isInsidePath } from '../../platform/paths.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 
@@ -490,6 +491,7 @@ export default {
     const scopeOptions = (closed = false) => ({ externalTools: { names: ['web_search', 'web_fetch'], maxCalls: researchLimit() }, closed })
     const history = createWatchHistory({ dataDir, dsh, selfLog: bot.selfLog, log })
     let running = false
+    const jobs = createMediaJobs(bot, 'watch')
     let timer = null
     let cleanupTimer = null
     let nextCleanupAt = 0
@@ -739,7 +741,7 @@ export default {
      *     · 宽限期过了仍然没有 → 才算它这轮没交。
      * @returns {Promise<{timeout:boolean, got:object|null}>}
      */
-    function promptAndWait(sessionId, text, imageParts, timeoutMs) {
+    function promptAndWait(sessionId, text, imageParts, timeoutMs, signal) {
       return new Promise((resolve) => {
         const POLL_MS = 300
         const started = now()
@@ -761,6 +763,7 @@ export default {
           return finish({ timeout: false, got: null, error: String(e?.message || e) })
         }
         ticker = setInterval(() => {
+          if (signal?.aborted) return finish({ cancelled: true })
           if (pending) return finish({ timeout: false, got: pending })
           const t = now()
           const graceMs = Math.max(0, num(cfg().reportGraceSec, 20)) * 1000
@@ -826,7 +829,8 @@ export default {
     }
 
     // ── 一次完整的「自己看视频」 ─────────────────────────────
-    async function runOnce(reason, trigger = 'timer') {
+    async function runOnce(reason, trigger = 'timer', job) {
+      const signal = job?.signal
       if (running) return { skipped: 'running' }
       running = true
       pending = null
@@ -838,11 +842,12 @@ export default {
         let video = null
         let data = null
         for (let i = 0; i < maxTries; i += 1) {
-          const cand = await pickVideo(st, tried)
+          const cand = await pickVideo(st, tried, { signal })
           if (!cand) break
           const candidateUrl = 'https://www.bilibili.com/video/' + cand.bvid
           log.info('[看视频的地方] 挑中 ' + cand.bvid + '「' + cand.title.slice(0, 30) + '」（' + reason + '，第 ' + (i + 1) + ' 次）')
-          const got = await readViaSidecar(candidateUrl)
+          const got = await readViaSidecar(candidateUrl, signal)
+          signal?.throwIfAborted()
           if (got.ok) { video = cand; data = got; break }
           log.warn('[看视频的地方] 看不成 ' + cand.bvid + ': ' + (got.code || '') + ' ' + (got.error || '') + ' —— 换一个')
           tried.add(cand.bvid)
@@ -876,7 +881,9 @@ export default {
         await history.importLegacy()
         const id = crypto.randomUUID()
         const kept = keepFrames(video.bvid, data.frames, id)
+        signal?.throwIfAborted()
         const sessionId = await ensureSession(id, video)
+        signal?.throwIfAborted()
         const subtitles = subtitleOf(data)
         log.info('[看视频的地方] 字幕状态=' + subtitles.subtitleStatus + ' 字数=' + (subtitles.subtitle?.chars || 0))
         const row = { id, ts: now(), bvid: video.bvid, title: video.title, channel: trigger, sessionId,
@@ -888,7 +895,12 @@ export default {
           buildPrompt(video, durSec ? mmss(durSec) : '', subtitles),
           imageParts,
           Math.max(1, num(cfg().turnTimeoutMinutes, 8)) * 60000,
+          signal,
         )
+        if (signal?.aborted) {
+          history.put({ ...row, status: 'cancelled', sent: false })
+          return { ok: false, cancelled: true }
+        }
 
         // 标记「看过」：不管它写没写，视频是真的看了，避免下次又挑同一条
         st.seen = { ...(st.seen || {}), [video.bvid]: now() }
@@ -969,7 +981,8 @@ export default {
           log.info('[看视频的地方] 目标私聊临时安静，保留感想，不主动投递')
           return { ok: true, sent: false, reason: 'paused' }
         }
-        await bot.deliver(to, text, autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {})
+        job?.sending()
+        await bot.deliver(to, text, job?.delivery ?? (autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {}))
         history.put({ ...row, sent: true })
         if (autonomous && cfg().sendTitle !== false && pluginOn()) {
           bot.shared.recordPublicVideo?.({ bvid: video.bvid, title: video.title, channel: trigger })
@@ -979,6 +992,7 @@ export default {
         log.info('[看视频的地方] 已发给 ' + to + '：' + video.bvid + '（' + got.thought.length + ' 字）')
         return { ok: true, sent: true, to, bvid: video.bvid }
       } catch (e) {
+        if (signal?.aborted) return { ok: false, cancelled: true }
         log.error('[看视频的地方] 本轮失败: ' + (e?.stack || e?.message || e))
         // 记一次，避免失败后每 60 秒重试一次刷日志（几条路各记各的）
         if (trigger === 'self') st.chatLastAt = now()
@@ -1339,11 +1353,15 @@ export default {
 
         // 不 await：看一个视频要下载 + 抽帧 + 写感想，几十秒到几分钟，
         // 让工具立刻返回，这一轮先把话说完，看完的感想会另外发过来
-        runOnce(channel === 'self' ? '它自己起的念头' : '主人叫它看', channel)
+        const job = channel === 'master' && turn?.chatKey && turn.sessionId && Number(turn.senderQq)
+          ? jobs.begin(turn, masterTarget()) : null
+        runOnce(channel === 'self' ? '它自己起的念头' : '主人叫它看', channel, job)
+          .then(value => job?.finish(value))
           .catch((e) => log.error('[看视频的地方] 对话触发失败: ' + (e?.message || e)))
         return {
           ok: true,
           channel,
+          ...(job ? { accepted: true, taskId: job.id } : {}),
           message: channel === 'self'
             ? '我去翻翻，看完了把看到的东西发给你'
             : '好，我这就去看，看完跟你说看到了什么',

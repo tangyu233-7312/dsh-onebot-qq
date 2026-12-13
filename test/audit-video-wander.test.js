@@ -141,6 +141,7 @@ function setup(over = {}) {
     // 默认给 null = 主人叫的（不占额度）；要测 self 通道就在 over.turnCtx 里传 { _wakeKind: 'proactive' }
     currentTurn() { return over.turnCtx || null },
     registerTool(name, def) { tools[name] = def },
+    registerCommand(name, def) { (shared.commands ??= {})[name] = def },
     selfLog: {
       append: (e) => selfLogRows.push({ ...e, ts: e.ts || Date.now(), at: e.at || '12:00' }),
       // 假的流水账：watch_read 用它按天读（真实现按天分文件，测试只关心过滤逻辑）
@@ -331,6 +332,24 @@ test('两段式提交：先回话、后调工具，也能收到（线上真实�
     assert.equal(r.ok, true, 'turn 结束后才调的工具也要能收到')
     assert.equal(s.delivered.length, 1)
     assert.ok(s.delivered[0].text.includes('街道'))
+  } finally { s.restore() }
+})
+
+test('watch_video：任务号只允许原会话请求者取消，取消不再交感想', async () => {
+  const turnCtx = { chatKey: 'private:10001', sessionId: 'normal', senderQq: 10001 }
+  const s = setup({ turnCtx, cfg: { enabled: true } })
+  try {
+    const r = await s.tools.watch_video.execute({}, { agent: { session: { id: 'normal' } } })
+    assert.ok(r.taskId)
+    const cancel = (chatKey, qq) => s.shared.commands.cancel_watch.handler({ chatKey, sender: { qq } }, [r.taskId])
+    await cancel('group:12345', 10001)
+    await cancel(turnCtx.chatKey, 10002)
+    assert.equal(s.shared.watchJobs()[0].state, '进行中')
+    await cancel(turnCtx.chatKey, 10001)
+    assert.equal(s.shared.watchJobs()[0].state, '已取消')
+    for (let i = 0; i < 40 && s.shared.videoWanderStatus().running; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(s.shared.videoWanderStatus().running, false)
+    assert.equal(s.delivered.length, 3)
   } finally { s.restore() }
 })
 

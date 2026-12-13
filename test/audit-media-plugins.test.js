@@ -232,6 +232,35 @@ test('imagegen 参考图白名单：白名单外的本地图在请求上游前�
   assert.equal(calls.length, 0, '白名单外参考图不打上游')
 })
 
+test('后台生图立即返回并保持忙碌锁，只有原聊天和有效请求可以收图', async t => {
+  for (const action of ['完成', '取消', '重置']) await t.test(action, async st => {
+    const h = await bootImagegen(st, { credentials: { gptImage: { baseUrl: 'https://example.invalid/v1', apiKey: 'REPLACE_ME', model: 'test' } } })
+    const pending = Promise.withResolvers()
+    const calls = installFetchMock(st, () => pending.promise)
+    await emitRaw(h.kernel, groupAtEvent({ text: '请画一朵花', messageId: 818 }))
+    const request = await waitFor(() => h.ctx._prompts[0])
+    const session = { id: request.sessionId }
+    h.ctx.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+    h.ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: request.requestId } } })
+    const target = `group:${GROUP_ID}`
+    const draw = () => h.ctx.dispatchTool('mcp__qq__generate_image', { prompt: '一朵花', target, background: true }, { agent: { session } })
+    const result = await draw()
+    assert.equal(result.accepted, true)
+    assert.equal((await draw()).busy, true)
+    await waitFor(() => calls.length === 1)
+    const status = () => h.kernel.shared.drawJobs()[0].state
+    await emitRaw(h.kernel, groupAtEvent({ userId: 345678, text: `/cancel_draw ${result.taskId}`, messageId: 819 }))
+    assert.equal(status(), '进行中')
+    if (action === '取消') await emitRaw(h.kernel, groupAtEvent({ text: '不用画了', messageId: 820 }))
+    if (action === '重置') h.kernel.dsh.sessions.delete(target)
+    pending.resolve(jsonResponse({ data: [{ b64_json: PNG_B64 }] }))
+    await waitFor(() => !['进行中', '发送中'].includes(status()))
+    assert.equal(h.sent.filter(row => row.kind === 'media').length, action === '完成' ? 1 : 0)
+    assert.equal(calls.length, 1)
+    if (action === '取消') assert.equal(status(), '已取消')
+  })
+})
+
 test('imagegen 成功生成 → 发到会话；冷却内第二次返回 blocked（不生成、不排队、不重试）', async (t) => {
   const h = await bootImagegen(t, {
     imagegen: { cooldownMs: 60, ackCooldownMs: 30 },

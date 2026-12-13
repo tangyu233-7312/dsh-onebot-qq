@@ -568,14 +568,22 @@ export async function apply(ctx, bundleConfig = {}) {
     const chatKey = String(turnCtx?.chatKey || '')
     const sid = String(turnCtx?.sessionId || '')
     const to = String(target || '')
-    if (!chatKey || to !== chatKey) return { ok: false, reason: '任务只能回到原聊天' }
-    if (!sid || dsh.sessions.get(chatKey) !== sid) return { ok: false, reason: '原 DSH 会话已重置或解绑' }
+    const job = turnCtx?._mediaJob
+    const video = job?.kind === 'watch'
+    if (!chatKey || (video ? to !== job.target || !/^private:\d+$/.test(to) : to !== chatKey)) return { ok: false, reason: '任务投递目标已变化' }
+    const bound = () => (!sid ? job?.command === true : true) && (dsh.sessions.get(chatKey) || '') === sid
+    if (!bound()) return { ok: false, reason: '原 DSH 会话已重置或解绑' }
     if (turnCtx.awakeEpoch && !awake.current(turnCtx)) return { ok: false, reason: '自由时间已结束' }
     const match = /^(group|private):(\d{1,12})$/.exec(chatKey)
     const requesterQq = Number(turnCtx.senderQq) || 0
     if (!match || requesterQq <= 0) return { ok: false, reason: '原聊天或请求者身份无效' }
     const voice = discovered.find(entry => entry.id === 'voice')
-    if (runtime.plugins?.voice === false || voice?.cfg?.singEnabled !== true || !allowedInGroup(to, 'sing')) {
+    if (job) {
+      const id = video ? 'video-wander' : 'imagegen'
+      const plugin = discovered.find(entry => entry.id === id)
+      if (!plugin || plugin.disabled || plugin.cfg?.enabled === false || runtime.plugins?.[id] === false || job.signal.aborted
+        || (!video && !allowedInGroup(to, 'image'))) return { ok: false, reason: '媒体任务已关闭' }
+    } else if (runtime.plugins?.voice === false || voice?.cfg?.singEnabled !== true || !allowedInGroup(to, 'sing')) {
       return { ok: false, reason: '唱歌功能已关闭' }
     }
     const isGroup = match[1] === 'group'
@@ -590,6 +598,7 @@ export async function apply(ctx, bundleConfig = {}) {
       }
       if (ev.stopped) return { ok: false, reason: ev.stopReason || '当前消息门禁已拦截' }
     }
+    if (!bound() || job?.signal.aborted) return { ok: false, reason: '原会话或任务已失效' }
     return { ok: true }
   }
   const deliver = createDeliver({

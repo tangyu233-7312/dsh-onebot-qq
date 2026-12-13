@@ -34,6 +34,7 @@ import { cqImage } from '../../platform/cq-file.js'
 import { atomicWriteFileSync } from '../../platform/atomic.js'
 import { DEFAULT_OPTIMIZE_PROMPT, refinePrompt } from './prompt-refine.js'
 import { registerDrawCommand } from './draw-command.js'
+import { createMediaJobs } from '../../kernel/media-jobs.js'
 import { nativeGenerate, probeNative, listNativeModels } from './native.js'
 import { saveBuf, fetchWithTimeout, fetchJsonOrThrow, LOCAL_SIZE_MAP } from './local-runtime.js'
 
@@ -484,13 +485,14 @@ export function summarizeTierFailures(fails) {
  * **不换站、不重复计费**（`noFallback`）。
  * 注意：**生成超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费。
  */
-async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierMs, downloadMs, tmp, log }) {
+async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierMs, downloadMs, tmp, log, job }) {
   const fallbackPer = Math.max(5000, Number(perTierMs) || 90000)
   // 总预算 = 每一级各自超时之和（每一级都能轮到自己那份，前面卡住也不会吃光后面）
   const total = tiers.reduce((sum, t) => sum + (Number(t.timeoutMs) || fallbackPer), 0)
   const started = Date.now()
   const fails = []
   for (let i = 0; i < tiers.length; i += 1) {
+    job?.signal.throwIfAborted()
     const left = tiers.length - i
     const remaining = total - (Date.now() - started)
     const budget = allocateTierBudget(remaining, left, Number(tiers[i].timeoutMs) || fallbackPer)
@@ -510,6 +512,7 @@ async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierM
         if (log) log.warn('[生图] 图已生成但下载失败，不再换下一级（避免重复计费）')
         break
       }
+      if (job && !Number(e?.status || e?.statusCode)) break
       if (!shouldFallbackTier(e)) break
     }
   }
@@ -1309,6 +1312,7 @@ export default {
           oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
         },
         target: { type: 'string', description: '会话目标 group:123456 或 private:123456；传了就生成后直接发过去，不传只返回本地文件路径' },
+        background: { type: 'boolean', description: '普通聊天只需发图时建议 true，立即返回任务号，完成后自动投递原聊天。需查看成品、串门、自由时间时不要传。' },
         text: { type: 'string', description: '随图发送的一句说明文字，可选' },
         size: { type: 'string', description: '一般不用传：不传时按图1比例自动选 1K 档（竖 1024x1536 / 横 1536x1024 / 方 1024x1024）；只有要特定比例才传' },
       },
@@ -1318,6 +1322,7 @@ export default {
       },
     }
     bot.registerTool('generate_image', imageTool)
+    const jobs = createMediaJobs(bot, 'draw')
 
     /**
      * /draw 命令与聊天工具共用的入口（2026-12-01）。
@@ -1338,10 +1343,11 @@ export default {
         }
       }
       generating = true
+      let detached = false
       try {
-        return await runGenerateInner(args, opts)
+        return await runGenerateInner(args, { ...opts, detach() { detached = true } })
       } finally {
-        generating = false
+        if (!detached) generating = false
       }
     }
 
@@ -1353,7 +1359,7 @@ export default {
      *   masterBypass  主人：不查冷却、也不刷新全局冷却（不占群友窗口）
      *   skipOptimize  /draw 一律原文直出，不走模型优化
      */
-    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false, sourceTurn = null, signal } = {}) {
+    async function runGenerateInner(args = {}, { fromCommand = false, masterBypass = false, skipOptimize = false, sourceTurn = null, signal, detach } = {}) {
         if (!cfg.enabled) throw new Error('生图功能未启用 (imagegen.enabled=false)')
         const prompt = String(args.prompt ?? '').trim()
         if (!prompt) throw new Error('prompt 不能为空')
@@ -1371,8 +1377,14 @@ export default {
         }
         const rawImgs = asRefList(args.image)
         const caller = sourceTurn || bot.currentTurn?.()
+        const background = !fromCommand && args.background === true
+        if (background && (!canReply || genTarget !== caller?.chatKey || !caller.sessionId || !Number(caller.senderQq)
+          || caller.alarmId || caller.awakeEpoch || caller.wakeKind === 'proactive' || caller.participants?.length > 1)) {
+          return { ok: false, blocked: true, reason: '后台生图仅支持单人请求的当前普通会话，本次未生成。需要成品或串门时请使用同步模式。' }
+        }
+        let job
         const free = !fromCommand && bot.shared?.freeTime?.active(caller) === true
-        const cancelled = () => signal?.aborted || caller?._finished
+        const cancelled = () => (job ? job.signal.aborted : signal?.aborted || caller?._finished)
           || bot.allowedInGroup?.(genTarget || caller?.chatKey, 'image') === false
           || (!fromCommand && caller?.awakeEpoch && bot.shared?.freeTime?.active(caller) !== true)
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消' }
@@ -1445,6 +1457,27 @@ export default {
           const budget = bot.shared.freeTime.claim(turn, 'image')
           if (!budget.ok) return budget
         }
+        if (background || (fromCommand && caller?.senderQq)) job = jobs.begin(caller, genTarget, fromCommand)
+        if (background) {
+          detach()
+          generate().then(job.finish, () => job.finish({ ok: false })).finally(() => { generating = false })
+          return { ok: true, accepted: true, taskId: job.id, note: '已在后台处理，结果会回到当前聊天。不要重复提交。' }
+        }
+        if (!job) return generate()
+        try {
+          const result = await generate()
+          job.finish(result)
+          return result
+        } catch (error) {
+          job.finish({ ok: false })
+          if (fromCommand) {
+            log.warn('[生图] 命令未取得投递确认，不补发')
+            return { ok: false, replied: false }
+          }
+          throw error
+        }
+
+        async function generate() {
         // 先让大模型把需求改写成"能画出来的描述"（可关；失败/超时一律退回原文，绝不打断这次生图）。
         // 放在冷却计数**之前**：这一步失败不该吃掉一次配额 —— 它不花钱画图，只是没拿到更好的提示词。
         // /draw 命令一律跳过（2026-12-01）：用户要的就是"原话直出"，优化那一步正是他要绕开的。
@@ -1458,7 +1491,7 @@ export default {
         //    主人不写：他的生图不该占用/刷新群友的冷却窗口（2026-12-01 用户要求）。
         if (!free && !bypass) lastGenAt = Date.now()
         if (turn) turn.imagegenUsed = (Number(turn.imagegenUsed) || 0) + 1
-        if (canReply && !free) await maybeAck(genTarget, { force: fromCommand })
+        if (canReply && !free && !background) await maybeAck(genTarget, { force: fromCommand })
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
 
         const t0 = Date.now()
@@ -1473,7 +1506,7 @@ export default {
             })
           } else {
             const chain = await remoteGenerateChain({
-              tiers: remoteTiers, prompt: finalPrompt, refs, size, extras,
+              tiers: remoteTiers, prompt: finalPrompt, refs, size, extras, job,
               timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90),
               downloadMs: secToMs(cfg.downloadTimeoutMs, 180), tmp: bot.core?.tmp, log,
             })
@@ -1497,7 +1530,9 @@ export default {
             const told = summary && summary !== '失败'
               ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey])
               : failLine
-            await bot.deliver(genTarget, told).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
+            job?.sending()
+            await bot.deliver(genTarget, told, job?.delivery).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
+            if (background) return { ok: false, rejected: true }
             // /draw：本函数已代答，命令层必须收手 —— 否则一次失败回两句
             if (fromCommand) {
               log.info(`[生图] /draw 已代答失败 (${genTarget})：${summary}`)
@@ -1546,12 +1581,14 @@ export default {
           + `${opt.used ? `, 优化=${opt.route || '?'}/${opt.ms}ms` : ''}) → ${file}`)
         if (!canReply) return out
 
-        const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '', { groupCapability: 'image' })
+        job?.sending()
+        const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '', { groupCapability: 'image', ...job?.delivery })
         const messageId = r?.messageId ?? r?.id ?? null
         log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
         // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载
         rememberGen(genTarget, file, messageId)
         return { ...out, target: genTarget, message_id: messageId }
+        }
     }
 
     const rememberGen = registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, failReplyText, busyText: FALLBACK_BUSY })
