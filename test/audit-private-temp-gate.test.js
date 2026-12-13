@@ -80,8 +80,8 @@ test('IDENTITY 私聊带上 [名字(QQ:号)] 前缀，并明说对方不是主�
 })
 
 test('IDENTITY 主人私聊：有前缀，但没有「不是主人」那句', () => {
-  const { text } = promptOf(rawPrivate(ADMIN_QQ, '断剑'))
-  assert.match(text, /\[断剑\(QQ:10001\)\]: /)
+  const { text } = promptOf(rawPrivate(ADMIN_QQ, '测试用户'))
+  assert.match(text, /\[测试用户\(QQ:10001\)\]: /)
   assert.doesNotMatch(text, /对方不是主人/)
 })
 
