@@ -605,6 +605,7 @@ export async function apply(ctx, bundleConfig = {}) {
       }
       if (rec.groupCapability && !allowedInGroup(rec.target, rec.groupCapability)) throw new Error('本群已关闭这项媒体能力')
       const turn = rec.turnCtx
+      if (turn?.wakeKind === 'proactive' && pacing.pause.paused(turn.chatKey)) throw new Error('本聊天已临时安静，停止主动发送')
       if (turn?.awakeEpoch && !awake.current(turn)) throw new Error('自由时间已结束，停止这次发送')
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
       if (turn?.alarmId && !kernel.shared.alarms?.beginDelivery(turn.alarmId, turn.alarmVersion, rec.target)) {
@@ -1496,6 +1497,10 @@ export async function apply(ctx, bundleConfig = {}) {
       sessionId = ev._scratch.sessionOverride || await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
       const items = ev._scratch.batchEvents || [ev]
       const submit = async (sid) => {
+        if (ev.wake.kind === 'proactive' && pacing.pause.paused(ev.chatKey)) {
+          replyTrace.mark(turnCtx._traceIds, 'suppressed', 'proactive_suppressed')
+          return false
+        }
         turnCtx.sessionId = sid
         kernel.shared.personaRefresh?.prepareSession(sid, ev)
         turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
@@ -1516,7 +1521,7 @@ export async function apply(ctx, bundleConfig = {}) {
         replyTrace.mark(turnCtx._traceIds, 'admitted', turnCtx._turnStarted ? undefined : 'awaiting_consumption')
       }
       try {
-        await submit(sessionId)
+        if (await submit(sessionId) === false) return
       } catch (e) {
         // 会话被彻底清理（删了会话目录）→ 映射已失效：删映射、建新会话、重试一次
         if (ev._scratch.sessionOverride || !isSessionGone(e) || typeof dsh.forgetSession !== 'function') throw e
@@ -1524,7 +1529,7 @@ export async function apply(ctx, bundleConfig = {}) {
         removePendingTurn(sessionId, turnCtx)
         dsh.forgetSession(ev.chatKey)
         sessionId = await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
-        await submit(sessionId)
+        if (await submit(sessionId) === false) return
       }
       ev._scratch.commitGroupContext?.()
       greetedSessions.add(sessionId)
@@ -1766,7 +1771,7 @@ export async function apply(ctx, bundleConfig = {}) {
     if (isPrivateChat) ev.wake.chatType = 'private'
     const traceId = replyTrace.begin(ev, ev.time)
     ev._scratch.traceId = traceId
-    if (conversation.hasOpen(chatKey) || awake.isActive(chatKey)
+    if (conversation.hasOpen(chatKey) || awake.isActive(chatKey) || pacing.pause.paused(chatKey)
       || (groupChat && !pacing.groupProactiveAllowed(groupId, reason))) {
       replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')
       return
@@ -1809,7 +1814,7 @@ export async function apply(ctx, bundleConfig = {}) {
     ev.turnCtx._wakeKind = ev.wake?.kind || 'proactive'
     log.info('[主动接话] 候选入站 → 交模型判断接不接')
     return state.serialize(ev.chatKey, () => {
-      if (groupChat && !pacing.groupProactiveAllowed(groupId, reason)) {
+      if (pacing.pause.paused(chatKey) || (groupChat && !pacing.groupProactiveAllowed(groupId, reason))) {
         replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')
         return
       }

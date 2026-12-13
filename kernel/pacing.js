@@ -25,6 +25,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
+import { createProactivePause } from './proactive-pause.js'
 
 const HOUR = 3600000
 const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0))
@@ -193,6 +194,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     return Number.isFinite(v) ? v : Date.now()
   }
   let cfg = normalize(null)
+  const pause = createProactivePause({ dataDir, now: nowMs, log })
   let lastLogged = ''
   let timer = null
   let onProactiveTurn = null
@@ -226,7 +228,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
   }
 
   function groupProactiveAllowed(gid, reason) {
-    if (!proactiveEnabled() || !Object.hasOwn(cfg.reply.groups, String(gid)) || groupBlocked(gid)) return false
+    if (!proactiveEnabled() || !Object.hasOwn(cfg.reply.groups, String(gid)) || groupBlocked(gid) || pause.paused(`group:${gid}`)) return false
     const mode = groupBehavior(gid).proactive
     return mode !== 'off' && (reason !== 'silence' || (silenceOn() && mode !== 'topic'))
   }
@@ -407,6 +409,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
    * 模型接不接不影响这笔账（口径就是「起念一次算一次」，用户已确认）。
    */
   function fire(chatKey, gid, reason, score) {
+    if (pause.paused(chatKey)) return false
     // 静默时段：不主动开口（被叫时的回话不走这里，不受影响），也不许记账
     if (inQuietHours()) {
       log.debug(`[主动接话] ${chatKey} 处于静默时段，跳过（${reason}）`)
@@ -650,7 +653,8 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
       let code = ''
       let why = ''
       const quotaBlocked = privateQuotaBlocked(qq, now)
-      if (!lastTouch) { code = 'no-baseline'; why = '没有对话基线（开机播种没跑到？）' }
+      if (pause.paused(key)) { code = 'paused'; why = '当前会话已临时安静' }
+      else if (!lastTouch) { code = 'no-baseline'; why = '没有对话基线（开机播种没跑到？）' }
       else if (now - lastTouch < coldMs) {
         code = 'warming'
         why = '还没冷场（安静 ' + Math.round((now - lastTouch) / 60000) + ' / ' + Math.round(coldMs / 60000) + ' 分钟）'
@@ -856,6 +860,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     return {
       ok: true,
       enabled: proactiveEnabled(),
+      pause: pause.status(),
       quiet: {
         enabled: cfg.reply.quietEnabled !== false,
         start: num(cfg.reply.quietStart, 0),
@@ -917,7 +922,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
 
   return {
     apply, start, stop,
-    noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed,
+    noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed, pause,
     markProactiveSent: markSent,
     submit, flush,
     consider,

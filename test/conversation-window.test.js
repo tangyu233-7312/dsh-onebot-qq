@@ -406,6 +406,26 @@ async function triggerColdChat(t, beforeFire) {
   return h
 }
 
+test('已在准备和已准入的主动接话都遵守后来设置的临时安静', async t => {
+  for (const when of ['准备', '发送']) await t.test(when, async st => {
+    const h = await triggerColdChat(st, instance => {
+      if (when === '准备') instance.kernel.pipeline.use('before-turn', () => instance.kernel.pacing.pause.set(chat, 10), { order: 999 })
+    })
+    if (when === '准备') {
+      await waitFor(() => h.kernel.replyTrace.snapshot()[0]?.outcome === 'proactive_suppressed')
+      assert.equal(h.ctx._prompts.length, 0)
+    } else {
+      await waitFor(() => h.ctx._prompts.length)
+      const request = h.ctx._prompts[0]
+      start(h, request)
+      h.kernel.pacing.pause.set(chat, 10)
+      await assert.rejects(send(h, request, '迟到的主动消息'), /临时安静/)
+      assert.equal(h.sent.length, 0)
+      end(h, request)
+    }
+  })
+})
+
 test('主动接话诊断覆盖准备、宿主准入、消费和发送确认且不回显正文或账号', async t => {
   const h = await triggerColdChat(t)
   const status = async () => (await h.kernel.handleAdminRpc('status')).recentReplies[0]

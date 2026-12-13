@@ -175,6 +175,34 @@ export default {
       },
     })
 
+    async function quiet(ev, args = []) {
+      ev.stopped = true
+      ev.stopReason = 'commands:quiet'
+      if (await denyUnlessMaster(ev, 'quiet')) return
+      const pause = bot.pacing.pause
+      const value = String(args[0] ?? '').toLowerCase()
+      const duration = /^\d+$/.test(value) ? Number(value) : value
+      if (args.length > 1 || (value && !['off', 'today'].includes(value) && !(Number.isInteger(duration) && duration >= 1 && duration <= 10080))) {
+        return reply(ev, '用法 /quiet [1至10080分钟 | today | off]', 'quiet')
+      }
+      let until
+      try {
+        if (pause.status().unavailable) throw new Error('临时安静状态不可用，主动接话已暂停')
+        until = value ? pause.set(ev.chatKey, duration) : pause.until(ev.chatKey)
+      } catch (error) { return reply(ev, error.message, 'quiet') }
+      const time = until && new Date(until).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+      return reply(ev, time ? `本聊天暂停主动接话至北京时间 ${time}，直接叫我仍会回复` : '本聊天未设置临时安静，遵循原主动接话设置', 'quiet')
+    }
+    define('quiet', { permission: 'master', description: '临时暂停当前聊天的主动接话，支持分钟数、today 或 off', run: quiet })
+    bot.on('wake', (ev) => {
+      if (ev.stopped || !ev.wake || !ev.sender?.isMaster || (ev.isGroup && !ev.mentionedSelf)) return
+      const text = String(ev.text || '').trim().replace(/[。！!]+$/, '')
+      if (/^今天(?:先)?(?:别|不要)主动(?:找我|接话|说话|搭话)(?:了)?$/.test(text)) return quiet(ev, ['today'])
+      if (/^恢复主动(?:接话|说话|搭话)$/.test(text)) return quiet(ev, ['off'])
+      const match = /^(?:先)?(?:安静|暂停主动接话)\s*(\d{1,5})\s*(分钟|小时)$/.exec(text)
+      if (match) return quiet(ev, [Number(match[1]) * (match[2] === '小时' ? 60 : 1)])
+    }, { order: 20 })
+
     // ── /status（主人） ─────────────────────────────────────────
     define('status', {
       permission: 'master',

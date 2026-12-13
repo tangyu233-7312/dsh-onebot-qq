@@ -1080,6 +1080,9 @@ window.__ModuleLoader__.load({
 			const fmtTime = (ts) => { try { return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false }) } catch { return '?' } }
 			const groups = (reply && Array.isArray(reply.groups)) ? reply.groups : []
 			return h('div', null, [
+				reply?.pause?.unavailable && h('div', { key: 'paused-error', role: 'alert' }, '临时安静状态不可用，主动接话已暂停'),
+				...(reply?.pause?.active || []).map(({ chatKey, until }) => h('div', { key: chatKey, style: S.msg },
+					`${chatKey.replace('group:', '群 ').replace('private:', '私聊 ')} · 临时安静至 ${new Date(until).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（北京时间）`)),
 				h('div', { style: S.msg, key: 'note' },
 					'没人叫它的时候，它也会偶尔自己接一句。先选个档位，下面还能细调；'
 					+ '每个群还要在「群聊」页勾「允许主动接话」。'),
