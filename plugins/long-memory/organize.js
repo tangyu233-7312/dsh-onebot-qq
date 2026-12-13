@@ -17,26 +17,29 @@ import { createHash } from 'node:crypto'
 import { stripBom } from '../../platform/atomic.js'
 import { chatComplete, parseMemoryJson } from './relay.js'
 import { isMemoryControl } from './corrections.js'
+import { beijingTime } from '../../platform/device-time.js'
+import { dateOf, parseDeadline, referenceAt, validity } from './validity.js'
 
 /** 默认整理提示词（控制台可整段改写；`{scopeLabel}` 之类占位符由 buildPrompt 替换）。 */
 export const DEFAULT_ORGANIZE_PROMPT = [
   '你在帮一个 QQ 机器人整理「长期记忆」。下面是它和对方最近的一段聊天记录。',
   '请从中提炼值得长期记住的事。默认输出 JSON 对象，可同时包含 add 和 update；也兼容直接输出 JSON 数组。最多新增 {maxMemories} 条。',
   '',
-  '记什么：对方自己说的事实/计划/承诺/喜好/忌讳/强烈情绪/重要的人和事（工作、学业、健康、感情、日期、约定）。',
-  '不记什么：寒暄客套、机器人自己说过的话、一时兴起的闲聊、没头没尾的追问、能随便查到的公共信息。',
-  '写法：以「我」的口吻（机器人视角）写一句完整的话，带上前因后果，不要流水账。',
-  '例：「主人 8 号要去面试一家很想去的地方，紧张得睡不着，我答应那天在家等他回来。」',
+  '默认不新增，条数是上限。只保留对方明确要求记住的内容、以后仍会影响交流的稳定事实/偏好/边界、关键转折和需要跟进的具体约定。',
+  '跳过日常起居、吃喝洗漱、随口见闻、一时情绪、普通进度、寒暄、追问、公共知识和我自己的建议或猜测。一次行为不能当成习惯，别把玩笑当承诺。',
+  '每条只写一件有依据的事。时间以每行北京时间为准，把今天、明天、周几换成明确的年月日。日期不确定就保留原意，不能猜。',
+  '例如：对方说「我去洗漱了」不记录。「我习惯用文字，不喜欢语音」只记偏好。「明天下午前交材料」是限时计划。',
   '',
   '字段：',
   '- text：这句记忆（不超过 120 字，不许编造，聊天里没说的绝不写）',
-  '- importance：0~1。承诺/关键转折 ≥0.85，喜好/计划/强烈情绪 ≥0.6，日常见闻 ≤0.5',
+  '- importance：0~1。承诺/关键转折 ≥0.85，稳定偏好/计划 ≥0.6，不要为了入库抬分',
+  '- lifetime：durable（长期有效）| temporary（过后仅供回顾）| trivial（日常琐事，直接省略）',
   '- type：commitment | plan | preference | event | emotion | fact 之一',
   '- tags：2~4 个短标签（如「面试」「火锅」）',
   '- entities：提到的人，形如 [{"qq":"10086","name":"主人"}]；qq 用聊天记录里的号码，不知道就省掉这项',
   '- relatedIds：与哪条已有记忆确实是同一件事或后续进展；只填下方现有计划 ID，不能因同属一个人就关联',
-  '- sourceMsgIds 填支持这条记忆的对方消息编号数组，仅采用行首方括号内的编号。没有明确依据就不写这条记忆。',
-  '- plan/commitment 可加 state：active | completed | cancelled | superseded；有明确截止时间才填 dueAt（ISO 日期或毫秒时间戳）',
+  '- sourceMsgIds 填支持这条记忆的对方消息编号数组，仅采用时间后方括号内的编号。没有明确依据就不写这条记忆。',
+  '- plan/commitment 可加 state：active | completed | cancelled | superseded。任何类型有明确有效期都填 dueAt（带时区的 ISO 时间，只有日期就填 YYYY-MM-DD）。反复发生的习惯不填。',
   '',
   '已有计划状态：{activePlans}',
   '若聊天明确显示某条已有计划已开始、完成、取消或被后续计划替代，放入 update 数组，每项含 id 和 state。只依据聊天明说的事实更新；没有证据就不更新。',
@@ -91,7 +94,8 @@ function transcriptOf(rows, { maxChars = 6000 } = {}) {
       ? '我'
       : `对方${r.sender?.name ? `(${r.sender.name}${r.sender?.qq ? `,${r.sender.qq}` : ''})` : ''}`
     const ref = r.dir !== 'out' && /^-?\d+$/.test(String(r.messageId)) ? `[${r.messageId}] ` : ''
-    const line = `${ref}${who.replace(/\s+/g, ' ')}: ${text}`
+    const time = Number(r.ts) > 0 && Number.isFinite(new Date(Number(r.ts)).getTime()) ? `${beijingTime(Number(r.ts)).slice(0, 16)} ` : ''
+    const line = `${time}${ref}${who.replace(/\s+/g, ' ')}: ${text}`
     entries.push({ row: r, line, end: offset + line.length })
     offset += line.length + 1
   }
@@ -120,7 +124,7 @@ function pendingRows(rows, watermark) {
  * 拼整理提示词。
  * @param {{scope:string, scopeLabel?:string, rows:object[], transcript?:string, promptTemplate?:string, maxMemories?:number, activePlans?:object[]}} o
  */
-export function buildPrompt({ scope, scopeLabel = '', rows = [], transcript, promptTemplate = '', maxMemories = 5, activePlans = [] } = {}) {
+export function buildPrompt({ scope, scopeLabel = '', rows = [], transcript, promptTemplate = '', maxMemories = 5, activePlans = [], options = {} } = {}) {
   const tpl = String(promptTemplate || '').trim() || DEFAULT_ORGANIZE_PROMPT
   const dialogue = transcript === undefined ? toTranscript(rows) : String(transcript)
   const label = scopeLabel || String(scope || '').replace(/^group:/, '群 ').replace(/^private:/, '私聊 ')
@@ -129,8 +133,9 @@ export function buildPrompt({ scope, scopeLabel = '', rows = [], transcript, pro
     .map((m) => {
       const dueAt = Number(m.dueAt)
       const overdue = Number.isFinite(dueAt) && dueAt > 0 && dueAt <= Date.now()
-      const state = overdue ? 'stale，已过截止时间' : String(m.state || 'active')
-      return String(m.id || '') + ': [' + state + '] ' + String(m.text || '').replace(/\s+/g, ' ').trim()
+      const status = validity(m, options)
+      const state = overdue ? 'stale，已过截止时间' : status.history ? `stale，${status.reason}` : String(m.state || 'active')
+      return String(m.id || '') + ': [' + state + '] ' + dateOf(referenceAt(m)) + ' 记录：' + String(m.text || '').replace(/\s+/g, ' ').trim()
     })
     .join('\n') || '（无待更新计划）'
   return tpl
@@ -158,9 +163,7 @@ export function normalizeMemory(raw, { scope, key, sourceMsgIds = [], now = Date
     .slice(0, 8)
   const type = types.includes(String(raw.type || raw.memoryType || '')) ? String(raw.type || raw.memoryType) : 'fact'
   const states = ['active', 'completed', 'cancelled', 'superseded', 'expired', 'stale']
-  const dueAt = typeof raw.dueAt === 'string'
-    ? (Number.isFinite(Number(raw.dueAt)) ? Number(raw.dueAt) : Date.parse(raw.dueAt))
-    : Number(raw.dueAt)
+  const dueAt = parseDeadline(raw.dueAt)
   return {
     key: String(key || scope),
     scope: String(scope),
@@ -170,14 +173,30 @@ export function normalizeMemory(raw, { scope, key, sourceMsgIds = [], now = Date
     memoryType: type,
     ...(type === 'plan' || type === 'commitment' ? {
       state: states.includes(String(raw.state || '')) ? String(raw.state) : 'active',
-      ...(Number.isFinite(dueAt) && dueAt > 0 ? { dueAt } : {}),
     } : {}),
+    ...(dueAt > 0 ? { dueAt } : {}),
+    ...(['durable', 'temporary'].includes(raw.lifetime) ? { lifetime: raw.lifetime } : {}),
     tags,
     entities,
     relatedIds: (Array.isArray(raw.relatedIds) ? raw.relatedIds : []).map((id) => String(id || '').trim()).filter(Boolean).slice(0, 12),
     sourceMsgIds: sourceMsgIds.slice(0, 40),
     createdAt: now,
   }
+}
+
+const routineMessage = /^(?:我|那我)?(?:先|要|准备|得|去|该|赶紧|马上|现在)*(?:洗漱|洗澡|洗头|吃饭|睡觉|起床|上床|下班|收工|结束)(?:然后上床)?[了啦呀啊吧哦。！!~～\s]*$/
+const explicitRequest = /(?:请|帮我|你要|你得|给我|^)(?:记住|记下|记得|别忘了)/
+
+function acceptCandidate(m, item, evidence, minScore) {
+  const requested = evidence.some(row => explicitRequest.test(String(row.text).trim()))
+  if (requested) {
+    if (!m.lifetime && !['plan', 'commitment'].includes(m.memoryType) && !/今天|今晚|明天|后天|临时|待会/.test(m.text)) m.lifetime = 'durable'
+    return true
+  }
+  if (item.lifetime === 'trivial' || m.importance < minScore) return false
+  if (evidence.length && evidence.every(row => routineMessage.test(String(row.text).trim()))) return false
+  if (!m.dueAt && ['event', 'emotion'].includes(m.memoryType)) return m.importance >= Math.min(1, minScore + 0.15)
+  return true
 }
 
 /**
@@ -309,7 +328,7 @@ export function createOrganizer({
     // 水位候选：本轮**实际喂给模型**的最新一条消息（不是现在的时间 —— 整理期间新来的消息必须留到下一轮）
     const newestTs = input.rows.reduce((a, r2) => Math.max(a, Number(r2.ts) || 0), 0)
     const inputInfo = { inputMessages: input.rows.length, omittedMessages: waiting.length - input.rows.length, inputChars: transcript.length }
-    const activePlans = store.all().filter((m) => String(m.scope || '') === String(scope)
+    const activePlans = store.all().filter((m) => !m.forgottenAt && !m.alarmId && String(m.scope || '') === String(scope)
       && ['plan', 'commitment'].includes(String(m.memoryType || ''))
       && !['completed', 'cancelled', 'superseded', 'expired'].includes(String(m.state || '')))
     const prompt = buildPrompt({
@@ -319,6 +338,7 @@ export function createOrganizer({
       promptTemplate: promptOverride || cfg.organizePrompt,
       maxMemories: num(cfg.maxMemoriesPerRound, 5, 1, 20),
       activePlans,
+      options: cfg,
     })
     // 开关开启时只按记忆作用域取对应会话模型；失败后交给通用独立整理 API。
     // 不读取 DSH 默认路由，避免调用用户未为机器人选择的模型。
@@ -396,8 +416,10 @@ export function createOrganizer({
     }
     const maxPer = num(cfg.maxMemoriesPerRound, 5, 1, 20)
     const maxCharsMem = num(cfg.maxCharsPerMemory, 240, 40, 800)
-    const srcIds = new Set(input.rows.filter(x => x.dir !== 'out' && /^-?\d+$/.test(String(x.messageId)))
-      .map(x => Number(x.messageId)).filter(Number.isSafeInteger))
+    const human = input.rows.filter(x => x.dir !== 'out')
+    const sources = new Map(human.filter(x => /^-?\d+$/.test(String(x.messageId)) && Number.isSafeInteger(Number(x.messageId)))
+      .map(x => [Number(x.messageId), x]))
+    const minScore = num(cfg.minAutoImportance, 0.6, 0, 1)
     const picked = []
     const activePlanById = new Map(activePlans.slice(-20).map((m) => [String(m.id), m]))
     const planUpdates = []
@@ -418,9 +440,20 @@ export function createOrganizer({
       if (picked.length >= maxPer) continue
       const cited = Array.isArray(item?.sourceMsgIds) ? [...new Set(item.sourceMsgIds
         .filter(id => ['string', 'number'].includes(typeof id) && /^-?\d+$/.test(String(id)))
-        .map(Number).filter(id => srcIds.has(id)))] : []
-      const m = normalizeMemory(item, { scope, sourceMsgIds: cited.length ? cited : [...srcIds], maxChars: maxCharsMem })
-      if (!m) continue
+        .map(Number).filter(id => sources.has(id)))] : []
+      const m = normalizeMemory(item, { scope, sourceMsgIds: cited.length ? cited : [...sources.keys()], maxChars: maxCharsMem })
+      if (!m || !human.length) continue
+      const evidence = cited.map(id => sources.get(id))
+      const support = !evidence.length && human.length === 1 ? human : evidence
+      if (!acceptCandidate(m, item, support, minScore)) continue
+      // 只有同一自然日的批次才可作为缺少精确引用时的日期依据。
+      const basis = evidence.length ? evidence : human
+      const times = basis.map(row => Number(row.ts)).filter(at => at > 0 && at <= m.createdAt)
+      if (times.length) {
+        const sameDay = dateOf(Math.min(...times)) === dateOf(Math.max(...times))
+        if (evidence.length || sameDay) m.sourceAt = Math.max(...times)
+        else if (!m.dueAt && /今天|今晚|明天|后天|昨天|昨晚|刚才|待会/.test(m.text)) continue
+      }
       m.sourceKind = cited.length ? 'cited' : 'batch'
       m.relatedIds = m.relatedIds.filter((id) => activePlanById.has(id))
       picked.push(m)

@@ -1,4 +1,5 @@
-import { isForgettable } from '../plugins/long-memory/decay.js'
+import { effectiveImportance } from '../plugins/long-memory/decay.js'
+import { validity } from '../plugins/long-memory/validity.js'
 import { pendingConflicts } from '../plugins/long-memory/conflicts.js'
 
 export function createMemoryEndpoints({ kernel, safe, toStr }) {
@@ -22,34 +23,41 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
     if (op === 'list') {
       const kw = toStr(payload.q).toLowerCase()
       const scope = toStr(payload.scope)
-      const showForgotten = payload.forgotten === true
-      const limit = Math.max(1, Math.min(1000, Number(payload.limit) || 200))
+      const view = payload.view || (payload.forgotten === true ? 'forgotten' : 'current')
+      if (!['current', 'history', 'forgotten', 'all'].includes(view)) throw new Error('记忆筛选范围无效')
+      const limit = Math.max(1, Math.min(1000, Math.floor(Number(payload.limit) || 200)))
       const all = api.resolvedRows?.() ?? api.store.all()
-      const alive = all.filter((m) => !Number(m.forgottenAt))
-      const conflicts = pendingConflicts(alive)
-      const pool = showForgotten ? all : alive
-      const filtered = pool.filter((m) => {
+      const options = api.decayOpts()
+      const rows = all.map(m => {
+        const status = validity(m, options)
+        return { ...m, status, view: m.forgottenAt ? 'forgotten' : status.history ? 'history' : 'current' }
+      })
+      const conflicts = pendingConflicts(rows.filter(m => m.view === 'current'))
+      const counts = { current: 0, history: 0, forgotten: 0 }
+      const matched = rows.filter((m) => {
         if (scope && String(m.scope || '') !== scope) return false
         if (!kw) return true
-        const hay = `${m.text || ''} ${(m.tags || []).join(' ')} ${m.scope || ''}`.toLowerCase()
+        const hay = `${m.text || ''} ${(m.tags || []).join(' ')} ${m.scope || ''} ${m.id} ${m.forgetReason || ''}`.toLowerCase()
         return hay.includes(kw)
       })
-      const expired = (m) => {
-        try { return isForgettable(m, api.decayOpts()) } catch { return false }
-      }
-      const items = filtered
-        .slice()
-        .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
-        .slice(0, limit)
+      for (const row of matched) counts[row.view]++
+      const inView = row => view === 'all' || row.view === view
+      const filtered = matched.filter(inView)
+      const lastPage = Math.max(0, Math.ceil(filtered.length / limit) - 1)
+      const page = Math.max(0, Math.min(lastPage, Math.floor(Number(payload.page) || 0)))
+      const sortKey = view === 'forgotten' ? 'forgottenAt' : 'createdAt'
+      const items = filtered.sort((a, b) => (Number(b[sortKey]) || 0) - (Number(a[sortKey]) || 0) || a.id.localeCompare(b.id))
+        .slice(page * limit, (page + 1) * limit)
         .map((m) => ({
           id: m.id, scope: m.scope, text: m.text, importance: m.importance, tags: m.tags,
           needsConfirmation: conflicts.has(m.id),
           memoryType: m.memoryType, state: m.state, dueAt: m.dueAt, alarmStatus: m.alarmStatus, relatedIds: m.relatedIds, entities: m.entities,
           createdAt: m.createdAt, forgottenAt: m.forgottenAt, recallCount: m.recallCount,
-          // 清晰度：已经低于遗忘阈值就显示 0（下一轮扫描会把它标成已遗忘）
-          effective: expired(m) ? 0 : Math.round(Number(m.importance) * 100) / 100,
+          sourceAt: m.sourceAt, forgetReason: m.forgetReason, ...m.status,
+          effective: Math.round(effectiveImportance(m, options) * 100) / 100,
         }))
-      return { ok: true, total: pool.length, filtered: filtered.length, items }
+      return { ok: true, total: rows.filter(inView).length, filtered: filtered.length, view, counts, page, lastPage,
+        scopes: [...new Set(rows.map(m => m.scope))].sort(), items }
     }
     if (op === 'get') {
       const d = safe(() => api.store.diagnose(id), null)
@@ -100,7 +108,7 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
     }
     if (op === 'forget') {
       const ok = api.store.forget(id, toStr(payload.reason) || '控制台手动忘掉')
-      return ok ? { ok: true, message: '已忘掉（可以在「看已遗忘的」里找回）' } : { ok: false, error: `没有这条记忆：${id}` }
+      return ok ? { ok: true, message: '已移至「已遗忘」' } : { ok: false, error: `没有这条记忆：${id}` }
     }
     if (op === 'restore') {
       const ok = api.store.restore(id)

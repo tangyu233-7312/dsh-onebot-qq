@@ -1718,12 +1718,14 @@ window.__ModuleLoader__.load({
 		  const [detail, setDetail] = useState(null)
 		  const [local, setLocal] = useState('')    // 本页自己的消息（装卸数据/操作的反馈）
 		  const [busy2, setBusy2] = useState(false)
-		  const [showForgotten, setShowForgotten] = useState(false)
+		  const [memoryView, setMemoryView] = useState('current')
 		  const [exportText, setExportText] = useState('')
 		  const [previewScope, setPreviewScope] = useState('')
 		  const [previewOut, setPreviewOut] = useState(null)
 		  const [cfgOpen, setCfgOpen] = useState(!!props.destination)
 		  const [editDraft, setEditDraft] = useState(null)
+		  const requestId = react.useRef(0)
+		  const [listPending, setListPending] = useState(false)
 
 		  const say = (t) => setLocal(String(t || ''))
 		  const splitList = (value) => String(value || '').split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean)
@@ -1751,10 +1753,8 @@ window.__ModuleLoader__.load({
 		      tags: splitList(editDraft.tags), entities: editDraft.entities,
 		      scope: editDraft.scope, importance: Number(editDraft.importance), memoryType: editDraft.memoryType,
 		    }
-		    if (['plan', 'commitment'].includes(editDraft.memoryType)) {
-		      patch.state = editDraft.state
-		      if (!editDraft.alarmStatus) patch.dueAt = editDraft.dueAt ? Date.parse(editDraft.dueAt) : ''
-		    }
+		    if (['plan', 'commitment'].includes(editDraft.memoryType)) patch.state = editDraft.state
+		    if (!editDraft.alarmStatus) patch.dueAt = editDraft.dueAt ? Date.parse(editDraft.dueAt) : ''
 		    if (editDraft.scope === editDraft.originalScope) patch.relatedIds = splitList(editDraft.relatedIds)
 		    return act('保存记忆', patch, async () => { setEditDraft(null); setDetail(null); await loadList(); await loadStatus() })
 		  }
@@ -1780,19 +1780,24 @@ window.__ModuleLoader__.load({
 		    } catch (e) { say(`读取状态失败：${e.message}`) }
 		  }, [call, ctx])
 
-		  const loadList = useCallback(async (kw = q, scope = scopeFilter, forgotten = showForgotten) => {
+		  const loadList = useCallback(async (kw = q, scope = scopeFilter, view = memoryView, page = 0) => {
+		    const id = ++requestId.current
+		    setListPending(true)
 		    try {
-		      const r = unwrap(await call({ op: 'list', q: kw, scope, forgotten, limit: 200 }))
+		      const r = unwrap(await call({ op: 'list', q: kw, scope, view, page, limit: 50 }))
+		      if (id !== requestId.current) return
 		      if (!r || typeof r !== 'object') throw new Error('返回为空')
 		      if (r.ok === false) throw new Error(r.error || '接口返回失败')
-		      setList(r)
-		    } catch (e) { say(`读取记忆库失败：${e.message}`) }
-		  }, [call, q, scopeFilter, showForgotten])
+		      setList({ ...r, kw, scope })
+		    } catch (e) {
+		      if (id === requestId.current) { setList(null); say(`读取记忆库失败：${e.message}`) }
+		    } finally { if (id === requestId.current) setListPending(false) }
+		  }, [call, q, scopeFilter, memoryView])
 
 		  // 操作后刷新：先状态卡，再列表。别直接把 loadList 当 act 的回调传 ——
 		  // act 会把操作结果 r 作为第一个参数传进去，而 loadList 的第一个参数是搜索词，
 		  // 结果 q 变成 "[object Object]"，列表被筛空（2026-11-30 彻底删除后复现）。
-		  const refreshAll = async () => { await loadStatus(); await loadList() }
+		  const refreshAll = async () => { await Promise.all([loadStatus(), loadList(q, scopeFilter, memoryView, list?.page || 0)]) }
 
 		  useEffect(() => { loadStatus(); loadList() }, []) // 只在挂载时拉一次
 
@@ -1810,7 +1815,8 @@ window.__ModuleLoader__.load({
 
 		  const when = (ts) => {
 		    if (!ts) return '—'
-		    const d = Math.floor((Date.now() - ts) / 86400000)
+		    const day = ms => Math.floor((Number(ms) + 28800000) / 86400000)
+		    const d = day(Date.now()) - day(ts)
 		    return d <= 0 ? '今天' : d === 1 ? '昨天' : d + ' 天前'
 		  }
 
@@ -1824,7 +1830,7 @@ window.__ModuleLoader__.load({
 		  // when() 在本组件上方已经定义（“今天是第几天”），这里只补一个完整时间格式化
 		  const fmtTime = (ts) => { try { return new Date(ts).toLocaleString() } catch { return String(ts) } }
 		  const top = h('div', { style: S.card, key: 'top' }, [
-		    h('div', { style: S.title, key: 't' }, `长期记忆  ${st.entries ?? '—'} 条`),
+		    h('div', { style: S.title, key: 't' }, `长期记忆  ${st.entries == null ? '—' : st.entries + (st.forgotten || 0)} 条`),
 		    h('div', { style: S.row, key: 'r1' }, [
 		      // 0 条不再标红：那是「还没开始记」，不是错误
 		      h('span', { key: 'd', style: S.msg }, `${st.autoOrganize ? '自动整理' : '手动整理'} · ${st.injectEnabled ? '自动召回' : '自动召回已关'} · 已遗忘 ${st.forgotten ?? 0} 条`),
@@ -1858,7 +1864,7 @@ window.__ModuleLoader__.load({
 		      setBusy2(true); say('')
 		      try {
 		        const saved = await props.run(label, fn, field)
-		        if (saved) await loadStatus()
+		        if (saved) await refreshAll()
 		        return saved
 		      } finally { setBusy2(false) }
 		    },
@@ -1905,10 +1911,10 @@ window.__ModuleLoader__.load({
 		        h('select', { key: 'state', style: Object.assign({}, S.input, { width: 150 }), value: editDraft.state, disabled: busy2, onChange: (e) => updateDraft('state', e.target.value) }, [
 		          ...[['active', '进行中'], ['completed', '已完成'], ['cancelled', '已取消'], ['superseded', '已替代'], ['expired', '已过期'], ['stale', '待确认']].map(([v, label]) => h('option', { key: v, value: v }, label)),
 		        ]),
-		        h('label', { key: 'due-label', style: { fontSize: 12 } }, '截止时间'),
-		        editDraft.alarmStatus ? h('span', { key: 'due', style: S.msg }, `跟随闹钟 · ${editDraft.dueAt.replace('T', ' ')}`)
-		          : h('input', { key: 'due', type: 'datetime-local', style: S.input, value: editDraft.dueAt, disabled: busy2, onChange: (e) => updateDraft('dueAt', e.target.value) }),
 		      ]) : null,
+		      h('label', { key: 'due-label', style: { fontSize: 12 } }, '截止时间'),
+		      editDraft.alarmStatus ? h('span', { key: 'due', style: S.msg }, `跟随闹钟 · ${editDraft.dueAt.replace('T', ' ')}`)
+		        : h('input', { key: 'due', 'aria-label': '截止时间', type: 'datetime-local', style: { ...S.input, width: 212 }, value: editDraft.dueAt, disabled: busy2, onChange: (e) => updateDraft('dueAt', e.target.value) }),
 		      h('label', { key: 'related-label', style: { fontSize: 12 } }, '关联 ID'),
 		      h('input', { key: 'related', style: Object.assign({}, S.input, { width: 220 }), value: editDraft.relatedIds, disabled: busy2 || editDraft.scope !== editDraft.originalScope, placeholder: '逗号分隔', onChange: (e) => updateDraft('relatedIds', e.target.value) }),
 		    ]),
@@ -1922,26 +1928,41 @@ window.__ModuleLoader__.load({
 		      h('span', { key: 'id', style: { fontSize: 11, opacity: .5 } }, editDraft.id),
 		    ]),
 		  ]) : null
-		  const scopes = (st.scopes || []).map((s) => s.scope)
-		  const lib = h('div', { style: S.card, key: 'lib' }, [
-		    h('div', { style: S.title, key: 't' }, `记忆库${list ? `（${list.total ?? items.length ?? 0} 条${list.filtered ? `，筛出 ${items.length}` : ''}）` : ''}`),
+		  const scopes = list?.scopes || (st.scopes || []).map((s) => s.scope)
+		  const switchView = view => {
+		    setMemoryView(view); setDetail(null); setExportText('')
+		    loadList(q, scopeFilter, view)
+		  }
+		  const pager = list?.lastPage > 0 && h('div', { key: 'pages', className: 'qq-inline', style: { fontSize: 13 } }, [
+		    h('button', { key: 'prev', style: S.btn, title: '上一页', 'aria-label': '上一页', disabled: listPending || !list.page,
+		      onClick: () => loadList(list.kw, scopeFilter, memoryView, list.page - 1) }, icon('ArrowLeft')),
+		    h('span', { key: 'page' }, `${list.page + 1} / ${list.lastPage + 1}`),
+		    h('button', { key: 'next', style: { ...S.btn, transform: 'rotate(180deg)' }, title: '下一页', 'aria-label': '下一页', disabled: listPending || list.page === list.lastPage,
+		      onClick: () => loadList(list.kw, scopeFilter, memoryView, list.page + 1) }, icon('ArrowLeft')),
+		  ])
+		  const lib = h('div', { style: { ...S.card, display: 'flex', flexDirection: 'column', gap: 4 }, key: 'lib' }, [
+		    h('h3', { key: 't' }, '记忆库'),
 		    h('div', { style: S.row, key: 'q' }, [
 		      h('input', {
-		        key: 'i', style: Object.assign({}, S.input, { width: 220 }), placeholder: '搜索正文/标签', value: q,
-		        onChange: e => setQ(e.target.value), onKeyDown: e => { if (e.key === 'Enter') loadList(e.target.value) },
+		        key: 'i', type: 'search', style: { ...S.input, flex: '1 1 150px' }, 'aria-label': '搜索记忆', title: '搜索正文、标签、编号或遗忘原因', placeholder: '搜索记忆', value: q,
+		        onChange: e => { setQ(e.target.value); if (!e.target.value) loadList('') }, onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing) loadList(e.target.value) },
 		      }),
 		      h('select', {
-		        key: 's', style: Object.assign({}, S.input, { width: 150 }), value: scopeFilter,
+		        key: 's', 'aria-label': '筛选会话', style: { ...S.input, flex: '0 1 130px' }, value: scopeFilter,
 		        onChange: (e) => { setScopeFilter(e.target.value); loadList(q, e.target.value) },
 		      }, [h('option', { key: '', value: '' }, '全部会话'), ...scopes.map((s) => h('option', { key: s, value: s }, s))]),
-		      h('label', { key: 'f', style: { fontSize: 12, opacity: .8 } }, [
-		        h('input', {
-		          key: 'c', type: 'checkbox', checked: showForgotten, style: { marginRight: 4 },
-		          onChange: (e) => { setShowForgotten(e.target.checked); loadList(q, scopeFilter, e.target.checked) },
-		        }),
-		        '看已遗忘的',
-		      ]),
-		      h('button', { key: 'b', style: S.btn, disabled: busy2, onClick: () => loadList() }, '搜索'),
+		      h('button', { key: 'b', title: '搜索记忆', 'aria-label': '搜索记忆', style: S.btn, disabled: busy2, onClick: () => loadList() }, icon('Search')),
+		    ]),
+		    h('div', { key: 'views', style: { ...S.row, justifyContent: 'space-between', borderBottom: line } }, [
+		      h('nav', { key: 'nav', className: 'qq-sub', style: { marginBottom: 0 }, 'aria-label': '记忆状态' },
+		        [['current', '当前'], ['history', '仅历史'], ['forgotten', '已遗忘']].map(([view, label]) =>
+		          h('button', { key: view, type: 'button', disabled: busy2, 'aria-pressed': memoryView === view,
+		            onClick: () => switchView(view) }, `${label} ${list?.counts?.[view] ?? '—'}`))),
+		      pager,
+		    ]),
+		    h('details', { key: 'io', style: { order: 1 } }, [
+		      h('summary', { key: 'open', style: S.msg }, '整库导入与导出'),
+		      h('div', { key: 'tools', style: S.row }, [
 		      h('button', { key: 'e', style: S.btn, disabled: busy2, onClick: () => act('导出', { op: 'export', format: 'md' }, (r) => setExportText(r.text || '')) }, '导出 md'),
 		      h('button', { key: 'ej', style: S.btn, disabled: busy2, onClick: () => act('导出 JSON', { op: 'export', format: 'json' }, (r) => setExportText(r.text || '')) }, '导出 JSON'),
 		      h('button', {
@@ -1951,26 +1972,29 @@ window.__ModuleLoader__.load({
 		          if (txt) act('导入', { op: 'import', text: txt }, refreshAll)
 		        },
 		      }, '导入 JSON'),
-		    ]),
+		      ]),
 		    exportText ? h('textarea', {
 		      key: 'exp', readOnly: true, value: exportText, spellCheck: false,
 		      style: { width: '100%', minHeight: 120, fontSize: 12, marginTop: 6, padding: '6px 8px', borderRadius: 8, border: '1px solid #d0d5dd', boxSizing: 'border-box' },
 		    }) : null,
-		    h('div', { style: { maxHeight: 420, overflow: 'auto', marginTop: 6 }, key: 'l' },
-		      items.length ? items.map((m) => h('div', {
+		    ]),
+		    h('div', { style: { maxHeight: 420, overflow: 'auto', marginTop: 6 }, key: JSON.stringify([memoryView, list?.page, list?.kw, list?.scope]),
+		      role: 'region', 'aria-label': '记忆列表', 'aria-busy': listPending },
+		      listPending ? h('div', { style: S.msg }, '读取中…') : items.length ? items.map((m) => h('div', {
 		        key: m.id, style: {
-		          padding: '5px 0', borderBottom: '1px solid rgba(127,127,127,.14)', fontSize: 13,
-		          opacity: m.forgottenAt ? .5 : 1,
+		          padding: '9px 0', borderBottom: line, fontSize: 14,
 		        },
 		      }, [
 		        h('div', { key: 'a', style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } }, [
-		          h('span', { key: 'w', style: { fontSize: 11, opacity: .7, minWidth: 48 } }, when(m.createdAt)),
-		          h('span', { key: 's', style: { fontSize: 11, opacity: .7 } }, String(m.scope || '')),
+		          h('span', { key: 'w', style: S.msg }, m.forgottenAt ? `遗忘于 ${fmtTime(m.forgottenAt)}` : `${m.sourceAt ? '提及' : '记录'}于 ${fmtTime(m.sourceAt || m.createdAt)}`),
+		          h('span', { key: 's', style: S.msg }, String(m.scope || '')),
 		          h('span', { key: 'i', style: S.chip }, `重要 ${Number(m.importance || 0).toFixed(2)}`),
 		          m.alarmStatus && h('span', { key: 'alarm', style: S.chip }, `闹钟 · ${{ scheduled: '待提醒', fired: '已提醒', cancelled: '已取消', queued: '已排队', sending: '发送中', dispatching: '唤醒中' }[m.alarmStatus] || '待核实'}`),
 		          m.dueAt && h('span', { key: 'deadline', style: S.chip }, `${m.dueAt <= Date.now() ? '已到期' : '截止'} ${fmtTime(m.dueAt)}`),
 		          m.effective != null ? h('span', { key: 'e', style: S.chip }, `清晰度 ${Number(m.effective).toFixed(2)}`) : null,
-		          Number(m.forgottenAt) > 0 ? h('span', { key: 'f', style: S.badge(false) }, '已遗忘') : null,
+		          m.forgottenAt ? h('span', { key: 'f', style: S.msg }, m.forgetReason || '已遗忘') : null,
+		          m.history ? h('span', { key: 'history', style: S.msg }, `仅历史 · ${m.reason}`) : null,
+		          !m.dueAt && m.until && !m.history ? h('span', { key: 'until', style: S.msg }, `自动引用至 ${fmtTime(m.until)}`) : null,
 		          m.needsConfirmation ? h('span', { key: 'conflict', style: S.badge(false) }, '偏好冲突，待确认') : null,
 		          ...(Array.isArray(m.tags) ? m.tags.slice(0, 4).map((t, i) => h('span', { key: 't' + i, style: S.chip }, t)) : []),
 		        ]),
@@ -1989,7 +2013,7 @@ window.__ModuleLoader__.load({
 		            },
 		          }, '改重要性'),
 		          h('button', {
-		            key: 'p', style: Object.assign({}, S.btn, { color: '#b3261e' }), disabled: busy2,
+		            key: 'p', style: Object.assign({}, S.btn, { color: 'var(--qq-warn)' }), disabled: busy2,
 		            onClick: () => {
 		              const ok = window.confirm('彻底删除这一条？会先整库备份到 .revisions/，然后从库和导出里都去掉。')
 		              if (ok) act('彻底删除', { op: 'purge', id: m.id }, refreshAll)
@@ -1997,7 +2021,8 @@ window.__ModuleLoader__.load({
 		          }, '彻底删除'),
 		          h('span', { key: 'id', style: { fontSize: 11, opacity: .5 } }, m.id),
 		        ]),
-		      ])) : h('div', { style: S.msg }, list ? '还没有记忆。先在上面配好「整理模型」，或者对面说一句「记住…」。' : '读取中…')),
+		      ])) : h('div', { style: S.msg }, !list ? '暂无数据' : list.kw || scopeFilter ? '此状态下没有匹配的记忆' :
+		        ({ current: '暂无当前记忆', history: '暂无历史记录', forgotten: '暂无已遗忘的记忆' })[memoryView])),
 		  ])
 
 		  function showMemory(id) {
@@ -2017,6 +2042,7 @@ window.__ModuleLoader__.load({
 		    h('div', { style: S.title, key: 't' }, '记忆来源与修订'),
 		    h('div', { style: Object.assign({}, S.msg, { whiteSpace: 'pre-wrap' }), key: 'b' },
 		      `${detail.memory && detail.memory.text}\n\n`
+		      + `入库 ${fmtTime(detail.memory.createdAt)}${detail.memory.sourceAt ? ` · 原消息 ${fmtTime(detail.memory.sourceAt)}` : ''}\n`
 		      + `相关 ${detail.score ? detail.score.relevance : '—'}｜新鲜 ${detail.score ? detail.score.fresh : '—'}｜重要 ${detail.score ? detail.score.importance : '—'}\n`
 		      + `当前综合分 ${detail.score ? detail.score.score : '—'}\n`
 		      + `来源 ${detail.memory.scope} · ${sourceLabel(detail.memory)}`),

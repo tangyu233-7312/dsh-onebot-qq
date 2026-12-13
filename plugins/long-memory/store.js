@@ -48,18 +48,20 @@ function storedMemory(m, fallbackId = '') {
   const id = String(m.id || fallbackId || `m_${ymd(at)}_${String(new Date(at).getHours()).padStart(2, '0')}${String(new Date(at).getMinutes()).padStart(2, '0')}${String(new Date(at).getSeconds()).padStart(2, '0')}_${rid()}`)
   const memory = {
     id, key: String(m.key || scope), kind: String(m.kind || (scope.startsWith('group:') ? 'group' : 'private')), scope,
-    text: String(m.text || '').trim(), importance: Math.max(0, Math.min(1, Number(m.importance) || 0.5)),
+    text: String(m.text || '').trim(), importance: Number.isFinite(Number(m.importance)) ? Math.max(0, Math.min(1, Number(m.importance))) : 0.5,
     memoryType: String(m.memoryType || 'fact'), tags: Array.isArray(m.tags) ? m.tags.slice(0, 12).map(String) : [],
     entities: Array.isArray(m.entities) ? m.entities.slice(0, 8) : [],
     sourceMsgIds: Array.isArray(m.sourceMsgIds) ? m.sourceMsgIds.slice(0, 40) : [],
     ...(m.sourceKind ? { sourceKind: m.sourceKind } : {}),
+    ...(Number(m.sourceAt) > 0 && Number(m.sourceAt) <= at ? { sourceAt: Number(m.sourceAt) } : {}),
+    ...(['durable', 'temporary'].includes(m.lifetime) ? { lifetime: m.lifetime } : {}),
+    ...(Number(m.dueAt) > 0 && Number.isFinite(new Date(Number(m.dueAt)).getTime()) ? { dueAt: Number(m.dueAt) } : {}),
     createdAt: at, lastRecalledAt: 0, lastReinforcedAt: Number(m.lastReinforcedAt) || 0,
     recallCount: 0, forgottenAt: 0, forgetReason: '', origin: String(m.origin || 'organize'),
   }
   if (['plan', 'commitment'].includes(memory.memoryType)) {
     if (m.alarmId) memory.alarmId = String(m.alarmId)
     memory.state = MEMORY_STATES.has(String(m.state || '')) ? String(m.state) : 'active'
-    if (Number.isFinite(Number(m.dueAt)) && Number(m.dueAt) > 0) memory.dueAt = Number(m.dueAt)
   }
   if (Array.isArray(m.relatedIds)) memory.relatedIds = [...new Set(m.relatedIds.map(String))].slice(0, 12)
   if (!memory.text) throw new Error('记忆正文为空')
@@ -175,6 +177,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       row.forgetReason = ''
       row.memory.forgottenAt = 0
       row.memory.forgetReason = ''
+      row.memory.restoredAt = at
     } else if (ev.op === 'boost') {
       const v = Number(ev.importance)
       if (Number.isFinite(v)) row.memory.importance = Math.max(0, Math.min(1, v))
@@ -395,7 +398,8 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     for (let i = 0; i < batch.memories.length; i += 1) {
       const input = batch.memories[i]
       if (obsolete.has(normalizedText(input.text))) continue
-      const duplicate = [...candidateRows.values()].find((m) => !Number(m.forgottenAt) && m.scope === key && normalizedText(m.text) === normalizedText(input.text))
+      const duplicate = [...candidateRows.values()].find((m) => !Number(m.forgottenAt) && m.scope === key &&
+        normalizedText(m.text) === normalizedText(input.text) && (m.dueAt || 0) === (input.dueAt || 0))
       if (duplicate) {
         const importance = Math.max(Number(duplicate.importance) || 0, Number(input.importance) || 0)
         const tags = [...new Set([...(duplicate.tags || []), ...(input.tags || [])])].slice(0, 12).map(String)
@@ -618,6 +622,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         changes.relatedIds = []
         changes.sourceMsgIds = []
         changes.sourceKind = 'moved'
+        unset.add('sourceAt')
         unset.add('alarmId')
         unset.add('revisions')
       }
@@ -631,6 +636,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
           const prior = { text: old.text, at: Date.now(), sourceKind: old.sourceKind || 'legacy', sourceMsgIds: old.sourceMsgIds || [] }
           changes.revisions = [...(old.revisions || []), prior].slice(-10)
           changes.sourceKind = correctionMessageId == null ? 'edited' : 'corrected'
+          unset.add('sourceAt')
           changes.sourceMsgIds = correctionMessageId == null ? [] : [correctionMessageId]
         }
       }
@@ -671,7 +677,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         if (!['plan', 'commitment'].includes(nextType)) {
           unset.add('alarmId')
           unset.add('state')
-          unset.add('dueAt')
+          if (['plan', 'commitment'].includes(old.memoryType)) unset.add('dueAt')
           unset.add('stateUpdatedAt')
         }
       }
@@ -684,7 +690,6 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         unset.delete('state')
       }
       if (Object.prototype.hasOwnProperty.call(patch, 'dueAt')) {
-        if (!['plan', 'commitment'].includes(nextType)) throw new Error('只有计划或承诺可以设置截止日期')
         const rawDue = patch.dueAt
         if (old.alarmId && !unset.has('alarmId') && Number(rawDue) !== old.dueAt) throw new Error('关联记忆请从闹钟改时')
         if (rawDue == null || rawDue === '') {
@@ -692,7 +697,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         } else {
           const numeric = Number(rawDue)
           const dueAt = Number.isFinite(numeric) && numeric > 0 ? numeric : Date.parse(String(rawDue))
-          if (!Number.isFinite(dueAt) || dueAt <= 0) throw new Error('截止日期无效')
+          if (!Number.isFinite(new Date(dueAt).getTime()) || dueAt <= 0) throw new Error('截止日期无效')
           changes.dueAt = dueAt
           unset.delete('dueAt')
         }

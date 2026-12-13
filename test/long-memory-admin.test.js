@@ -79,6 +79,30 @@ test('mem：status / list / get / forget / restore / boost / export / import 全
   assert.equal(lm.store.size(), 2)
 })
 
+test('记忆页先分状态再分页，按遗忘时间查找和恢复，清晰度随时间变化', async t => {
+  const { lm, api } = await boot(t)
+  const scope = `private:${ADMIN_QQ}`
+  const now = Date.now()
+  const list = payload => api.handle('mem', { op: 'list', ...payload })
+  const old = lm.store.add({ scope, text: '旧偏好', importance: 0.8, memoryType: 'preference', createdAt: now - 25 * 86400000 })
+  const expired = lm.store.add({ scope, text: '到期事实', importance: 0.7 })
+  assert.equal((await api.handle('mem', { op: 'edit', id: expired.id, dueAt: now - 1 })).ok, true)
+  const other = lm.store.add({ scope: 'group:20001', text: '另一条', createdAt: now })
+  lm.store.forget(other.id, '手动', now - 1000)
+  lm.store.forget(old.id, '测试恢复', now)
+  for (let i = 0; i < 201; i++) lm.store.add({ scope, text: '普通记忆' + i, createdAt: now + i })
+  const forgotten = await list({ view: 'forgotten', limit: 1 })
+  assert.deepEqual(forgotten.counts, { current: 201, history: 1, forgotten: 2 })
+  assert.equal(forgotten.items[0].id, old.id)
+  assert.ok(forgotten.items[0].effective > 0 && forgotten.items[0].effective < 0.8)
+  assert.equal((await list({ forgotten: true, q: '测试恢复', scope })).filtered, 1)
+  assert.deepEqual((await list({ view: 'history' })).items.map(m => m.id), [expired.id])
+  assert.equal((await list({ page: 1 })).items.length, 1)
+  await api.handle('mem', { op: 'restore', id: old.id })
+  assert.equal((await list({ view: 'forgotten', page: 1, limit: 1 })).page, 0)
+  assert.equal((await list({ q: '旧偏好' })).items[0].effective, 0.8)
+})
+
 test('mem.edit：控制台能改正文、标签和类型字段，并拒绝越界作用域', async (t) => {
   const { api, lm } = await boot(t)
   const scope = 'private:' + ADMIN_QQ

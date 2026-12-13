@@ -25,7 +25,8 @@ import { createCorrections } from './corrections.js'
 import { pendingConflicts } from './conflicts.js'
 import { memoryDeadline, resolveDeadlines } from './deadlines.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
-import { rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText } from './decay.js'
+import { rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText, hasTopic } from './decay.js'
+import { validity, dateOf, referenceAt } from './validity.js'
 import { chatComplete, normalizeLlmConfig } from './relay.js'
 
 /** 记忆库默认目录（相对数据目录，与其它状态文件同处一地）。 */
@@ -232,6 +233,11 @@ export default {
       label: '单次正文上限',
       hint: '喂给模型的聊天正文最多多少字（超出从最早的开始丢）。',
     },
+    minAutoImportance: {
+      type: 'float', default: 0.6, min: 0, max: 1, step: 0.05, group: '记忆', section: '整理',
+      label: '自动整理最低重要性',
+      hint: '低于此分不新增。无明确期限的经历和情绪额外提高 0.15，最高为 1。引用对方明确要求记住的消息和手动记忆不受此限。',
+    },
     maxMemoriesPerRound: {
       type: 'int', default: 5, min: 1, max: 20, step: 1, unit: '条', group: '记忆', section: '整理',
       label: '单次最多产出几条记忆',
@@ -256,6 +262,16 @@ export default {
       type: 'int', default: 3, min: 0, max: 20, step: 1, unit: '行', group: '记忆', section: '检索',
       label: '检索时额外参考几行上文',
       hint: '除了本轮这句话，再从群聊上文里取几行一起当查询词（0 = 只看本轮这句）。',
+    },
+    episodeDays: {
+      type: 'int', default: 3, min: 1, max: 30, step: 1, unit: '天', group: '记忆', section: '遗忘',
+      label: '短期记录自动引用天数',
+      hint: '自动整理的短期记录、普通经历、情绪和低分琐事，超过此时间只供回顾。明确的日期和期限优先。',
+    },
+    planReviewDays: {
+      type: 'int', default: 14, min: 1, max: 365, step: 1, unit: '天', group: '记忆', section: '遗忘',
+      label: '无期限计划确认间隔',
+      hint: '自动整理的计划和约定一直没有后续确认，超过此时间后转入历史，不再当作待办。',
     },
     graceDays: {
       type: 'int', default: 7, min: 0, max: 90, step: 1, unit: '天', group: '记忆', section: '遗忘',
@@ -334,6 +350,8 @@ export default {
       const cfg = cfgOf()
       return {
         now,
+        episodeDays: num(cfg.episodeDays, 3, 1, 30),
+        planReviewDays: num(cfg.planReviewDays, 14, 1, 365),
         graceDays: num(cfg.graceDays, 7, 0, 90),
         halfLifeDays: num(cfg.halfLifeDays, 18, 2, 365),
         forgetThreshold: num(cfg.forgetThreshold, 0.2, 0, 0.9),
@@ -351,7 +369,7 @@ export default {
       for (const m of store.all()) {
         if (Number(m.forgottenAt) > 0) continue
         // 计划本身是历史事件：过时后停止作为待办召回，但仍可在相关话题中查询。
-        if (['plan', 'commitment'].includes(String(m.memoryType || ''))) continue
+        if (['plan', 'commitment'].includes(String(m.memoryType || '')) || m.dueAt > now) continue
         if (isForgettable(m, o)) {
           try { if (store.forget(m.id, '清晰度低于遗忘阈值')) gone.push(m.id) } catch { /* ignore */ }
         }
@@ -370,11 +388,11 @@ export default {
       sweepForgotten(now)
       const o = { ...decayOpts(now), scope: chatKey, text, qqList, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
       const rows = resolveDeadlines(store.all().filter(m => m.scope === chatKey), bot.shared.alarms)
-      const conflicts = pendingConflicts(rows)
+      const conflicts = pendingConflicts(rows.filter(m => !validity(m, o).history))
       const hits = rankMemories(currentOnly ? rows.filter(m => !conflicts.has(m.id)) : rows, o)
       for (const hit of hits) if (conflicts.has(hit.memory.id)) hit.needsConfirmation = true
       const picked = hits.map((h) => h.memory).filter(memory => !(shown instanceof Map) || shown.get(memory.id) !== memoryVersion(memory))
-      return { hits, ...buildInjection(picked, { now, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
+      return { hits, ...buildInjection(picked, { ...o, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
         // 记忆块抬头（控制台「提示词 → 长期记忆」可改）：传空串 = 不要抬头，别偷偷补默认值
         header: bot.prompt('memory.header') }) }
     }
@@ -392,9 +410,10 @@ export default {
         if (recentRecalls.length > 30) recentRecalls.pop()
       }
       const shown = []
+      const options = decayOpts()
       const reinforce = []
       for (const m of memories) {
-        if (userTurn?.text && !userTurn.reinforced.has(m.id) && userMentionsMemory(m, userTurn.text)) reinforce.push(m.id)
+        if (userTurn?.text && !userTurn.reinforced.has(m.id) && !validity(m, options).history && userMentionsMemory(m, userTurn.text)) reinforce.push(m.id)
         else shown.push(m.id)
       }
       try {
@@ -461,7 +480,10 @@ export default {
           text: ev.wake.kind === 'proactive' ? '' : String(ev.rawText ?? ev.text ?? '').trim(),
           reinforced: delta?.reinforced instanceof Set ? delta.reinforced : new Set(),
         })
-        if (cfg.injectEnabled === false) return
+        if (cfg.injectEnabled === false || ev.wake.kind === 'alarm') return
+        // 私聊主动轮没有新消息。空查询按新鲜度取前几条，会反复把同一段旧事塞进会话。
+        if (ev.wake.kind === 'proactive' && (!ev.isGroup || ev.wake.reason === 'silence')) return
+        if (ev.wake.kind !== 'proactive' && !hasTopic(ev.text)) return
         const lines = num(cfg.recallContextLines, 3, 0, 20)
         const hist = String(ev.historyBlock || '')
         const tail = lines > 0 ? hist.split('\n').slice(-lines - 1).join('\n') : ''
@@ -489,11 +511,11 @@ export default {
     // 工具名不带前缀：内核会统一加 `mcp__qq__`（见 contracts.js toolPrefix）。
     if (cfgOf().toolRemember !== false) {
       bot.registerTool('remember', {
-        description: '把一件值得长期记住的事记下来（对方说「记住…」、或刚说了一件重要的事时用）。'
+        description: '只记对方明确要求记住的事、稳定偏好和重要约定。跳过日常琐事、临时进度和自己的推测。'
           + '只记当前聊天的事。短期事项给出期限。未来提醒先成功 set_alarm，再用 alarmId 关联。记忆本身不会发提醒。',
         parameters: {
           text: { type: 'string', required: true, description: '一句话记忆，以「我」的口吻写（≤200 字）' },
-          importance: { type: 'number', description: '重要性 0~1：承诺/关键转折 0.85+，喜好/计划/强烈情绪 0.6+，日常 0.5' },
+          importance: { type: 'number', description: '重要性 0~1：承诺/关键转折 0.85+，稳定喜好/计划 0.6+' },
           type: { type: 'string', description: 'commitment | plan | preference | event | emotion | fact（可省）' },
           ttlMinutes: { type: 'number', description: '临时事项的有效分钟数，正整数，到期后只作历史查询' },
           dueAt: { type: 'string', description: '计划的截止时间，带时区 ISO 格式，与 ttlMinutes、alarmId 三选一' },
@@ -531,8 +553,7 @@ export default {
     // 默认开：只有显式关掉（false）才不注册。热改开关要重启插件才生效 —— 控制台提示里写明。
     if (cfgOf().toolRecall !== false) {
       bot.registerTool('recall_memory', {
-        description: '主动翻一下自己的长期记忆（想不起对方以前说过什么时用）。只返回当前这段关系/这个群里的记忆；'
-          + '每轮最重要的是已经自动注入给你的那几条，这里用于补充细节。',
+        description: '只查询当前聊天。带关键词查询可能返回历史，history 为 true 的记录不可当作近况或待办。',
         parameters: {
           query: { type: 'string', description: '想找什么（可省，省了就按最近被想起的排）' },
           limit: { type: 'number', description: '最多几条（默认 5）' },
@@ -545,22 +566,29 @@ export default {
           if (!scope) return { ok: false, reason: '拿不到当前会话（请重试一次）' }
           if (!scopeAllowed(scope)) return { ok: false, count: 0, items: [], reason: '这个会话不在「存储范围」里' }
           const limit = num(a.limit, 5, 1, 20)
-          const { hits } = recall(scope, { text: String(a.query || ''), qqList: [String(a.qq || adminQq())], topK: limit })
+          const query = String(a.query || '').trim()
+          if (!query && (turn.wakeKind === 'proactive' || turn._wakeKind === 'proactive')) return { ok: true, count: 0, items: [], note: '主动开口时请提供具体话题' }
+          const { hits } = recall(scope, { text: query, qqList: [String(a.qq || adminQq())], topK: limit })
+          const options = decayOpts()
           recordRecall(hits.map((hit) => hit.memory), turn.memoryRecallTurn, 'tool')
           recordAwakeSeed(turn, hits.map(hit => hit.memory), turn.memoryRecallTurn)
           return {
             ok: true,
             count: hits.length,
-            items: hits.map((h) => ({
-              text: h.memory.text,
-              ...(h.memory.alarmStatus ? { alarmStatus: h.memory.alarmStatus } : {}),
-              ...(h.needsConfirmation ? { needsConfirmation: true, note: '同一会话有相反的偏好，请先确认' } : {}),
-              ...(h.memory.state ? { state: h.memory.state, dueAt: h.memory.dueAt,
-                pastDue: Boolean(h.memory.dueAt && h.memory.dueAt <= Date.now()) } : {}),
-              when: agoText(h.memory.createdAt),
-              importance: Math.round(Number(h.memory.importance) * 100) / 100,
-              score: Math.round(h.score * 100) / 100,
-            })),
+            items: hits.map(({ memory, needsConfirmation, score }) => {
+              const status = validity(memory, options)
+              const at = referenceAt(memory)
+              return {
+                text: memory.text, ...status,
+                ...(memory.alarmStatus ? { alarmStatus: memory.alarmStatus } : {}),
+                ...(needsConfirmation ? { needsConfirmation, note: '同一会话有相反的偏好，请先确认' } : {}),
+                ...(memory.state ? { state: status.history && memory.state === 'active' ? 'stale' : memory.state } : {}),
+                ...(memory.dueAt ? { dueAt: memory.dueAt, pastDue: memory.dueAt <= options.now } : {}),
+                when: `${dateOf(at)}（${agoText(at, options.now)}）`,
+                importance: Math.round(Number(memory.importance) * 100) / 100,
+                score: Math.round(score * 100) / 100,
+              }
+            }),
             note: hits.length ? '' : '这里还没有相关记忆',
           }
         },
@@ -650,6 +678,7 @@ export default {
       // 空间仅使用当前群允许自动召回的内容，不让旧事件日志绕开权限、修订或期限。
       publicGroupRows() {
         const now = Date.now()
+        const options = decayOpts(now)
         const byScope = new Map()
         if (!on() || cfgOf().injectEnabled === false) return byScope
         const allowed = new Map()
@@ -659,7 +688,7 @@ export default {
           return allowed.get(row.scope)
         })
         for (const row of resolveDeadlines(groups, bot.shared.alarms)) {
-          if ((row.dueAt && row.dueAt <= now) || (row.state && row.state !== 'active')) continue
+          if (validity(row, options).history || (!row.dueAt && !row.state && isForgettable(row, options))) continue
           if (!byScope.has(row.scope)) byScope.set(row.scope, [])
           byScope.get(row.scope).push(row)
         }

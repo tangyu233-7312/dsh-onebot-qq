@@ -833,6 +833,50 @@ test('整理：明确完成计划会更新状态，但保留原记忆', async ()
   assert.equal(createStore({ dir, log: { warn() {} } }).get(plan.id).state, 'completed', '重开后状态事件仍在')
 })
 
+test('空白主动轮和泛泛收尾不注入旧事，具体话题保留事实，历史查询不续期', async t => {
+  const { h, lm } = await boot(t, { plugin: { forgetThreshold: 0 } })
+  const scope = `private:${ADMIN_QQ}`
+  const old = Date.now() - 20 * DAY
+  const routine = lm.store.add({ scope, text: '宿舍平时晚上断电', importance: 0.7, tags: ['宿舍', '断电'], createdAt: old })
+  const ended = lm.store.add({ scope, text: '今天活动结束要洗漱', memoryType: 'event', tags: ['结束', '洗漱'], createdAt: old })
+  const plan = lm.store.add({ scope, text: '要准备板报', memoryType: 'plan', tags: ['板报'], createdAt: old })
+  for (const [kind, text] of [['proactive', ''], ['private', '结束'], ['private', '赶紧洗漱然后上床'], ['private', '板报']]) {
+    const ev = createEvent({ chatKey: scope, sender: { qq: ADMIN_QQ }, text })
+    ev.wake = { kind }
+    await h.kernel.pipeline.prepare(ev)
+    assert.equal(ev._scratch.memoryCount || 0, 0, text)
+  }
+  for (const id of [routine.id, ended.id, plan.id]) assert.equal(lm.store.get(id).recallCount, 0)
+  assert.match(lm.recall(scope, { currentOnly: true, text: '宿舍断电' }).block, /\d{4}-\d{2}-\d{2} 记录.*宿舍平时晚上断电/)
+  const hits = await turnStore.run({ chatKey: scope, memoryRecallTurn: { text: '板报', reinforced: new Set() } },
+    () => h.kernel.toolDefs.get('recall_memory').execute({ query: '板报' }))
+  assert.equal(hits.items[0].history, true)
+  assert.equal(lm.store.get(plan.id).lastReinforcedAt, 0)
+  lm.store.setState(plan.id, 'active')
+  assert.match(lm.recall(scope, { currentOnly: true, text: '板报' }).block, /准备板报/)
+})
+
+test('自然日按北京时间切换，临时记录不能经关联重新注入，明确期限和反复习惯优先', () => {
+  const scope = 'private:1'
+  const at = Date.parse('2025-12-31T23:58:00+08:00')
+  const now = at + 3 * 60000
+  assert.equal(agoText(at, now), '昨天')
+  const base = { scope, sourceAt: at, createdAt: now, importance: 0.8, origin: 'organize', tags: ['排练'], memoryType: 'plan' }
+  const rows = ['今天排练', '明天排练', '周三排练', '12月31日排练', '每周三排练', '今晚排练'].map((text, i) => ({ ...base, id: String(i), text }))
+  rows[5].dueAt = now + DAY
+  rows[1].relatedIds = ['0']
+  const current = rankMemories(rows, { scope, text: '排练', currentOnly: true, now, topK: 10 })
+  assert.deepEqual(current.map(x => x.memory.id).sort(), ['1', '4', '5'])
+  const block = buildInjection(current.map(x => x.memory), { now }).block
+  assert.match(block, /2025-12-31 提及，昨天/)
+  assert.match(block, /截止 2026-01-02 00:01/)
+  const friday = { ...base, text: '周五排练', sourceAt: Date.parse('2026-01-04T17:00:00+08:00') }
+  const matches = (memory, date) => rankMemories([memory], { scope, text: '排练', currentOnly: true, now: Date.parse(date) }).length
+  assert.equal(matches(friday, '2026-01-05'), 1, '周日约周五，周一仍有效')
+  assert.equal(matches(friday, '2026-01-10'), 0, '过了原定日期不能顺延到下周')
+  assert.equal(matches({ ...friday, text: '本周五排练' }, '2026-01-05'), 0)
+})
+
 test('集成：长期计划不会被自动遗忘，无关话题不提，相关追问仍可回忆', async (t) => {
   const { lm } = await boot(t)
   const now = Date.now()

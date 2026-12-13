@@ -131,6 +131,36 @@ test('逐条记忆区分实际引用和批次来源，排除虚构编号、管�
   assert.deepEqual(entries.map(m => [m.sourceKind, m.sourceMsgIds]), [['cited', [2]], ['batch', [1, 2]]])
 })
 
+test('跨午夜整理按原消息确定日期，跳过日常与低分见闻，保留明示请求和限时事实', async t => {
+  const dir = fixture(t)
+  const store = createStore({ dir, log: quiet })
+  const calls = []
+  const scope = 'private:1'
+  const ts = Date.parse('2025-05-01T23:59:00+08:00')
+  const rows = ['去洗漱了', '吃了面', '帮我记住蓝色标签', '今天临时换教室', '偏好简短回答'].map((text, i) =>
+    ({ dir: 'in', text, ts: ts + i * 16000, messageId: i + 1 }))
+  const answer = JSON.stringify([
+    { text: '准备去洗漱', type: 'event', importance: 0.85, sourceMsgIds: [1] },
+    { text: '吃了面', type: 'fact', importance: 0.5, sourceMsgIds: [2] },
+    { text: '蓝色标签', type: 'fact', importance: 0.45, sourceMsgIds: [3] },
+    { text: '换教室', type: 'fact', importance: 0.7, dueAt: '2025-05-01', sourceMsgIds: [4] },
+    { text: '偏好简短回答', type: 'preference', lifetime: 'durable', importance: 0.7, sourceMsgIds: [5] },
+  ])
+  const org = organizerOf(store, answer, calls)
+  const preview = await org.organizeOne({ scope, rows, dryRun: true })
+  assert.equal(preview.wouldAdd, 3)
+  assert.equal(store.size(), 0)
+  const result = await org.organizeOne({ scope, rows })
+  assert.equal(result.added, 3)
+  assert.match(calls[0].messages.at(-1).content, /2025-05-01 23:59 \[4\].*换教室\n2025-05-02 00:00 \[5\]/)
+  const reopened = createStore({ dir, log: quiet })
+  const entries = reopened.all()
+  assert.deepEqual(entries.map(m => m.text), ['蓝色标签', '换教室', '偏好简短回答'])
+  assert.equal(entries[1].sourceAt, rows[3].ts)
+  assert.equal(entries[1].dueAt, ts + 60000)
+  assert.equal(reopened.watermarkOf(scope), rows[4].ts)
+})
+
 test('整理批次：来源仅包含正文实际纳入的消息，省略窗口不伪装下一轮补齐', async (t) => {
   const dir = fixture(t)
   const store = createStore({ dir, log: quiet })

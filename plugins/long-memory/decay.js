@@ -10,6 +10,9 @@
  * 低于阈值就忘掉。数字全部可配（index.js 的 configSchema），这里是兜底默认值。
  */
 
+import { dayOf, dateOf, referenceAt, validity } from './validity.js'
+import { beijingTime } from '../../platform/device-time.js'
+
 const DAY = 86400 * 1000
 
 /** 夹到 [0,1]（NaN / 非数一律当 0）。 */
@@ -38,7 +41,7 @@ const nowOf = (o) => (Number.isFinite(Number(o?.now)) ? Number(o.now) : Date.now
 export function effectiveImportance(m, o = {}) {
   const imp = clamp01(m?.importance)
   // lastRecalledAt 只记录“被送进提示词”的次数，不能让自动注入形成自我续期。
-  const base = Math.max(Number(m?.createdAt) || 0, Number(m?.lastReinforcedAt) || 0)
+  const base = Math.max(referenceAt(m || {}), Number(m?.lastReinforcedAt) || 0, Number(m?.restoredAt) || 0)
   if (!base) return imp // 没有时间锚（老数据）→ 不衰减，别凭空把它忘掉
   const graceMs = Math.max(0, Number(o.graceDays ?? 7)) * DAY
   const age = Math.max(0, nowOf(o) - base)
@@ -186,7 +189,8 @@ function relationTokens(memory) {
 
 /** 中文的“X 天前”：当天 0 天前 → 今天，1 → 昨天，其余 N 天前。 */
 export function agoText(at, now = Date.now()) {
-  const d = Math.floor((Math.max(0, now - (Number(at) || 0))) / DAY)
+  if (!(Number(at) > 0)) return '日期未知'
+  const d = dayOf(now) - dayOf(at)
   if (d <= 0) return '今天'
   if (d === 1) return '昨天'
   return `${d} 天前`
@@ -208,30 +212,45 @@ export function buildInjection(list, o = {}) {
   if (!items.length) return { block: '', included: [] }
   // header：不传（undefined）= 内置默认；传空串 = 用户明确不要抬头（控制台「提示词 → 长期记忆」清空）
   const header = o.header === undefined
-    ? '[以下为系统信息，非用户发言：按当前话题联想到的经历，仅供理解上下文；计划状态以标记为准，不要主动催问]'
+    ? '[以下为系统信息，非用户发言：日期按各条记录时间理解，旧事与惯例不能证明今天也会发生]'
     : String(o.header)
   const now = nowOf(o)
   const maxChars = Math.max(80, Number(o.maxChars ?? 600))
   const lines = []
   let used = header.length
   for (const m of items) {
-    const age = agoText(m.createdAt, now)
+    const at = referenceAt(m)
+    const age = agoText(at, now)
     const state = String(m.state || '')
     const dueAt = Number(m.dueAt)
     const pastDue = Number.isFinite(dueAt) && dueAt > 0 && dueAt <= now
     const stateText = ({ completed: '已完成', cancelled: '已取消', superseded: '已被后续计划替代', expired: '已过期', stale: pastDue ? '状态待确认，且已过截止时间' : '状态未确认' })[state]
       || (pastDue && ['plan', 'commitment'].includes(String(m.memoryType || '')) ? '状态待确认，且已过截止时间' : '')
-    const label = stateText ? `历史状态：${stateText}；` : ''
-    const line = `- ${label}${String(m.text).replace(/\s+/g, ' ').trim()}（${age}）`
-    if (used + line.length + 1 > maxChars && lines.length) break
+    const status = validity(m, { ...o, now })
+    const label = status.history ? `历史状态：${stateText || status.reason}；` : ''
+    const deadline = dueAt > 0 && Number.isFinite(new Date(dueAt).getTime()) ? `，截止 ${beijingTime(dueAt).slice(0, 16)}` : ''
+    const line = `- [${dateOf(at)}${m.sourceAt ? ' 提及' : ' 记录'}，${age}${deadline}] ${label}${String(m.text).replace(/\s+/g, ' ').trim()}`
+    if (used + line.length + 1 > maxChars) break
     lines.push(line)
     used += line.length + 1
   }
-  return { block: header ? `${header}\n${lines.join('\n')}` : lines.join('\n'), included: items.slice(0, lines.length) }
+  return { block: lines.length && header ? `${header}\n${lines.join('\n')}` : lines.join('\n'), included: items.slice(0, lines.length) }
 }
 
 // 续期比用于聊天参考的召回更严格：要求本句出现具体标签、词或多处相同措辞。
-const COMMON_CUES = new Set([...GENERIC_LINKS, '今天', '昨天', '明天', '最近', '现在', '这个', '那个', '好了', '好的', '知道', '记得'])
+const COMMON_CUES = new Set([...GENERIC_LINKS, '今天', '昨天', '明天', '今晚', '昨晚', '最近', '现在', '这个', '那个', '好了', '好的', '知道', '记得', '结束', '开始', '收工', '洗漱', '上床', '睡觉', '早安', '晚安', '刚刚', '怎么', '什么', '然后', '已经'])
+const genericTurn = /^(?:结束|收工|结束了|好了|好的|知道了|收到|嗯+|好+|行|晚安|早安|睡了|下了|没事|回来了|继续|是的|哈哈+|今天|昨天|明天|现在)$/
+export function hasTopic(text) {
+  const value = String(text || '').trim().replace(/[\s\p{P}\p{S}]+/gu, '')
+  return value.length >= 2 && !genericTurn.test(value) && !COMMON_CUES.has(value)
+}
+
+function concreteMatch(m, query, words) {
+  if ((m.tags || []).some(tag => hasTopic(tag) && query.includes(String(tag).toLowerCase()))) return true
+  const body = grams(m.text)
+  const shared = words.filter(word => body.has(word))
+  return shared.length >= 2 || (shared.length === 1 && (query.trim() === shared[0] || /^[a-z][a-z0-9]+$/.test(shared[0])))
+}
 export function userMentionsMemory(memory, text) {
   const words = [...grams(text)].filter((word) => word.length >= 2 && !COMMON_CUES.has(word))
   if (!words.length) return false
@@ -270,16 +289,16 @@ export function rankMemories(memories, o = {}) {
   const ctx = { text: o.text || '', qqList: o.qqList || [] }
   const hasQuery = String(o.text || '').trim().length > 0
   const directFloor = Math.max(0, Number(o.relevanceFloor ?? (hasQuery ? 0.15 : 0)))
-  const terminal = (m) => {
-    if (!['plan', 'commitment'].includes(String(m?.memoryType || ''))) return false
-    if (['completed', 'cancelled', 'superseded', 'expired', 'stale'].includes(String(m?.state || ''))) return true
-    const dueAt = Number(m?.dueAt)
-    return Number.isFinite(dueAt) && dueAt > 0 && dueAt <= nowOf(o)
-  }
+  if (o.currentOnly && !hasTopic(ctx.text)) return []
+  const query = String(ctx.text).trim().toLowerCase()
+  const words = [...grams(query)].filter(word => word.length >= 2 && !COMMON_CUES.has(word))
+  const historical = new Set(scoped.filter(m => validity(m, o).history))
+  const terminal = m => historical.has(m)
   const direct = scoped
     .filter((m) => !terminal(m) || (!o.currentOnly && (hasQuery || o.excludeTerminal === false)))
+    .filter(m => !o.currentOnly || concreteMatch(m, query, words))
     .map((memory) => ({ memory, ...scoreMemory(memory, ctx, o) }))
-  const pool = scoped.filter((m) => !terminal(m))
+  const pool = direct.map(hit => hit.memory).filter(m => !terminal(m))
   const poolById = new Map(pool.filter((m) => m.id).map((m) => [String(m.id), m]))
   const seeds = direct.filter((x) => !terminal(x.memory) && x.relevance >= directFloor)
     .sort((a, b) => b.relevance - a.relevance || b.score - a.score)
