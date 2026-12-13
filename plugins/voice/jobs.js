@@ -198,5 +198,6 @@ export function createVoiceJobs({ file, run, now = Date.now, onError = () => {},
     controllers.clear()
   }
 
-  return { reserve, activate, failSubmission, markSubmissionUnknown, cancel, list, close }
+  const snapshot = () => tasks.slice(-8).reverse().map(({ id, state, acceptedAt }) => ({ id, state, at: acceptedAt, label: '唱歌' }))
+  return { reserve, activate, failSubmission, markSubmissionUnknown, cancel, list, snapshot, close }
 }

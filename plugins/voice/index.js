@@ -967,7 +967,11 @@ export default {
         } catch (error) { log.warn(`[唱歌] 失败回执未发送：${error.message}`) }
       },
     })
-    bot.onDispose?.(() => voiceJobs.close())
+    if (bot.shared) bot.shared.songJobs = voiceJobs.snapshot
+    bot.onDispose?.(() => {
+      voiceJobs.close()
+      if (bot.shared?.songJobs === voiceJobs.snapshot) delete bot.shared.songJobs
+    })
 
     // ── 工具 ①：说话 ─────────────────────────────────────────
     bot.registerTool('speak', {

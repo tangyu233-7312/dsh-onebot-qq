@@ -11,12 +11,12 @@ window.__ModuleLoader__.load({
 
 		// ── 样式（内联，省一个 CSS 资源） ─────────────────────────────────
 		const S = {
-			card: { border: '1px solid var(--dsh-border, #e4e7ec)', borderRadius: 10, padding: '12px 14px', marginBottom: 12 },
+			card: { border: '1px solid var(--dsh-border, #e4e7ec)', borderRadius: 8, padding: '14px 16px', marginBottom: 12 },
 			title: { fontWeight: 600, marginBottom: 6 },
 			row: { display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0', flexWrap: 'wrap' },
 			label: { flex: '1 1 auto' },
-			btn: { padding: '3px 10px', borderRadius: 6, border: '1px solid #d0d5dd', background: 'transparent', cursor: 'pointer', fontSize: 13 },
-			input: { width: 110, padding: '3px 8px', borderRadius: 6, border: '1px solid #d0d5dd', background: 'transparent', fontSize: 13 },
+			btn: { padding: '5px 11px', minHeight: 32, borderRadius: 6, border: '1px solid var(--dsh-border,#c7d1d8)', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 13 },
+			input: { width: 110, maxWidth: '100%', minHeight: 32, boxSizing: 'border-box', padding: '5px 9px', borderRadius: 6, border: '1px solid var(--dsh-border,#c7d1d8)', background: 'transparent', color: 'inherit', fontSize: 13 },
 			chip: { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 8px', borderRadius: 999, background: 'rgba(127,127,127,.12)', fontSize: 12, margin: '2px 4px 2px 0' },
 			badge: (ok) => ({ display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 12, marginRight: 6, background: ok ? '#dcfce7' : '#fee2e2', color: ok ? '#166534' : '#991b1b' }),
 			msg: { fontSize: 13, minHeight: 18, opacity: .85, whiteSpace: 'pre-wrap' },   // 多行消息（自检失败清单）原样换行
@@ -27,9 +27,9 @@ window.__ModuleLoader__.load({
 			flabel: { flex: '0 0 152px', fontSize: 12, opacity: .8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
 			btnOff: { opacity: .45, cursor: 'not-allowed' },
 			// 标签页（页内切换，不占设置左侧导航）
-			tabs: { display: 'flex', gap: 6, marginBottom: 10, borderBottom: '1px solid rgba(127,127,127,.25)', paddingBottom: 6, flexWrap: 'wrap' },
-			tab: { padding: '4px 14px', borderRadius: 8, border: '1px solid transparent', background: 'transparent', cursor: 'pointer', fontSize: 13, opacity: .7 },
-			tabOn: { padding: '4px 14px', borderRadius: 8, border: '1px solid #d0d5dd', background: 'rgba(127,127,127,.14)', cursor: 'pointer', fontSize: 13, fontWeight: 600, opacity: 1 },
+			tabs: { display: 'flex', gap: 4, marginBottom: 14, borderBottom: '1px solid rgba(127,127,127,.22)', paddingBottom: 8, flexWrap: 'wrap' },
+			tab: { padding: '8px 12px', borderRadius: 6, border: 0, background: 'transparent', cursor: 'pointer', color: 'inherit', fontSize: 14, opacity: .82 },
+			tabOn: { padding: '8px 12px', borderRadius: 6, border: 0, background: '#096961', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 600 },
 			pgroup: { fontSize: 12, opacity: .65, marginTop: 10, marginBottom: 2, borderTop: '1px solid rgba(127,127,127,.18)', paddingTop: 8 },
 		}
 
@@ -128,14 +128,14 @@ window.__ModuleLoader__.load({
 			const renderInput = () => {
 				if (c.type === 'bool') {
 					return h('input', {
-						key: 'v', type: 'checkbox', checked: !!c.value, disabled: busy,
+						key: 'v', type: 'checkbox', 'aria-label': c.label, checked: !!c.value, disabled: busy,
 						onChange: (e) => run(`${c.label} = ${e.target.checked}`, () => call('set', { key: c.key, value: e.target.checked })),
 					})
 				}
 				if (c.type === 'enum') {
 					const opts = Array.isArray(c.options) ? c.options : []
 					return h('select', {
-						key: 'v', style: Object.assign({}, S.input, { width: 150 }), value: c.value ?? '', disabled: busy,
+						key: 'v', 'aria-label': c.label, style: Object.assign({}, S.input, { width: 150 }), value: c.value ?? '', disabled: busy,
 						onChange: (e) => run(`${c.label} = ${e.target.value}`, () => call('set', { key: c.key, value: e.target.value })),
 					}, opts.map((o) => {
 						const val = o && o.value !== undefined ? o.value : o
@@ -192,7 +192,7 @@ window.__ModuleLoader__.load({
 								width: '100%', minHeight: 84, fontFamily: 'inherit', color: 'inherit', lineHeight: 1.5,
 								resize: 'vertical', boxSizing: 'border-box',
 							}),
-							defaultValue: initText, rows: 4, disabled: busy, spellCheck: false,
+							defaultValue: initText, 'aria-label': c.label, rows: 4, disabled: busy, spellCheck: false,
 							onBlur: (e) => {
 								const raw = String(e.target.value ?? '')
 								if (raw === initText) return
@@ -231,11 +231,11 @@ window.__ModuleLoader__.load({
 			// 悬停说明：使用自绘气泡，避免原生 title 的浅色提示盖住深色面板。
 			const TIP = tip && tip.key === c.key ? tip.text : ''
 			return h('div', {
-				style: c.hint && TIP ? Object.assign({}, S.row, { position: 'relative' }) : S.row,
+				style: { ...S.row, position: TIP ? 'relative' : undefined, paddingBlock: 9, borderBottom: '1px solid rgba(127,127,127,.14)' },
 				key: c.key,
 			}, [
 				h('span', { style: S.label, key: 'l' }, [
-					c.label,
+					c.label, c.modified ? h('small', { key: 'changed', style: { ...S.chip, marginLeft: 6 } }, '已修改') : null,
 					c.hint ? h('button', {
 						key: 'i',
 						type: 'button',
@@ -339,22 +339,31 @@ window.__ModuleLoader__.load({
 			// （入群欢迎的文案/图片池/测试就是这样接进去的 —— 之前另起一个 Fold，结果页面出现两个同名块）。
 			const { schema, group, onlySection = '', skipSections = [], sectionExtras = null, ...api } = props
 			const skipSec = new Set([].concat(skipSections || []))
-			const list = (schema.controls || []).filter((c) => c.group === group
+			const [showDisabled, setShowDisabled] = react.useState(false)
+			const [openSec, setOpenSec] = react.useState({})
+			const inactive = new Set((schema.modules || []).filter(m => !m.on).map(m => m.id))
+			const controls = (schema.controls || []).filter((c) => c.group === group
 				&& (!onlySection || c.section === onlySection)
 				&& !(c.section && skipSec.has(c.section)))
-			if (!list.length) return h('div', { style: S.msg }, `（${group}组暂时没有开关）`)
+			if (!controls.length) return h('div', { style: S.msg }, `（${group}组暂时没有开关）`)
+			// 侧车登录和视频附加内容由多个插件共用，不能随链接解析开关隐藏。
+			const hidden = controls.filter(c => group !== '侧车运维' && c.field !== 'enabled' && inactive.has(c.plugin))
+			const list = showDisabled ? controls : controls.filter(c => !hidden.includes(c))
+			const sections = [...new Set(list.map(c => c.section).filter(Boolean))]
 			// 具名折叠块（c.section）：同一页里再分小节，默认收起 —— 如生图页的「备用接口 1/2」
-			const { useState } = react
-			const [openSec, setOpenSec] = useState({})
 			const showSection = (name) => {
 				const open = !!openSec[name]
+				const rows = list.filter(c => c.section === name)
+				const changed = rows.filter(c => c.modified).length
 				return h('div', { key: 'sec:' + name }, [
 					h('div', { style: S.row, key: 'hd' }, [
 						h('button', {
-							key: 'b', style: S.btn, disabled: api.busy,
+							key: 'b', style: { ...S.btn, flex: 1, border: 0, padding: '11px 12px', textAlign: 'left', fontWeight: 600, background: 'rgba(14,135,119,.08)' }, disabled: api.busy,
+							'aria-expanded': open,
 							title: `共 ${list.filter((c) => c.section === name).length} 项 —— 默认收起，点开调整`,
 							onClick: () => setOpenSec({ ...openSec, [name]: !open }),
 						}, sectionLabel(name, open)),
+						h('span', { key: 'count', style: S.group }, `${rows.length} 项${changed ? ` · ${changed} 已修改` : ''}`),
 					]),
 					open ? h('div', { key: 'body' }, [
 						...list.filter((c) => c.section === name).map((c) => ctrlRow(c, api)),
@@ -366,7 +375,12 @@ window.__ModuleLoader__.load({
 				])
 			}
 			return h('div', null, [
-				onlySection ? null : h('div', { style: S.group, key: 'gt' }, group),
+				h('div', { key: 'gt', style: { ...S.row, marginBlock: 10 } }, [
+					!onlySection && h('strong', { key: 'title', style: S.label }, group),
+					hidden.length > 0 && h('label', { key: 'hidden', style: S.msg }, [
+						h('input', { type: 'checkbox', key: 'toggle', checked: showDisabled, onChange: e => setShowDisabled(e.target.checked) }), `显示已停用的设置 (${hidden.length})`]),
+					sections.length >= 3 && h('button', { key: 'all', style: S.btn, onClick: () => setOpenSec(sections.every(s => openSec[s]) ? {} : Object.fromEntries(sections.map(s => [s, true]))) }, sections.every(s => openSec[s]) ? '全部收起' : '全部展开'),
+				]),
 				// 无 section 的项照常平铺；section 项收进折叠块（顺序按后端声明）
 				list.filter((c) => !c.section).map((c) => ctrlRow(c, api)),
 				// 顺序：没有进阶项的折叠块（如「私聊主动接话」）在前，整块都是进阶项的（如「提示词（可改）」）一律排到最后，
@@ -405,7 +419,8 @@ window.__ModuleLoader__.load({
 			// 所以按「后端 actions 里的 group」再到归并表里换算，找属于本页的。
 			const acts = actsForPage(props.schema, group)
 			return h('div', null, [
-				GROUP_NOTES[group] ? h('div', { key: 'note', style: S.msg }, GROUP_NOTES[group]) : null,
+				group === '人设与语气' && h(PersonaPanel, { key: 'versions', ...api }),
+				GROUP_NOTES[group] ? h('details', { key: 'note', style: S.msg }, [h('summary', { key: 'title' }, '设置说明'), GROUP_NOTES[group].replace(/\*\*/g, '')]) : null,
 				extraHead,
 				group === '自由时间' ? h(FreeTimePanel, { key: 'activity', ...api }) : null,
 				// 「群聊」页：群卡片（自定义交互）放在控件前面；「空间日记（看自己）」页：看自己那块放最后
@@ -538,13 +553,67 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		function PersonaPanel({ status, call, run, busy, setMsg, setConfirmBox }) {
+			const { current, personas = [] } = status.persona || {}
+			const [preview, setPreview] = react.useState(null)
+			const [loading, setLoading] = react.useState(false)
+			const inspect = async name => {
+				setLoading(true); setPreview(null)
+				try {
+					const result = await call('persona', { op: 'preview', name })
+					if (!result?.ok) throw new Error(result?.error || '无法读取人设')
+					setPreview(result)
+				} catch (error) { setMsg(error.message) } finally { setLoading(false) }
+			}
+			const confirm = () => setConfirmBox({ title: '切换人设', lines: [`${current || '未设置'} → ${preview.name}`,
+				'下一条消息起生效，保留当前对话。', ...(preview.missing.length ? ['配套文件不齐，工作区可能保留旧版文件。'] : [])],
+				okLabel: '确认切换', onOk: () => run('切换人设', async () => {
+					const result = await call('persona', { op: 'switch', name: preview.name, revision: preview.revision })
+					if (result.ok) setPreview(null)
+					return result
+				}) })
+			const pre = { whiteSpace: 'pre-wrap', font: 'inherit', fontSize: 13, padding: 12, background: 'rgba(127,127,127,.07)', maxHeight: 260, overflow: 'auto' }
+			return h('section', { 'aria-label': '人设版本', style: { marginBlock: 14 } }, [
+				h('h3', { key: 'hd', style: { fontSize: 15, marginBlock: 8 } }, `人设版本 · ${current || '未设置'}`),
+				h('div', { key: 'choices', style: S.row }, personas.map(p => h('button', { key: p.name, style: p.name === current ? S.tabOn : S.btn,
+					'aria-label': `预览人设 ${p.name}`, disabled: busy || loading, onClick: () => inspect(p.name) }, p.name))),
+				loading && h('p', { key: 'wait' }, '正在读取人设'),
+				preview && h('div', { key: 'preview' }, [
+					h('h4', { key: 'name' }, `预览 · ${preview.name}`),
+					h('div', { key: 'words' }, `唤醒词 · ${preview.wake.join('、') || '无专属唤醒词'}`),
+					h('details', { key: 'lines' }, [h('summary', { key: 'label' }, `专属句池 ${preview.lineCount} 句 · 共享底池 ${preview.baseCount} 句`), h('pre', { key: 'pre', style: pre }, preview.lines || '继承底池')]),
+					preview.missing.length > 0 && h('p', { key: 'warn', role: 'status' }, '缺少' + preview.missing.map(key => ({ lines: '专属句池', wake: '唤醒词', baseLines: '共享底池' })[key]).join('、') + '，原投递文件可能保留。'),
+					h('pre', { key: 'body', style: pre }, preview.body || '人设正文为空'),
+					h('div', { key: 'actions', style: S.row }, [
+						h('button', { key: 'close', style: S.btn, onClick: () => setPreview(null) }, '关闭预览'),
+						preview.name !== current && h('button', { key: 'switch', style: S.tabOn, disabled: busy || !preview.body.trim(), onClick: confirm }, '切换到此版本'),
+					]),
+				]),
+			])
+		}
+
+		function ActivitySummary({ status }) {
+			const days = status.replyDaily || []
+			const today = days[0] || {}
+			const average = row => row.sent ? `${(row.elapsedMs / row.sent / 1000).toFixed(2)} 秒` : '暂无'
+			const metrics = [['今日入站', today.incoming || 0], ['主动起念', today.proactive || 0], ['已确认回复', today.sent || 0], ['平均首回', average(today)]]
+			const states = { submitting: '提交中', queued: '等待处理', running: '进行中', sending: '发送中', cancelled: '已取消', failed: '未完成', sent: '已完成', delivery_unknown: '投递未确认', submission_unknown: '接单未确认' }
+			const jobs = status.mediaJobs || []
+			const active = jobs.filter(job => ['提交中', '等待处理', '进行中', '发送中'].includes(states[job.state] || job.state))
+			return h('section', { 'aria-label': '运行摘要', style: { marginTop: 14 } }, [
+				h('dl', { key: 'stats', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(132px,1fr))', gap: 14, padding: '16px 12px', background: 'rgba(15,132,113,.07)', borderTop: '2px solid #178b7d' } },
+					metrics.map(([k, v]) => h('div', { key: k }, [h('dt', { key: 'label', style: S.msg }, k), h('dd', { key: 'value', style: { margin: 0, fontSize: 21, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, v)]))),
+				h('details', { key: 'days' }, [h('summary', { key: 'label' }, '按日统计 · 北京时间'), ...days.map(row => h('div', { key: row.day, style: { ...S.msg, paddingBlock: 5 } },
+					`${row.day} · 入站 ${row.incoming} · 未唤醒 ${row.notWoken} · 门禁拦截 ${row.gated} · 主动起念 ${row.proactive} · 已确认回复 ${row.sent} · 平均首回 ${average(row)} · QQ 工具 ${row.tools} 次，失败 ${row.failedTools} 次`))]),
+				h('details', { key: 'jobs', open: active.length > 0, style: { marginTop: 10 } }, [h('summary', { key: 'label' }, `后台任务 · ${active.length} 项进行中`),
+					jobs.length ? jobs.map(job => h('div', { key: `${job.label}-${job.id}`, style: S.row }, `${new Date(job.at).toLocaleTimeString('zh-CN')} · ${job.label} · ${job.id} · ${states[job.state] || job.state}`)) : h('p', { key: 'empty', style: S.msg }, '暂无后台任务')]),
+			])
+		}
+
 		function TabOverview(props) {
 			const { schema, status, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = props
 			const health = status.health || {}
 			const svc = status.services || {}
-			const persona = status.persona || { personas: [] }
-			const lp = status.linesPool || {}
-			const lpN = (x) => (typeof x === 'number' ? x : '?')
 			const meta = status.meta || null
 			const onboarding = Array.isArray(status.onboarding) ? status.onboarding : []
 			// 功能自检（2026-11-25）：哪些功能真的用上了、没用的去哪配
@@ -590,8 +659,10 @@ window.__ModuleLoader__.load({
 				]),
 
 				// ═══ 新手向导：逐项 ✅/❌ + 一句怎么做 + 可操作项的小按钮 ═══
-				onboarding.length ? h('div', { key: 'wizard' }, [
-					h('div', { style: S.group, key: 't' }, '新手向导（按顺序做完下面几项就能用）'),
+				h(ActivitySummary, { key: 'summary', status }),
+				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive }),
+				onboarding.length ? h('details', { key: 'wizard', open: onboarding.some(item => !item.ok && item.required !== false) }, [
+					h('summary', { key: 't' }, `初始配置 · ${onboarding.filter(item => item.ok).length}/${onboarding.length} 已就绪`),
 					...onboarding.map((it) => h('div', { style: S.row, key: it.id }, [
 						h('span', { style: S.badge(!!it.ok), key: 'b' }, it.ok ? '✅' : '❌'),
 						h('span', { style: Object.assign({}, S.label, { fontWeight: it.ok ? 400 : 600 }), key: 'l' },
@@ -609,8 +680,8 @@ window.__ModuleLoader__.load({
 				// ═══ 功能自检（2026-11-25）═══
 				// 新手向导回答「能不能开始用」，这里回答「我到底用上了哪些功能」。
 				// 三态：✅ 已用上 / ⭕ 关着 / ⚠️ 开着但依赖不在（最坑，标红）。
-				features.length ? h('div', { key: 'features' }, [
-					h('div', { style: S.group, key: 't' }, '功能自检（看看你现在用上了哪些；没用的照着「去哪配」点进去）'),
+				features.length ? h('details', { key: 'features', style: { marginBlock: 10 } }, [
+					h('summary', { key: 't' }, `功能自检 · ${features.filter(item => item.state === 'unavailable').length} 项异常`),
 					...features.map((f) => {
 						const icon = f.state === 'on' ? '✅' : (f.state === 'unavailable' ? '⚠️' : '⭕')
 						const warn = f.state === 'unavailable'
@@ -631,31 +702,13 @@ window.__ModuleLoader__.load({
 					}),
 				]) : null,
 
-				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive }),
+				h(PersonaPanel, { key: 'versions', ...props }),
 				// ═══ 版本 / 数据目录 / 配置文件（小字，排查时一眼看到）═══
 				meta ? h('div', {
 					key: 'meta',
 					style: { fontSize: 12, opacity: .55, marginTop: 4, marginBottom: 8, wordBreak: 'break-all' },
 				}, `v${meta.version || '?'} · 数据目录 ${meta.dataDir || '?'} · 配置 ${meta.configPath || '?'}`) : null,
 
-				// ═══ 人设（2026-10-06 主人要"控制台快捷切换"）：点一下就切，下一条消息生效 ═══
-				h('div', { key: 'persona' }, [
-					h('div', { style: S.group, key: 'pt' }, '人设（QQ 线用哪套；人设 + 句池一起换，不用重置）'),
-					h('div', { style: S.row, key: 'pr' }, [
-						h('span', { key: 'l', style: S.flabel, title: '当前生效 = qq-lines/AGENTS.local.md 指向的那份（软链或复制投递）' }, '当前人设'),
-						h('span', { style: S.badge(!!persona.current), key: 'cur' }, persona.current || '（没挂）'),
-						...(persona.personas || []).map((p) => h('span', {
-							key: 'p' + p.name,
-							style: p.name === persona.current ? Object.assign({}, S.chip, { fontWeight: 700, outline: '1px solid currentColor' }) : S.chip,
-							title: `${(p.bytes / 1024).toFixed(1)} KB`
-								+ (p.hasLines ? ' ｜ 自带句池 .lines.txt' : (p.hasPoke ? ' ｜ 老格式句池 .poke.txt' : ' ｜ 无句池（继承底池）')),
-							onClick: () => { if (!busy && p.name !== persona.current) run(`切人设 → ${p.name}`, () => call('persona', { op: 'switch', name: p.name })) },
-						}, p.name)),
-					]),
-					h('div', { style: S.msg, key: 'ph' },
-						`句池生效：poke ${lpN((lp.effective || {}).poke)} ｜ 答应 ${lpN((lp.effective || {}).callAck)} ｜ 图 ${lpN((lp.effective || {}).imageAck)}+${lpN((lp.effective || {}).imageBusy)}+${lpN((lp.effective || {}).imageFail)}`
-						+ `（人设池 ${Object.values(lp.persona || {}).reduce((a, b) => a + b, 0)} 句 → 缺的节继承底池）｜ 切完**下一条消息生效**，不用重置、不丢上下文`),
-				]),
 
 				// ═══ 跟随「人设」显示的分组（当前为空；句池/唤醒 已各自成页）═══
 				...((schema.personaGroups || []).map((g) => (
@@ -1406,10 +1459,11 @@ window.__ModuleLoader__.load({
 						: curTab.group === '群聊' ? h(GroupTab, Object.assign({}, api, { key: 'g', group: '群聊' }))
 							: curTab.group === '主动接话' ? h(ReplyModeTab, Object.assign({}, api, { key: 'rm' }))
 								: curTab.group === '记忆' ? h(LongMemoryTab, { key: 'lm', ...api })
-									: curTab.group ? h(GroupTab, Object.assign({}, api, { key: 'gt', group: curTab.group }))
+									: curTab.group ? h(GroupTab, Object.assign({}, api, { key: curTab.group, group: curTab.group }))
 										: h(TabOverview, { key: 'o2', ...api })
 
-			return h('div', { style: { minWidth: 0, padding: '8px 4px', overflowWrap: 'anywhere' } }, [
+			return h('div', { className: 'qq-console', style: { minWidth: 0, padding: '8px 4px', overflowWrap: 'anywhere', maxWidth: 1060, marginInline: 'auto', accentColor: '#096961' } }, [
+				h('style', { key: 'style' }, `.qq-console summary{cursor:pointer;font-weight:600;padding-block:5px}.qq-console :is(button,input,select,textarea):focus-visible{outline:2px solid #238777;outline-offset:2px}.qq-console button:not(:disabled):hover{box-shadow:inset 0 0 0 1px #238777}.qq-console button:disabled{opacity:.55}.qq-console input[type=checkbox]{width:16px;height:16px;vertical-align:middle}.qq-console nav[aria-label="控制台页面"] button{flex:1;max-width:140px;padding-inline:5px}`),
 				h('header', { key: 'title', style: { ...S.row, justifyContent: 'space-between', marginBottom: 10 } }, [
 					h('div', { key: 'identity' }, [
 						h('div', { key: 'caption', style: S.group }, 'QQ 控制台'),
@@ -1435,7 +1489,7 @@ window.__ModuleLoader__.load({
 				}, t.label))) : null,
 				body,
 
-				h('div', { style: S.msg, key: 'msg' }, msg || (busy ? '处理中…' : '')),
+				h('div', { role: 'status', style: msg || busy ? { ...S.msg, position: 'sticky', bottom: 6, padding: '8px 12px', background: msg.includes('✗') ? '#912731' : '#096961', color: '#fff', opacity: 1, borderRadius: 6 } : S.msg, key: 'msg' }, msg || (busy ? '处理中…' : '')),
 
 				// ═══ 诊断报告弹窗（一键诊断：摘要 + 报告路径 + 正文 + 复制）═══
 				reportBox ? h('div', {

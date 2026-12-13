@@ -30,6 +30,7 @@ import { loadConfig, resolveRuntimePaths, validateConfig } from '../kernel/confi
 import { atomicWriteFileSync } from '../platform/atomic.js'
 import { resolveDataPath } from '../platform/paths.js'
 import { activePersona, listPersonas, personaSources, switchPersona } from '../platform/persona-ref.js'
+import { previewPersona } from './persona-preview.js'
 import { createConfigStore } from './store.js'
 import { runDiagnostics } from './diagnostics.js'
 import {
@@ -845,7 +846,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       groupList,
       recentReplies: kernel.replyTrace?.snapshot() || [],
       replyDaily: kernel.replyTrace?.daily?.() || [],
-      mediaJobs: [...(kernel.shared?.drawJobs?.() || []), ...(kernel.shared?.watchJobs?.() || [])].sort((a, b) => b.at - a.at),
+      mediaJobs: [...(kernel.shared?.drawJobs?.() || []), ...(kernel.shared?.watchJobs?.() || []),
+        ...(kernel.shared?.songJobs?.() || [])].sort((a, b) => b.at - a.at),
       chatArchive: kernel.archive?.status?.(),
       freeTime: kernel.awake?.dashboard?.(),
       persona,
@@ -1275,7 +1277,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   async function persona(payload = {}) {
     const op = toStr(payload.op) || 'list'
     if (op === 'list') return { ok: true, op, ...personaList() }
-    if (op !== 'switch') throw new Error(`未知人设操作：${op}（可用：list / switch）`)
+    if (!['preview', 'switch'].includes(op)) throw new Error(`未知人设操作：${op}（可用：list / preview / switch）`)
     const name = toStr(payload.name).replace(/\.md$/i, '')
     if (!name || !PERSONA_NAME_RE.test(name) || name.startsWith('.')) throw new Error(`人设名不合法：${JSON.stringify(payload.name)}`)
     const before = personaList()
@@ -1283,6 +1285,12 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       throw new Error(`没有「${name}」这套人设。现有：${before.personas.map((p) => p.name).join(' / ') || '（人设库为空）'}`)
     }
 
+    if (op === 'preview' || payload.revision != null) {
+      const preview = await previewPersona(before, name)
+      if (op === 'preview') return { ok: true, op, ...preview }
+      if (preview.revision !== payload.revision) throw new Error('人设或配套文件已变化，请重新预览')
+      if (!preview.body.trim()) throw new Error('人设正文为空，未切换')
+    }
     let switched
     if (hasOps(opsRef, 'personaSwitch')) {
       const result = await opsRef.personaSwitch(name)
