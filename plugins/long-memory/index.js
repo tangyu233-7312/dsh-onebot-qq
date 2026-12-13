@@ -354,12 +354,12 @@ export default {
      * 检索：只在本作用域里找（先过滤再打分 —— 隔离靠结构，不靠提示词）。
      * @returns {{hits:Array, block:string}}
      */
-    function recall(chatKey, { text = '', qqList = [], topK = null, shown } = {}) {
+    function recall(chatKey, { text = '', qqList = [], topK = null, shown, currentOnly = false } = {}) {
       const cfg = cfgOf()
       if (!scopeAllowed(chatKey)) return { hits: [], block: '', included: [] }
       const now = Date.now()
       sweepForgotten(now)
-      const o = { ...decayOpts(now), scope: chatKey, text, qqList, topK: topK || num(cfg.topK, 5, 1, 20) }
+      const o = { ...decayOpts(now), scope: chatKey, text, qqList, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
       const hits = rankMemories(store.all(), o)
       const picked = hits.map((h) => h.memory).filter(memory => !(shown instanceof Map) || shown.get(memory.id) !== memoryVersion(memory))
       return { hits, ...buildInjection(picked, { now, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
@@ -448,10 +448,11 @@ export default {
         const hist = String(ev.historyBlock || '')
         const tail = lines > 0 ? hist.split('\n').slice(-lines - 1).join('\n') : ''
         const qqList = [String(ev.sender?.qq || ''), adminQq()].filter(Boolean)
-        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, qqList, shown: delta?.shown })
+        const shown = delta?.shown ?? ev._scratch.contextBatch?.recallShown
+        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, qqList, shown, currentOnly: true })
         if (!block) return
         ev.hint.push(block)
-        if (delta?.shown instanceof Map) for (const memory of included) delta.shown.set(memory.id, memoryVersion(memory))
+        if (shown instanceof Map) for (const memory of included) shown.set(memory.id, memoryVersion(memory))
         const record = () => {
           recordRecall(included, userTurn)
           recordAwakeSeed(extras, included, userTurn)

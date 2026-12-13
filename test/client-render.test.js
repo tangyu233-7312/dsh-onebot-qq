@@ -32,6 +32,23 @@ test('主动接话高级设置点击后真正显示；入群欢迎页面可展�
   assert.ok(findElement(welcome, n => n.type === 'input' || n.type === 'textarea'))
 })
 
+test('控制台按用途导航，搜索可直接定位原有表单', async t => {
+  const schema = await bootSchema(t)
+  const rendered = renderClientPage({ tab: 'overview', schema })
+  const shell = () => rendered.renderShell()
+  const nav = findElement(shell(), n => n.type === 'nav' && n.props['aria-label'] === '控制台页面')
+  const chat = findElement(nav, n => n.type === 'button' && textOfNode(n) === '聊天')
+  chat.props.onClick()
+  const pages = findElement(shell(), n => n.type === 'nav' && n.props['aria-label'] === '聊天设置')
+  assert.match(textOfNode(pages), /群聊.*主动接话/)
+  const search = findElement(shell(), n => n.type === 'input' && n.props['aria-label'] === '搜索设置')
+  search.props.onChange({ target: { value: '合批最长等待' } })
+  const tree = rendered.rerender()
+  assert.match(textOfNode(tree), /1 项匹配/)
+  assert.match(textOfNode(tree), /合批最长等待/)
+  assert.equal(countInputs(tree), 1)
+})
+
 test('「提示词」页：每段提示词都是一个可编辑框（默认收起，点开能看到原文）', async t => {
   const schema = await bootSchema(t)
   const page = schema.controls.filter(c => c.group === '提示词')

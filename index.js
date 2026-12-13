@@ -34,8 +34,11 @@ import { createFreeTimeBudget } from './kernel/free-time-budget.js'
 
 import { CONTRACT_VERSION, STAGES, withDefaults, createEvent, createTurnContext, isMasterPrivate } from './contracts.js'
 import {
-  normalizeEvent, buildPromptText, extractText, senderNameOf, parseKeywordLines,
+  normalizeEvent, parseKeywordLines,
 } from './kernel/format.js'
+import { appendQuotedMessage } from './kernel/quoted-message.js'
+import { buildBatchPrompt, collectBatchImages } from './kernel/turn-batch.js'
+import { createReplyTrace } from './kernel/reply-trace.js'
 import { appendForwardContext } from './kernel/forward-context.js'
 import { loadIncomingImages, readIncomingImage } from './kernel/incoming-images.js'
 import { createMediaCache } from './kernel/media-cache.js'
@@ -400,6 +403,7 @@ export async function apply(ctx, bundleConfig = {}) {
   // dataDir 传给 pacing 是为了把私聊接话的配额（privateRings）落盘 ——
   // 内存态时 DSH 一重启「每天最多 N 次」就清零，等于每天额度乘以重启次数（2026-10-30 修）。
   const pacing = createPacing({ log: logFor('pacing'), state, dataDir })
+  const replyTrace = createReplyTrace()
   pacing.apply(runtime.pacing)
   const archiveCfg = { ...runtime.archive }
   const archive = makeArchiver(archiveCfg, log)
@@ -433,6 +437,7 @@ export async function apply(ctx, bundleConfig = {}) {
     dataDir,
     configPath,
     archive,
+    replyTrace,
     discovered,
   }
   let awake
@@ -576,9 +581,12 @@ export async function apply(ctx, bundleConfig = {}) {
     },
     onSendFailed: (rec, error) => {
       const turn = rec.turnCtx
+      if (turn?.chatKey === rec.target && !turn._submissionFailed) replyTrace.mark(turn._traceIds, 'sendFailed', 'send_unconfirmed')
       if (turn?.alarmId) kernel.shared.alarms?.deliveryFailed(turn.alarmId, turn.alarmVersion, error)
     },
     onAfterSend: (rec) => {
+      const turn = rec.turnCtx
+      if (turn?.chatKey === rec.target && !turn._submissionFailed) replyTrace.mark(turn._traceIds, 'sent', 'sent')
       // 协议确认先入闹钟账本；其它留档钩子异常不能抹掉已确认的提醒。
       if (rec.turnCtx?.alarmId) kernel.shared.alarms?.delivered(rec.turnCtx.alarmId, rec.turnCtx.alarmVersion, rec.messageId)
       state.markSent(rec.target)
@@ -1064,50 +1072,22 @@ export async function apply(ctx, bundleConfig = {}) {
     const ctxCount = Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5)
     if (!ev._scratch.awakeDelta && ev.isGroup && !ev.historyBlock && ctxCount > 0 && typeof dsh.fetchGroupContext === 'function') {
       try {
-        const block = await dsh.fetchGroupContext(ev, ctxCount)
+        const batch = ev._scratch.contextBatch
+        if (batch && !batch.history) {
+          batch.history = dsh.fetchGroupContext(batch.snapshot, ctxCount, batch.events)
+        }
+        const block = await (batch?.history || dsh.fetchGroupContext(ev, ctxCount))
         if (block) ev.historyBlock = block.replace(/^\n+/, '')
       } catch (e) { log.warn(`拉取群上文失败: ${e.message}`) }
     }
     // 2. 引用消息正文与被引图反查（供 buildPromptText 的 quoteText 与识图使用）
-    if (ev.replyToId && !ev._scratch.quoteText) {
-      try {
-        const qMsg = await onebot.msgById(ev.replyToId)
-        if (qMsg) {
-          let parsed = extractText(qMsg.message ?? qMsg.raw_message ?? '', onebot.selfId)
-          if (!parsed.text && !parsed.images.length && !parsed.files.length && !parsed.forwards.length && qMsg.raw_message) {
-            parsed = extractText(qMsg.raw_message, onebot.selfId)
-          }
-          const qSender = senderNameOf(qMsg.sender, qMsg.sender?.user_id ?? qMsg.user_id)
-          const imgTag = parsed.images?.length ? ` [被引图×${parsed.images.length}]` : ''
-          ev._scratch.quoteText = `[${qSender}(QQ:${qMsg.sender?.user_id ?? qMsg.user_id ?? '?'})]: ${parsed.text || '[媒体/富文本]'}${imgTag}`
-          if (parsed.images?.length) ev.images.push(...parsed.images.map((image, index) => ({ ...image,
-            _mediaSource: { messageId: ev.replyToId, index, at: Number(qMsg.time) * 1000 || ev.time,
-              who: qSender, qq: qMsg.sender?.user_id ?? qMsg.user_id ?? '' } })))
-          // QQ 文件通常单独发送；明确引用后才接收，且协议元数据必须证明属于本会话。
-          if (parsed.files?.length) {
-            const sameChat = ev.isGroup
-              ? qMsg.message_type === 'group' && qMsg.group_id != null && String(qMsg.group_id) === String(ev.groupId)
-              : qMsg.message_type === 'private' && String(qMsg.user_id ?? qMsg.sender?.user_id ?? '') === String(ev.sender?.qq)
-            if (sameChat) {
-              ev._scratch.replyFiles = parsed.files
-              ev._scratch.replyFileSender = qMsg.sender?.user_id ?? qMsg.user_id
-            }
-            else ev.hint.push(promptText('file.failed', { name: '引用文件', error: '无法核实附件属于当前会话，请在当前会话重新发送文件' }))
-          }
-          // 顺手把被引消息的**原始段**留给插件：文本化之后视频/文件段就没了，
-          // 而 video-read 要靠它去抽帧（QQ 里"发视频"和"@它"必然是两条消息，第二条只能引用）。
-          // 这里已经调过 msgById，插件不必再打一次同一个接口。
-          ev._scratch.replyRawSegments = Array.isArray(qMsg.message) ? qMsg.message : []
-          ev._scratch.replyForwards = parsed.forwards
-        }
-      } catch { /* 引用反查失败不阻塞本轮 */ }
-    }
+    await appendQuotedMessage(ev, { onebot, promptText, cache: ev._scratch.contextBatch?.quotes })
     // 2.5 内联优先展开转发，同时保留条目/图片归属；短期追问只关联同群同人。
     await appendForwardContext(ev, { onebot, state, promptText })
     // 3. 普通图、被引图、转发图复用溯源下载及缩图流程，加载后报告实际状态。
     await loadIncomingImages(ev, { onebot, tmp, shrink: shrinkImageForModel, log, cache: mediaCache,
       readGif: kernel.shared.readIncomingGif, promptText })
-    if (!ev._scratch.awakeDelta) await appendHistory(ev)
+    if (!ev._scratch.awakeDelta && !ev._scratch.contextBatch) await appendHistory(ev)
   }, { order: 50, pluginId: 'kernel:context' })
 
   pipeline.use('before-turn', ev => {
@@ -1309,6 +1289,7 @@ export async function apply(ctx, bundleConfig = {}) {
         const born = Number(t?.startedAt || 0)
         if (born && now - born > ACTIVE_TURN_TTL_MS && !awake?.current(t)) {
           t._finished = true
+          replyTrace.mark(t._traceIds, 'pendingExpired', 'consumption_unknown')
           if (t._hasAnchor) state.consumeTurnAnchor(t.chatKey, t.triggerMsgId)
           continue
         }
@@ -1349,6 +1330,7 @@ export async function apply(ctx, bundleConfig = {}) {
       // 一轮真正结束才消费锚：一轮发多条也只消费一次
       for (const input of turnCtx._inputs || [turnCtx]) {
         input._finished = true
+        replyTrace.mark(input._traceIds, 'ended', 'ended_without_confirmed_send')
         if (input._hasAnchor) state.consumeTurnAnchor(input.chatKey, input.triggerMsgId)
       }
       turnCtx._finished = true
@@ -1383,6 +1365,7 @@ export async function apply(ctx, bundleConfig = {}) {
     if (!input) return
     removePendingTurn(sessionId, input)
     input._turnStarted = true
+    replyTrace.mark(input._traceIds, 'consumed', 'consumed')
     awake?.onConsumed(input)
     const previous = kernel.turnBySession.get(sessionId)
     if (!previous) {
@@ -1441,6 +1424,7 @@ export async function apply(ctx, bundleConfig = {}) {
     }
     // 合批材料准备完成后已创建 ev.turnCtx；工具入口才绑定 turnStore。
     const turnCtx = ev.turnCtx
+    turnCtx._traceIds = (ev._scratch.batchEvents || [ev]).map(item => item._scratch.traceId).filter(Boolean)
     turnCtx.senderQq = Number(ev.sender?.qq) || 0
     turnCtx._awakeSourceEvents = ev._scratch.awakeSourceEvents || sourceSnapshots(ev._scratch.batchEvents || [ev])
     turnCtx.quoteAfterMsgs = Number(runtime.outbound?.quoteAfterMsgs ?? 3)
@@ -1471,16 +1455,11 @@ export async function apply(ctx, bundleConfig = {}) {
     let sessionId = ''
     try {
       sessionId = ev._scratch.sessionOverride || await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
-      const makePrompt = (sid) => (ev._scratch.batchEvents || [ev]).map((item, i) => buildPromptText({ ...item }, {
-        greeted: i > 0 || greetedSessions.has(sid),
-        quoteText: item._scratch.quoteText || '',
-        fileHint: item._scratch.fileHint || '',
-        promptText,
-      })).join('\n\n')
+      const items = ev._scratch.batchEvents || [ev]
       const submit = async (sid) => {
         turnCtx.sessionId = sid
         kernel.shared.personaRefresh?.prepareSession(sid, ev)
-        turnCtx.promptText = makePrompt(sid)
+        turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
         bindTurnHooks(sid)
         turnCtx.requestId = ev._scratch.replayRequestId || crypto.randomUUID()
         // 到点提醒排队，不向正在处理用户输入的模型强行插话。
@@ -1495,6 +1474,7 @@ export async function apply(ctx, bundleConfig = {}) {
         }
         pushPendingTurn(sid, turnCtx)
         await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, { requestId: turnCtx.requestId, mode: turnCtx.deliveryMode })
+        replyTrace.mark(turnCtx._traceIds, 'admitted', turnCtx._turnStarted ? undefined : 'awaiting_consumption')
       }
       try {
         await submit(sessionId)
@@ -1507,12 +1487,14 @@ export async function apply(ctx, bundleConfig = {}) {
         sessionId = await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
         await submit(sessionId)
       }
+      ev._scratch.commitGroupContext?.()
       greetedSessions.add(sessionId)
       dsh.syncSessionTitles?.().catch(() => {})
       log.debug(`turn 已提交 ${ev.chatKey} → ${sessionId}`)
     } catch (e) {
       // prompt 没提交成功：这一轮不会发生，清掉 pending + 锚（还没到 turn/start）
       turnCtx._submissionFailed = true
+      replyTrace.mark(turnCtx._traceIds, 'submissionFailed', 'submission_failed')
       if (!turnCtx._turnStarted) {
         removePendingTurn(sessionId, turnCtx)
         if (turnCtx._hasAnchor) state.consumeTurnAnchor(ev.chatKey, ev.messageId)
@@ -1531,22 +1513,49 @@ export async function apply(ctx, bundleConfig = {}) {
   // Prepare after collection. Each message keeps its own reference, media and identity.
   const submitBatch = (events) => state.serialize(events[0].chatKey, async () => {
     if (awake?.isActive(events[0].chatKey)) {
-      for (const event of events) if (!event.stopped) awake.capture(event)
+      for (const event of events) if (!event.stopped) {
+        replyTrace.mark([event._scratch.traceId], 'awakeBuffered', 'awake_buffered')
+        awake.capture(event)
+      }
       return
     }
+    replyTrace.mark(events.map(event => event._scratch.traceId), 'preparing', 'preparing')
+    const current = item => item.wake.kind !== 'followup' || conversation.current(item)
+    const candidates = events.filter(current)
+    const skip = item => replyTrace.mark([item._scratch.traceId], 'skipped', 'skipped')
     const prepared = []
-    for (const item of events) {
-      if (item.wake.kind === 'followup' && !conversation.current(item)) continue
-      await pipeline.prepare(item)
-      if (!item.stopped && (item.wake.kind !== 'followup' || conversation.current(item))) prepared.push(item)
+    const contextBatch = candidates.length > 1
+      ? { events: candidates, quotes: new Map(), recallShown: new Map(), snapshot: { ...candidates[0], _scratch: {} } } : null
+    for (const item of candidates) {
+      if (!current(item)) continue
+      if (contextBatch) item._scratch.contextBatch = contextBatch
+      try { await pipeline.prepare(item) } finally { delete item._scratch.contextBatch }
+      if (!item.stopped && current(item)) prepared.push(item)
     }
+    for (const item of events) if (!prepared.includes(item)) skip(item)
     if (!prepared.length) return
     // Reset/reload may occur while preparing a later item.
-    if (prepared.some((e) => e.wake.kind === 'followup' && !conversation.current(e))) return
-    const base = prepared[prepared.length - 1]
+    if (prepared.some(item => !current(item))) { prepared.forEach(skip); return }
+    const base = prepared.at(-1)
+    const images = collectBatchImages(prepared)
+    if (contextBatch) {
+      const scratch = contextBatch.snapshot._scratch
+      const stillIncluded = prepared.length === candidates.length
+      if (stillIncluded) base._scratch.commitGroupContext = scratch.commitGroupContext
+      const media = { ...base, imageParts: [...images], imagePaths: [], hint: [], _scratch: {
+        'media:historyMessages': scratch['media:historyMessages'],
+        'media:excludedMessages': new Set(candidates.map(item => String(item.messageId))),
+        'media:currentHashes': new Set(prepared.flatMap(item => [...(item._scratch['media:currentHashes'] || [])])),
+      } }
+      await appendHistory(media)
+      if (prepared.some(item => !current(item))) { prepared.forEach(skip); return }
+      base.hint.push(...media.hint)
+      base.imagePaths.push(...media.imagePaths)
+      images.push(...media.imageParts.slice(images.length))
+    }
     base._scratch.batchEvents = prepared
     base._scratch.awakeSourceEvents = sourceSnapshots(prepared)
-    base.imageParts = prepared.flatMap((e) => (e.imageParts || []).map((im) => ({ ...im, sourceMessageId: im.sourceMessageId ?? e.messageId })))
+    base.imageParts = images
     // ⚠️ 顺序：先按合批结果归一 sender.isMaster，再建 turnCtx —— createTurnContext 会把它
     //    写进 turnCtx.isMaster（2026-12-01，供 imagegen 判定主人免冷却）。反过来就会拿到
     //    "唤醒者一个人是主人"的错误身份，混合批次会被误当成主人轮。
@@ -1558,6 +1567,7 @@ export async function apply(ctx, bundleConfig = {}) {
       extras.fileReadGrants = fileReadGrants
     }
     base.turnCtx = createTurnContext(base)
+    replyTrace.mark(prepared.map(item => item._scratch.traceId), 'prepared', 'prepared')
     await runTurn(base)
   })
 
@@ -1717,7 +1727,9 @@ export async function apply(ctx, bundleConfig = {}) {
     // 文案全部来自控制台「提示词」页（默认值在 kernel/prompt-texts.js，{n} = 这期间的新消息条数）。
     const n = String(Number(humanMsgs) || 0)
     const tailPrompt = promptText(isPrivateChat ? 'proactive.tail.private' : 'proactive.tail.group', { n }).trim()
-    const bodyPrompt = promptText(isPrivateChat ? 'proactive.prompt.private' : 'proactive.prompt.group', { n }).trim()
+    const bodyId = isPrivateChat ? 'proactive.prompt.private'
+      : reason === 'silence' ? 'proactive.prompt.groupSilence' : 'proactive.prompt.group'
+    const bodyPrompt = promptText(bodyId, { n }).trim()
     if (bodyPrompt) ev.hint.push(bodyPrompt)
     // 收尾提醒交给 format.js 贴到最后一行（合成轮才有；普通回话仍是那句通用的）
     if (tailPrompt) ev._tail = tailPrompt
@@ -1829,6 +1841,7 @@ export async function apply(ctx, bundleConfig = {}) {
       return
     }
     if (!ev) return
+    ev._scratch.traceId = replyTrace.begin(ev, t0)
 
     // 同群"本轮期间又插了几条"——出站要靠它决定要不要自动挂引用。
     // ⚠️ 只对真正的消息算：notice（入群/戳一戳…）没有 messageId，算进去会把未答复锚 +1、
@@ -1849,7 +1862,11 @@ export async function apply(ctx, bundleConfig = {}) {
 
     try {
       await pipeline.run(ev, (wokenEv) => {
-        if (awake.isActive(wokenEv.chatKey)) { awake.capture(wokenEv); return }
+        if (awake.isActive(wokenEv.chatKey)) {
+          replyTrace.mark([wokenEv._scratch.traceId], 'awakeBuffered', 'awake_buffered')
+          awake.capture(wokenEv); return
+        }
+        replyTrace.mark([wokenEv._scratch.traceId], 'waiting', 'waiting_for_batch')
         if (wokenEv.wake.kind === 'followup') return conversation.submit(wokenEv, submitBatch)
         // Explicit calls are never downgraded to optional followups.
         return pacing.submit(wokenEv, (e) => submitBatch(e._scratch.batchEvents || [e]))
@@ -1857,8 +1874,10 @@ export async function apply(ctx, bundleConfig = {}) {
       // 没唤醒的群消息 → 交给主动接话：到点了就按语境挑时机（有 wake 的不进来，避免被叫时同时抢话）
       if (!ev.wake && !ev.stopped && !conversation.hasOpen(ev.chatKey) && !awake.isActive(ev.chatKey)) pacing.consider(ev)
     } catch (e) {
+      replyTrace.mark([ev._scratch.traceId], 'ingressFailed', 'ingress_failed')
       log.error(`入站处理异常 (${ev.chatKey}): ${e.stack || e.message}`)
     } finally {
+      replyTrace.finishInbound(ev)
       log.debug(`入站 ${ev.chatKey} 用时 ${Date.now() - t0}ms wake=${ev.wake?.kind ?? 'none'} stopped=${ev.stopped}`)
     }
   })

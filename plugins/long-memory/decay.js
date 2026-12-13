@@ -254,7 +254,7 @@ export function userMentionsMemory(memory, text) {
  *   graceDays?:number, halfLifeDays?:number, forgetThreshold?:number,
  *   weightRelevance?:number, weightFresh?:number, weightImportance?:number, relevanceFloor?:number,
  *   maxSeeds?:number, maxHops?:number, maxNodes?:number, hopDecay?:number, minAssociation?:number,
- *   relationWeight?:number, allowRelated?:boolean, excludeTerminal?:boolean}} o
+ *   relationWeight?:number, allowRelated?:boolean, excludeTerminal?:boolean, currentOnly?:boolean}} o
  * @returns {Array<{memory:object, score:number, relevance:number, fresh:number, importance:number, why:string[]}>}
  */
 export function rankMemories(memories, o = {}) {
@@ -277,7 +277,7 @@ export function rankMemories(memories, o = {}) {
     return Number.isFinite(dueAt) && dueAt > 0 && dueAt <= nowOf(o)
   }
   const direct = scoped
-    .filter((m) => hasQuery || o.excludeTerminal === false || !terminal(m))
+    .filter((m) => !terminal(m) || (!o.currentOnly && (hasQuery || o.excludeTerminal === false)))
     .map((memory) => ({ memory, ...scoreMemory(memory, ctx, o) }))
   const pool = scoped.filter((m) => !terminal(m))
   const poolById = new Map(pool.filter((m) => m.id).map((m) => [String(m.id), m]))
@@ -327,6 +327,7 @@ export function rankMemories(memories, o = {}) {
     }
   }
 
+  const seen = new Set()
   return direct
     .map((hit) => {
       const id = String(hit.memory.id || '')
@@ -338,5 +339,13 @@ export function rankMemories(memories, o = {}) {
     })
     .filter((hit) => !hasQuery || hit.relevance >= directFloor || relationScores.has(String(hit.memory.id || '')))
     .sort((a, b) => b.score - a.score || (Number(b.memory.createdAt) || 0) - (Number(a.memory.createdAt) || 0))
+    .filter(({ memory: m }) => {
+      if (o.excludeForgotten === false) return true
+      const identity = JSON.stringify([String(m.text).normalize('NFKC').replace(/\s+/g, '').toLowerCase(),
+        m.memoryType || '', m.state || '', Number(m.dueAt) || 0])
+      if (seen.has(identity)) return false
+      seen.add(identity)
+      return true
+    })
     .slice(0, topK)
 }

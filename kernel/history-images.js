@@ -20,6 +20,8 @@ export async function appendHistoryImages(ev, { config = {}, messages, count = 1
       } })))
     }
   } else images = cache?.recent(ev.chatKey, count, since) || []
+  const excluded = ev._scratch['media:excludedMessages']
+  if (excluded) images = images.filter(image => !excluded.has(String(image._mediaSource?.messageId)))
   const maxFrames = Math.min(Math.max(1, Math.min(16, Number(config.maxFrames) || 4)),
     Math.max(0, (Number(config.turnMaxFrames) || 12) - ev.imageParts.length))
   const history = { maxMedia: Math.max(1, Math.min(8, Number(config.maxMedia) || 2)),

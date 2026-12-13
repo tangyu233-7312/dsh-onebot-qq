@@ -26,6 +26,8 @@
  *   · 审批等待期的「允许/拒绝」→ 交给内核挂的回调（本插件不持有审批状态）。
  */
 
+import { loadQuotedMessage } from '../../kernel/quoted-message.js'
+
 /** 纯呼名判定用的语气词（「名字呀」/「名字～」这种不算正文） */
 const NAME_ONLY_FILLERS = /[呀啊欸诶嘛啦哦喔咯嗯哎哟呜呦]/g
 /** 没有 callAck 句池时的兜底（句池由 persona-voice 挂在 bot.linesPool 上） */
@@ -207,7 +209,7 @@ function pickLine(bot, pool, fallback) {
 
 /**
  * 反查被引消息的发送者（唤醒判定用；只看发送者，不下载图）。
- * 优先用内核 before-turn 已反查好的 `ev._scratch.quote`（省一次接口），其次 onebot.msgById，
+ * 使用已有引用身份或与 before-turn 共用同一次查询，
  * 最后从群历史里找。全拿不到 = 当没叫本机（宁可漏唤醒，不越界插话）。
  */
 async function quotedSenderOf(bot, ev) {
@@ -216,7 +218,7 @@ async function quotedSenderOf(bot, ev) {
   if (ev._scratch?.quote?.senderId != null) return ev._scratch.quote.senderId
   if (!ev.replyToId) return null
   try {
-    const msg = await bot.onebot.msgById?.(ev.replyToId)
+    const msg = await loadQuotedMessage(ev, bot.onebot)
     const uid = msg?.sender?.user_id ?? msg?.user_id
     if (uid != null) return uid
   } catch (e) {

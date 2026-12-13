@@ -463,6 +463,27 @@ window.__ModuleLoader__.load({
 
 		// ═══════════ 标签页①：运维（健康 / 新手向导 / 人设 / 动作按钮）═══════════
 		// 2026-10-18：原「运维」页并入总览（主人要求）—— 动作按钮与可选模块排在总览最下面。
+		function RecentReplies({ rows }) {
+			const states = {
+				processing: '处理中', not_woken: '未唤醒', cooldown: '冷却中', gated: '门禁拦截',
+				handled_or_blocked: '已拦截或由命令处理', waiting_for_batch: '等候合批', skipped: '已跳过',
+				preparing: '准备上下文', prepared: '等待提交', awaiting_consumption: '宿主已接收，等待消费',
+				consumed: '宿主已消费', sent: 'QQ 已确认发送', ended_without_confirmed_send: '回合结束，未确认发送',
+				consumption_unknown: '消费状态未知', send_unconfirmed: 'QQ 发送未确认',
+				submission_failed: '未确认提交', ingress_failed: '入站处理失败', awake_buffered: '已交自由时间缓冲',
+			}
+			const labels = { waiting: '进入等待', preparing: '开始准备', prepared: '准备完毕', admitted: '宿主接收', consumed: '宿主消费', sent: 'QQ 确认' }
+			return h('details', { style: { borderBlock: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 10, marginBlock: 12 } }, [
+				h('summary', { key: 'title', style: { cursor: 'pointer', fontWeight: 600 } }, '最近回复诊断'),
+				rows.length ? h('ol', { key: 'rows', style: { listStyle: 'none', margin: '6px 0 0', padding: 0 } }, rows.map(row =>
+					h('li', { key: row.id, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6, overflowWrap: 'anywhere' } }, [
+						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${states[row.outcome] || '状态未知'}`),
+						h('div', { key: 'stages', style: { fontSize: 12, opacity: .75 } }, Object.entries(labels)
+							.filter(([stage]) => row.stages[stage] != null).map(([stage, label]) => `${label} +${row.stages[stage]} ms`).join(' · ')),
+					]))) : h('p', { key: 'empty', style: S.msg }, '暂无记录'),
+			])
+		}
+
 		function TabOverview(props) {
 			const { schema, status, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = props
 			const health = status.health || {}
@@ -556,6 +577,7 @@ window.__ModuleLoader__.load({
 					}),
 				]) : null,
 
+				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [] }),
 				// ═══ 版本 / 数据目录 / 配置文件（小字，排查时一眼看到）═══
 				meta ? h('div', {
 					key: 'meta',
@@ -1138,6 +1160,30 @@ window.__ModuleLoader__.load({
 			]
 		}
 
+		const NAV = [
+			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置'] },
+			{ title: '人格', groups: ['人设与语气', '记忆', '提示词'] },
+			{ title: '系统', groups: ['运维', '侧车运维', '其他', '子插件'] },
+			{ title: '能力', groups: [] },
+		]
+		const categoryOf = tab => NAV.find(entry => entry.groups.includes(tab.label))?.title || '能力'
+
+		function ControlSearch({ query, api }) {
+			const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+			const hits = (api.schema?.controls || []).filter(c => {
+				if (c.type === 'info') return false
+				const terms = [c.label, c.group, c.section, c.key, c.plugin].filter(Boolean).join(' ').toLowerCase()
+				return words.every(word => terms.includes(word))
+			})
+			return h('section', { 'aria-label': '设置搜索结果' }, [
+				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length ? `${hits.length} 项匹配` : '未找到匹配的设置'),
+				...hits.slice(0, 30).map((c, i) => h('div', { key: c.key || i, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6 } }, [
+					h('div', { key: 'in', style: S.group }, [c.group, c.section].filter(Boolean).join(' / ')),
+					ctrlRow(c, api),
+				])),
+			])
+		}
+
 		// ═══════════ 外壳：页内标签页（设置导航只占一格）+ 共享状态 ═══════════
 		function ConsoleShell(props) {
 			const { ctx } = props
@@ -1151,6 +1197,10 @@ window.__ModuleLoader__.load({
 			const [tab, setTab] = useState('overview')
 			// 自绘悬停说明（ctrlRow 的 ⓘ）：{ key, text } 或 null。跨页共享，切页/点别处自动收起。
 			const [tip, setTip] = useState(null)
+			const [query, setQuery] = useState('')
+			const [nav, setNav] = useState('')
+			const schemaVersion = react.useRef(null)
+			const refreshEpoch = react.useRef(0)
 
 			// DSH 的 connection.rpc 返回的是 RPC 信封 {ok:true,value} / {ok:false,error}，
 			// 这里统一拆到「内核自己的返回值」；下面所有面板逻辑都按内核的 {ok,...} 形状写。
@@ -1168,31 +1218,40 @@ window.__ModuleLoader__.load({
 			}, [ctx])
 
 			const refresh = useCallback(async () => {
+				const epoch = ++refreshEpoch.current
 				try {
 					const [s, st] = await Promise.all([call('schema'), call('status')])
+					if (epoch !== refreshEpoch.current) return
 					if (s && s.ok === false) throw new Error(s.error)
+					if (st && st.ok === false) throw new Error(st.error)
+					schemaVersion.current = s?.revision ?? st?.meta?.configRevision ?? null
 					setSchema(s)
 					setStatus(st)
 				} catch (e) { setMsg(`读取失败：${e.message}`) }
 			}, [call])
 
-			// 首屏拉一次（schema + status），之后每 5 秒两份都刷新：
-			// · status：连接 / 人设 / 群卡片 / 主动接话状态等实时数据；
-			// · schema：控件当前值 + 子插件开关（别处改了配置，这边也不会一直显示旧值）。
-			// 轮询失败静默重试：别每 5 秒往消息行刷一条错误。
 			useEffect(() => {
 				refresh()
 				let inflight = false
+				let disposed = false
 				const t = setInterval(async () => {
-					if (inflight) return
+					if (inflight || document.visibilityState === 'hidden') return
 					inflight = true
+					const epoch = refreshEpoch.current
 					try {
-						const [s, st] = await Promise.all([call('schema'), call('status')])
-						if (s && s.ok !== false) setSchema(s)
-						if (st && st.ok !== false) setStatus(st)
+						const st = await call('status')
+						if (disposed || epoch !== refreshEpoch.current || !st || st.ok === false) return
+						setStatus(st)
+						if (st.meta?.configRevision != null && st.meta.configRevision !== schemaVersion.current) {
+							const s = await call('schema')
+							if (!disposed && epoch === refreshEpoch.current && s && s.ok !== false) {
+								setSchema(s)
+								schemaVersion.current = s.revision ?? st.meta.configRevision
+							}
+						}
 					} catch { /* 下一轮再试 */ } finally { inflight = false }
 				}, 5000)
-				return () => clearInterval(t)
+				return () => { disposed = true; refreshEpoch.current++; clearInterval(t) }
 			}, [refresh, call])
 
 			// 复制到剪贴板：优先 clipboard API；失败降级选中弹窗里的报告 textarea（用户可 Ctrl+C）
@@ -1240,9 +1299,13 @@ window.__ModuleLoader__.load({
 			const TABS = tabDefs(schema)
 			const curTab = TABS.find((t) => t.id === tab) || TABS[0]
 			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip }
+			const search = String(query || '').trim()
+			const activeNav = nav || (curTab.id === 'overview' ? '' : categoryOf(curTab))
+			const categoryTabs = TABS.filter(t => t.id !== 'overview' && categoryOf(t) === activeNav)
 
 			const body = (!schema || !status)
 				? h('div', { style: S.msg, key: 'loading' }, msg || '读取中…')
+				: search ? h(ControlSearch, { key: 'search-results', query: search, api })
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
 					: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
 						// 合并后需要「动作按钮 + 自定义交互」的页走专用组件；其余全是通用折叠渲染
@@ -1253,10 +1316,25 @@ window.__ModuleLoader__.load({
 									: curTab.group ? h(GroupTab, Object.assign({}, api, { key: 'gt', group: curTab.group }))
 										: h(TabOverview, { key: 'o2', ...api })
 
-			return h('div', { style: S.card }, [
-				h('div', { style: S.tabs, key: 'tabs' }, TABS.map((t) => h('button', {
-					key: t.id, style: tab === t.id ? S.tabOn : S.tab, onClick: () => setTab(t.id),
-				}, t.label))),
+			return h('div', { style: { minWidth: 0, padding: '8px 4px', overflowWrap: 'anywhere' } }, [
+				h('header', { key: 'title', style: { ...S.row, justifyContent: 'space-between', marginBottom: 10 } }, [
+					h('div', { key: 'identity' }, [
+						h('div', { key: 'caption', style: S.group }, 'QQ 控制台'),
+						h('h2', { key: 'name', style: { fontSize: 22, lineHeight: 1.35, margin: 0 } }, status?.health?.selfNickname || status?.persona?.current || 'QQ 机器人'),
+						status?.health?.selfNickname && status?.persona?.current ? h('div', { key: 'persona', style: S.group }, `人设：${status.persona.current}`) : null,
+					]),
+					h('input', { key: 'search', type: 'search', 'aria-label': '搜索设置', placeholder: '搜索设置', value: query || '',
+						onChange: e => setQuery(e.target.value), style: { ...S.input, boxSizing: 'border-box', width: 238, maxWidth: '100%', minHeight: 34 } }),
+				]),
+				h('nav', { style: S.tabs, key: 'tabs', 'aria-label': '控制台页面' }, ['总览', '聊天', '人格', '能力', '系统'].map(label => {
+					const first = label === '总览' ? TABS[0] : TABS.find(t => t.id !== 'overview' && categoryOf(t) === label)
+					const selected = !search && label === (activeNav || '总览')
+					return h('button', { key: label, type: 'button', disabled: !first, 'aria-pressed': selected, style: selected ? S.tabOn : S.tab,
+						onClick: () => { setQuery(''); setNav(label === '总览' ? '' : label); setTab(first.id) } }, label)
+				})),
+				!search && categoryTabs.length > 0 ? h('nav', { style: S.tabs, key: 'details', 'aria-label': activeNav + '设置' }, categoryTabs.map(t => h('button', {
+					key: t.id, type: 'button', 'aria-pressed': curTab.id === t.id, style: curTab.id === t.id ? S.tabOn : S.tab, onClick: () => setTab(t.id),
+				}, t.label))) : null,
 				body,
 
 				h('div', { style: S.msg, key: 'msg' }, msg || (busy ? '处理中…' : '')),

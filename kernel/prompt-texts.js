@@ -173,6 +173,14 @@ export const PROMPT_TEXT_DEFS = [
     default: REPLY_DEFAULTS.prompts.tailPrivate,
   },
   {
+    id: 'proactive.prompt.groupSilence',
+    section: '主动开口',
+    label: '群聊冷场找话时给它的提示',
+    vars: [],
+    hint: '只在群聊已安静且满足主动找话条件时用，不替代热聊接话提示。',
+    default: '群里已经安静了一段时间，没有人在等你回答。只有确实有适合这里分享的新鲜事，才简短开个话题；不要冒充正在接话，不要翻出旧问题催答。没有合适内容可以不发。',
+  },
+  {
     id: 'proactive.tail.group',
     path: 'pacing.reply.prompts.tailGroup',
     section: '主动开口',

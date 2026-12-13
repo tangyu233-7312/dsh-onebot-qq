@@ -674,13 +674,29 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   }
 
   // ── schema ─────────────────────────────────────────────────
+  let previousConfigStamp
+  let configRevision = 0
+  function configRevisionOf() {
+    const stamp = safe(() => {
+      const stat = fs.statSync(store.configPath, { bigint: true })
+      return `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`
+    }, '')
+    if (stamp !== previousConfigStamp) {
+      previousConfigStamp = stamp
+      configRevision++
+    }
+    return configRevision
+  }
+
   function schema() {
+    const revision = configRevisionOf()
     const raw = store.read()
-    return { ok: true, ...collectSchema(kernel, raw) }
+    return { ok: true, revision, ...collectSchema(kernel, raw) }
   }
 
   // ── status ─────────────────────────────────────────────────
   async function status() {
+    const configRevision = configRevisionOf()
     const raw = store.read()
     const rt = runtimeOf()
     const onebotHealth = safe(() => kernel?.onebot?.health?.(), {}) || {}
@@ -750,6 +766,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const onebot = onebotStateOf(raw, onebotHealth)
     const meta = {
       version: toStr(kernel?.version) || PKG_VERSION,
+      configRevision,
       dataDir: paths.dataDir,
       configPath: toStr(store.configPath || configPath || kernel?.configPath),
       configReady: configReadyOf(raw),
@@ -821,6 +838,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
         welcome: welcomeGroups,
       },
       groupList,
+      recentReplies: kernel.replyTrace?.snapshot() || [],
       persona,
       linesPool,
       wake,

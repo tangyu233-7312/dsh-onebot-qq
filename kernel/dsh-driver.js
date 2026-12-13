@@ -26,7 +26,7 @@
 import path from 'node:path'
 import crypto from 'node:crypto'
 
-import { extractText, clipChars } from './format.js'
+import { extractText, clipChars, promptMessageBody, promptSpeakerName } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
 import { normForCompare } from '../platform/paths.js'
@@ -221,12 +221,14 @@ export function createDshDriver(opts) {
     const content = [{ type: 'text', text: promptText }]
     for (const im of Array.isArray(imageParts) ? imageParts : []) {
       if (im?.data && im.mediaType) {
-        if (im.sourceMessageId != null) content.push({ type: 'text', text: '[下一张图片来自 QQ 消息 ID ' + im.sourceMessageId + ']' })
-        if (String(im.name || '').startsWith('qq-forward:')) {
-          content.push({ type: 'text', text: `[下一张图片对应：${im.name.slice('qq-forward:'.length)}；外部转发材料]` })
-        }
-        if (String(im.name || '').startsWith('qq-history:')) {
-          content.push({ type: 'text', text: '[下一张图片对应群聊历史：' + im.name.slice('qq-history:'.length) + ']' })
+        for (const { messageId, name } of im.qqSources || [{ messageId: im.sourceMessageId, name: im.name }]) {
+          if (messageId != null) content.push({ type: 'text', text: '[下一张图片来自 QQ 消息 ID ' + messageId + ']' })
+          if (String(name || '').startsWith('qq-forward:')) {
+            content.push({ type: 'text', text: `[下一张图片对应：${name.slice('qq-forward:'.length)}；外部转发材料]` })
+          }
+          if (String(name || '').startsWith('qq-history:')) {
+            content.push({ type: 'text', text: '[下一张图片对应群聊历史：' + name.slice('qq-history:'.length) + ']' })
+          }
         }
         content.push({ type: 'image', mediaType: im.mediaType, data: im.data, name: im.name || 'qq-image' })
       }
@@ -424,20 +426,22 @@ export function createDshDriver(opts) {
    * @param {object} ev  BotMessageEvent（用 chatKey / groupId / messageId）
    * @param {number} count 最多给几条
    */
-  async function fetchGroupContext(ev, count) {
+  async function fetchGroupContext(ev, count, events = [ev]) {
     const onebot = onebotOf()
     if (!ev?.groupId || !onebot || !(count > 0)) return ''
     try {
-      const list = await onebot.groupHistory(ev.groupId, count + 2)
+      const state = opts.state?.get(ev.chatKey)
+      const previous = state?.lastContextId
+      const ids = new Set(events.map(item => item.messageId).filter(id => id != null).map(String))
+      const list = await onebot.groupHistory(ev.groupId, count + Math.max(2, ids.size + 1))
       if (!Array.isArray(list) || !list.length) return ''
       ev._scratch ||= {}
       // 图片使用完整最近窗口，独立于文字增量水位；旧图本轮仍可重新附给模型。
-      ev._scratch['media:historyMessages'] = list.filter((m) => String(m.message_id) !== String(ev.messageId))
+      ev._scratch['media:historyMessages'] = list.filter((m) => !ids.has(String(m.message_id)))
         .filter((m) => Date.now() - Number(m.time) * 1000 <= GROUP_CONTEXT_MAX_AGE_MS).slice(-count)
-      const state = opts.state?.get(ev.chatKey)
       let start = 0
-      if (state?.lastContextId != null) {
-        const i = list.findIndex((m) => String(m.message_id) === String(state.lastContextId))
+      if (previous != null) {
+        const i = list.findIndex((m) => String(m.message_id) === String(previous))
         if (i >= 0) start = i + 1
       }
       const now = Date.now()
@@ -445,7 +449,7 @@ export function createDshDriver(opts) {
       const lines = []
       for (const m of list.slice(start)) {
         const mid = String(m.message_id)
-        if (mid === String(ev.messageId)) continue                        // 本条正文已在 prompt 里
+        if (ids.has(mid)) continue
         if (now - Number(m.time) * 1000 > GROUP_CONTEXT_MAX_AGE_MS) continue
         const who = m.sender?.card || m.sender?.nickname || String(m.sender?.user_id ?? '')
         const uid = m.sender?.user_id ?? ''
@@ -453,10 +457,12 @@ export function createDshDriver(opts) {
         // extractText 吃三种入参（段数组 / CQ 串 / 带 message 的对象）—— 历史条目两种形态都有。
         const raw = m.message ?? m.raw_message
         const txt = clipChars(extractText(raw, selfId).text, 120).trim()
-        if (txt) lines.push(`[${who}(QQ:${uid})]: ${txt}`)
+        if (txt) lines.push(`[${promptSpeakerName(who)}(QQ:${Number(uid) || '?'})]: ${promptMessageBody(txt)}`)
       }
-      // 水位推进到"本轮看到的最新一条"，而不是只记注入成功的：空文本/超龄消息下一轮不该重扫。
-      if (state) state.lastContextId = list[list.length - 1]?.message_id ?? state.lastContextId
+      const next = list.at(-1)?.message_id
+      if (state && next != null) ev._scratch.commitGroupContext = () => {
+        if (state.lastContextId === previous) state.lastContextId = next
+      }
       const header = promptText('history.groupHeader').trim()
       if (!lines.length) return ''
       return header ? `\n${header}\n${lines.slice(-count).join('\n')}` : `\n${lines.slice(-count).join('\n')}`

@@ -642,6 +642,12 @@ test('检索：吃饭话题不召回同一主人的 Godot 计划；项目话题�
   assert.match(buildInjection(historical.map((x) => x.memory), { now }).block, /已完成/)
   const overdue = rankMemories(list, { scope: 'private:1', text: '星标计划', now })
   assert.match(buildInjection(overdue.map((x) => x.memory), { now }).block, /已过截止时间/)
+  const current = rankMemories([...list, { ...list[0], id: 'duplicate', text: list[0].text.replaceAll(' ', '') }], {
+    scope: 'private:1', text: 'Godot 游戏项目进展', now, currentOnly: true,
+  })
+  assert.equal(current.filter(x => ['godot', 'duplicate'].includes(x.memory.id)).length, 1)
+  assert.equal(current.some(x => x.memory.id === 'done'), false, '聊天背景不自动注入已结束的计划')
+  assert.deepEqual(rankMemories(list, { scope: 'private:1', text: '星标计划', now, currentOnly: true }), [])
 })
 
 test('存储：旧 recall 事件不改变衰减锚点，reinforce 可回放', () => {
