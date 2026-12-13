@@ -471,15 +471,20 @@ window.__ModuleLoader__.load({
 				consumed: '宿主已消费', sent: 'QQ 已确认发送', ended_without_confirmed_send: '回合结束，未确认发送',
 				consumption_unknown: '消费状态未知', send_unconfirmed: 'QQ 发送未确认',
 				submission_failed: '未确认提交', ingress_failed: '入站处理失败', awake_buffered: '已交自由时间缓冲',
+				proactive_suppressed: '主动候选已拦截', preparation_failed: '上下文准备失败',
 			}
-			const labels = { waiting: '进入等待', preparing: '开始准备', prepared: '准备完毕', admitted: '宿主接收', consumed: '宿主消费', sent: 'QQ 确认' }
+			const labels = { candidate: '产生候选', waiting: '进入等待', awakeBuffered: '自由时间缓冲', preparing: '开始准备', prepared: '准备完毕', suppressed: '拦截', admitted: '宿主接收', consumed: '宿主消费', sent: 'QQ 确认' }
+			const source = row => row.source === 'topic' ? '热聊接话' : row.source === 'silence' ? '冷场找话'
+				: row.stages.awakeBuffered != null ? '自由时间' : '收到消息'
 			return h('details', { style: { borderBlock: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 10, marginBlock: 12 } }, [
 				h('summary', { key: 'title', style: { cursor: 'pointer', fontWeight: 600 } }, '最近回复诊断'),
 				rows.length ? h('ol', { key: 'rows', style: { listStyle: 'none', margin: '6px 0 0', padding: 0 } }, rows.map(row =>
 					h('li', { key: row.id, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6, overflowWrap: 'anywhere' } }, [
-						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${states[row.outcome] || '状态未知'}`),
+						h('div', { key: 'state' }, `#${row.id}  ${new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${row.chatType === 'group' ? '群聊' : '私聊'} · ${source(row)} · ${states[row.outcome] || '状态未知'}`),
 						h('div', { key: 'stages', style: { fontSize: 12, opacity: .75 } }, Object.entries(labels)
 							.filter(([stage]) => row.stages[stage] != null).map(([stage, label]) => `${label} +${row.stages[stage]} ms`).join(' · ')),
+						row.tools && h('div', { key: 'tools', style: { fontSize: 12 } }, `QQ 工具 ${row.tools.calls} 次 · 累计 ${row.tools.elapsedMs} ms`
+							+ (row.tools.running ? ` · 进行中 ${row.tools.running}` : '') + (row.tools.failed ? ` · 失败 ${row.tools.failed}` : '')),
 					]))) : h('p', { key: 'empty', style: S.msg }, '暂无记录'),
 			])
 		}

@@ -6,10 +6,37 @@ export function createReplyTrace() {
 
   function begin(ev, at) {
     const id = ++nextId
-    recent.set(id, { id, chatType: ev.isGroup ? 'group' : 'private', at,
-      stages: { received: 0 }, outcome: 'processing' })
+    const proactive = ev.wake?.kind === 'proactive'
+    const source = proactive ? (ev.wake.reason === 'topic' ? 'topic' : 'silence') : 'incoming'
+    recent.set(id, { id, chatType: ev.isGroup ? 'group' : 'private', source, at,
+      stages: proactive ? { candidate: 0 } : { received: 0 }, outcome: 'processing' })
     if (recent.size > CAPACITY) recent.delete(recent.keys().next().value)
     return id
+  }
+
+  // Parallel tools contribute their own elapsed time, independent of wall time to the first reply.
+  async function runTool(ids, execute) {
+    const rows = (ids || []).map(id => recent.get(id)).filter(Boolean)
+    if (!rows.length) return execute()
+    const started = Date.now()
+    for (const row of rows) {
+      row.tools ??= { calls: 0, running: 0, failed: 0, elapsedMs: 0 }
+      row.tools.calls++
+      row.tools.running++
+    }
+    let failed = true
+    try {
+      const value = await execute()
+      failed = value?.ok === false || value?.isError === true
+      return value
+    } finally {
+      const elapsed = Math.max(0, Date.now() - started)
+      for (const { tools } of rows) {
+        tools.running--
+        tools.elapsedMs += elapsed
+        if (failed) tools.failed++
+      }
+    }
   }
 
   function mark(ids, stage, outcome) {
@@ -36,7 +63,8 @@ export function createReplyTrace() {
     mark([id], 'ingressFinished', outcome)
   }
 
-  return { begin, mark, finishInbound,
-    snapshot: () => [...recent.values()].reverse().slice(0, 20).map(item => ({ ...item, stages: { ...item.stages } })),
+  return { begin, mark, finishInbound, runTool,
+    snapshot: () => [...recent.values()].reverse().slice(0, 20).map(item => ({ ...item, stages: { ...item.stages },
+      ...(item.tools ? { tools: { ...item.tools } } : {}) })),
   }
 }

@@ -386,7 +386,92 @@ test('回复诊断区分未唤醒、宿主接收、模型消费和 QQ 确认，�
   const rows = await status()
   assert.equal(rows[0].outcome, 'sent')
   assert.ok(rows[0].stages.sent >= rows[0].stages.consumed)
-  assert.doesNotMatch(JSON.stringify(rows), new RegExp(`${body}|${ADMIN_QQ}|${GROUP_ID}`))
+  assert.doesNotMatch(JSON.stringify(rows.map(({ at, ...row }) => row)), new RegExp(`${body}|${ADMIN_QQ}|${GROUP_ID}`))
+})
+
+async function triggerColdChat(t, beforeFire) {
+  const now = Date.now
+  let offset = 0
+  t.mock.method(Date, 'now', () => now() + offset)
+  const h = await boot(t, { pacing: { merge: { enabled: false }, reply: { enabled: true,
+    hourlyMax: 6, silenceEnabled: true, quietEnabled: false, groups: [GROUP_ID],
+    minGapMs: 60000, coldSilenceMs: 60000 } } })
+  h.kernel.pacing.stop()
+  const state = h.kernel.state.get(chat)
+  state.lastInboundAt = Date.now() - 2 * 60000
+  h.kernel.pacing.tickNow()
+  offset = 10 * 60000
+  beforeFire?.(h)
+  h.kernel.pacing.tickNow()
+  return h
+}
+
+test('主动接话诊断覆盖准备、宿主准入、消费和发送确认且不回显正文或账号', async t => {
+  const h = await triggerColdChat(t)
+  const status = async () => (await h.kernel.handleAdminRpc('status')).recentReplies[0]
+  await waitFor(async () => (await status())?.outcome === 'awaiting_consumption')
+  assert.equal(h.ctx._prompts.length, 1, '冷场机会应创建一个主动模型回合')
+  const request = h.ctx._prompts[0]
+  const pending = await status()
+  assert.equal(pending.source, 'silence')
+  for (const stage of ['candidate', 'preparing', 'prepared', 'admitted']) {
+    assert.equal(typeof pending.stages[stage], 'number', `${stage} 阶段应被记录`)
+  }
+
+  start(h, request)
+  assert.equal((await status()).outcome, 'consumed')
+  assert.equal((await send(h, request, '主动发送正文不得进入诊断')).ok, true)
+  end(h, request)
+  const row = await status()
+  assert.equal(row.id, pending.id)
+  assert.equal(row.outcome, 'sent')
+  assert.equal(typeof row.stages.sent, 'number')
+  assert.doesNotMatch(JSON.stringify(row, (key, value) => key === 'at' ? undefined : value), /主动发送正文不得进入诊断|10001|20001/)
+})
+
+test('主动候选在准备失败或提交前被禁用时留下终态且不发送', async t => {
+  for (const outcome of ['proactive_suppressed', 'preparation_failed']) await t.test(outcome, async st => {
+    const h = await triggerColdChat(st, ({ kernel }) => {
+      if (outcome === 'preparation_failed') st.mock.method(kernel.pipeline, 'prepare', async () => { throw new Error('内部故障详情') })
+      else kernel.pipeline.use('before-turn', () => kernel.pacing.apply({ reply: { enabled: false } }))
+    })
+    const row = await waitFor(() => h.kernel.replyTrace.snapshot().find(item => item.outcome === outcome))
+    assert.doesNotMatch(JSON.stringify(row), /内部故障详情/)
+    assert.equal(h.ctx._prompts.length, 0)
+    assert.equal(h.sent.length, 0)
+  })
+})
+
+test('QQ 工具诊断区分并行、失败与完成，快照不保存参数或结果', async t => {
+  const h = await boot(t)
+  await emitRaw(h.kernel, groupAtEvent({ text: '等待工具' }))
+  const request = h.ctx._prompts[0]
+  start(h, request)
+  const execution = { agent: { session: { id: request.sessionId } } }
+  const invoke = () => h.ctx.dispatchTool('mcp__qq__song_jobs', { detail: '私有参数' }, execution)
+  await invoke()
+  const stats = () => h.kernel.replyTrace.snapshot()[0].tools
+  const before = stats()
+  const pending = Promise.withResolvers()
+  let calls = 0
+  t.mock.method(h.kernel.toolDefs.get('song_jobs'), 'execute', async () => {
+    if (++calls === 1) return pending.promise
+    if (calls === 2) return { ok: false, reason: '私有结果' }
+    throw new Error('私有错误')
+  })
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const first = invoke()
+  await invoke()
+  await assert.rejects(invoke(), /私有错误/)
+  const during = stats()
+  assert.equal(during.running, 1)
+  t.mock.timers.tick(120)
+  pending.resolve({ ok: true })
+  await first
+  assert.deepEqual(stats(), { calls: before.calls + 3, failed: 2, running: 0, elapsedMs: before.elapsedMs + 120 })
+  assert.equal(during.running, 1)
+  assert.doesNotMatch(JSON.stringify(h.kernel.replyTrace.snapshot()), /私有/)
+  end(h, request)
 })
 
 // ── 2026-11-25：口径修正（毫秒 → 秒）+ 上限 + 默认值 ────────────

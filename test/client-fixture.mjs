@@ -70,13 +70,13 @@ const findComponent = (node) => {
 }
 
 /** 渲染某一页：外壳给页面组件的那份 props 一并拿走（group / call / run … 都在里面）。 */
-function renderClientPage({ tab, schema, page = [], click = null }) {
+function renderClientPage({ tab, schema, status = { reply: { enabled: true } }, page = [], click = null }) {
   const requests = []
   const ctx = { connection: { rpc: { call: async (...args) => {
     requests.push(args)
     return { ok: true, value: {} }
   } } } }
-  const react = makeShellReact({ shell: [schema, { reply: { enabled: true } }, '', false, null, null, tab, '', '', undefined], page })
+  const react = makeShellReact({ shell: [schema, status, '', false, null, null, tab, '', '', undefined], page })
   const client = loadClient(react)
   let Shell = null
   client.apply({ slots: { inject: (n, f) => f(), register: (o, c) => { Shell = c; return () => {} } }, connection: ctx.connection })

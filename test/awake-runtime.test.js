@@ -88,8 +88,9 @@ test('自由时间诊断从缓冲追踪到宿主准入和实际消费且不暴�
   consume(h, delta)
   assert.equal(typeof trace().stages.consumed, 'number')
   assert.equal(trace().outcome, 'consumed')
-  const serialized = JSON.stringify(trace())
-  assert.doesNotMatch(serialized, /仅用于诊断的自由时间正文|10002|20001|930/)
+  const { at, ...diagnostic } = trace()
+  assert.ok(Number.isFinite(at))
+  assert.doesNotMatch(JSON.stringify(diagnostic), /仅用于诊断的自由时间正文|10002|20001|\b930\b/)
 })
 
 test('空闲等待不调用模型，收到消息后才提交一次；取消能释放无限等待', async t => {

@@ -32,6 +32,16 @@ test('主动接话高级设置点击后真正显示；入群欢迎页面可展�
   assert.ok(findElement(welcome, n => n.type === 'input' || n.type === 'textarea'))
 })
 
+test('总览区分主动候选、自由时间和工具耗时', async t => {
+  const schema = await bootSchema(t)
+  const { tree } = renderClientPage({ tab: 'overview', schema, status: { recentReplies: [
+    { id: 1, at: 1, chatType: 'group', source: 'topic', outcome: 'proactive_suppressed', stages: { candidate: 0, suppressed: 10 } },
+    { id: 2, at: 2, chatType: 'private', outcome: 'consumed', stages: { awakeBuffered: 1, consumed: 30 },
+      tools: { calls: 2, failed: 1, running: 0, elapsedMs: 54 } },
+  ] } })
+  assert.match(textOfNode(tree), /热聊接话.*主动候选已拦截.*自由时间缓冲.*QQ 工具 2 次.*54 ms.*失败 1/)
+})
+
 test('控制台按用途导航，搜索可直接定位原有表单', async t => {
   const schema = await bootSchema(t)
   const rendered = renderClientPage({ tab: 'overview', schema })

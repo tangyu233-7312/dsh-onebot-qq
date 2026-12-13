@@ -1225,7 +1225,8 @@ export async function apply(ctx, bundleConfig = {}) {
                 callArgs = { ...args, target: turnCtx.chatKey }
               }
             }
-            const value = await turnStore.run(turnCtx, () => def.execute(callArgs, exec))
+            const execute = () => turnStore.run(turnCtx, () => def.execute(callArgs, exec))
+            const value = toolName === 'wait_for_events' ? await execute() : await replyTrace.runTool(turnCtx?._traceIds, execute)
             return videoImages ? admitVideoToolImages(value, child.get('attachments'), log) : value
           },
         }))
@@ -1753,11 +1754,9 @@ export async function apply(ctx, bundleConfig = {}) {
 
   // ── 主动接话：没入站也能起一轮候选（走正规管线语义，出站不 @ 不引用由 decorate 钩子硬挡） ──
   const runProactiveTurn = async ({ chatKey, groupId, reason, humanMsgs, isGroup }) => {
-    if (conversation.hasOpen(chatKey) || awake.isActive(chatKey)) return
     // 群聊 / 私聊都走这里：isGroup 由 pacing 传下来，
     // 缺省时按 chatKey 前缀推断（老的调用点只传 chatKey/groupId）
     const groupChat = isGroup != null ? !!isGroup : String(chatKey).startsWith('group:')
-    if (groupChat && !pacing.groupProactiveAllowed(groupId, reason)) return
     const isPrivateChat = !groupChat
     const ev = createEvent({
       chatKey,
@@ -1771,6 +1770,14 @@ export async function apply(ctx, bundleConfig = {}) {
     })
     ev.wake = { kind: 'proactive', reason }
     if (isPrivateChat) ev.wake.chatType = 'private'
+    const traceId = replyTrace.begin(ev, ev.time)
+    ev._scratch.traceId = traceId
+    if (conversation.hasOpen(chatKey) || awake.isActive(chatKey)
+      || (groupChat && !pacing.groupProactiveAllowed(groupId, reason))) {
+      replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')
+      return
+    }
+    replyTrace.mark([traceId], 'preparing', 'preparing')
     ev._scratch.silentFailure = true
     // 合成轮的口径由这里**统一给**（format.js 只留一个极简标签，不再重复写一遍）。
     // 文案全部来自控制台「提示词」页（默认值在 kernel/prompt-texts.js，{n} = 这期间的新消息条数）。
@@ -1791,8 +1798,15 @@ export async function apply(ctx, bundleConfig = {}) {
         if (block) ev.historyBlock = block.replace(/^\n+/, '')
       } catch (e) { log.warn(`[主动接话] 拉取群上文失败: ${e.message}`) }
     }
-    await pipeline.prepare(ev)
-    if (ev.stopped) return
+    try { await pipeline.prepare(ev) } catch (error) {
+      replyTrace.mark([traceId], 'prepareFailed', 'preparation_failed')
+      throw error
+    }
+    if (ev.stopped) {
+      replyTrace.mark([traceId], 'skipped', 'skipped')
+      return
+    }
+    replyTrace.mark([traceId], 'prepared', 'prepared')
     ev.turnCtx = createTurnContext(ev)
     // 2026-10-30：给工具留一个"这一轮是谁起的"的标记。
     // watch_video 靠它区分「它自己起的念头（占额度）」和「主人叫的（不占额度）——
@@ -1801,7 +1815,10 @@ export async function apply(ctx, bundleConfig = {}) {
     ev.turnCtx._wakeKind = ev.wake?.kind || 'proactive'
     log.info('[主动接话] 候选入站 → 交模型判断接不接')
     return state.serialize(ev.chatKey, () => {
-      if (groupChat && !pacing.groupProactiveAllowed(groupId, reason)) return
+      if (groupChat && !pacing.groupProactiveAllowed(groupId, reason)) {
+        replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')
+        return
+      }
       return runTurn(ev)
     })
   }
