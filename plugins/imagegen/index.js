@@ -35,6 +35,7 @@ import { atomicWriteFileSync } from '../../platform/atomic.js'
 import { DEFAULT_OPTIMIZE_PROMPT, refinePrompt } from './prompt-refine.js'
 import { registerDrawCommand } from './draw-command.js'
 import { createMediaJobs } from '../../kernel/media-jobs.js'
+import { migrateSecondFields, timeoutField, timeoutMs as fromSeconds } from '../../kernel/plugin-timeout.js'
 import { nativeGenerate, probeNative, listNativeModels } from './native.js'
 import { saveBuf, fetchWithTimeout, fetchJsonOrThrow, LOCAL_SIZE_MAP } from './local-runtime.js'
 
@@ -840,6 +841,7 @@ function resolveCreds(injected) {
 }
 
 export default {
+  migrateConfig: raw => migrateSecondFields(raw, ['cooldownMs', 'ackCooldownMs', 'timeoutMs']),
   id: 'imagegen',
   title: '生图 / 头像',
   order: 60,
@@ -981,9 +983,9 @@ export default {
       hint: '只有图生图（带参考图）时才用：0.2~0.3 轻微改、0.4~0.6 中等改、0.7~0.8 大幅改、0.9+ 几乎重画。\n'
         + '通用区间 0.5~0.65 较稳；具体以你那个模型的手感为准。',
     },
-    cooldownMs: { type: 'int', unit: '秒', scale: 1000, default: 60, group: '生图', label: '全局冷却', hint: '两次生图之间至少隔多久（所有群共用），防止连刷烧额度。' },
-    ackCooldownMs: { type: 'int', unit: '秒', scale: 1000, default: 30, group: '生图', label: '「在画了」冷却', hint: '同一会话几秒内只说一次「在画了」，避免每张图都刷这句。' },
-    timeoutMs: { type: 'int', unit: '秒', scale: 1000, default: 240, group: '生图', label: '本机生图超时', hint: '只用于本机 ComfyUI；中转站的每一级在各自栏位里单独配超时。' },
+    cooldownMs: { ...timeoutField, unitKey: 'cooldownUnit', default: 60, group: '生图', label: '全局冷却', hint: '两次生图之间至少隔多久（所有群共用），防止连刷烧额度。' },
+    ackCooldownMs: { ...timeoutField, unitKey: 'ackCooldownUnit', default: 30, group: '生图', label: '「在画了」冷却', hint: '同一会话几秒内只说一次「在画了」，避免每张图都刷这句。' },
+    timeoutMs: { ...timeoutField, default: 240, group: '生图', label: '本机生图超时', hint: '只用于本机 ComfyUI；中转站的每一级在各自栏位里单独配超时。' },
     optimizePrompt: {
       type: 'bool', default: true, group: '生图', label: '先让大模型优化提示词',
       hint: '开：每次生成/改图前，先让**你的聊天模型**把需求改写成"画面要素齐全"的生图提示词（主体/外观/动作/场景/光线/构图/画风），再交给生图模型 —— '
@@ -1115,15 +1117,9 @@ export default {
     // 而且两张都在花钱 —— 主人也不放宽（这是并发保护，不是额度）。
     let generating = false
 
-    // 面板单位是「秒」（如 60 / 120 / 240），若传入 <1000 则 ×1000 转为 ms；若已是 ms（≥1000）则原样用
-    const toMs = (v, defMs) => {
-      const n = Number(v)
-      if (!Number.isFinite(n) || n <= 0) return defMs
-      return n >= 1000 ? Math.round(n) : Math.round(n * 1000)
-    }
-    const cdMs = () => toMs(cfg.cooldownMs, 60000)
-    const ackCdMs = () => toMs(cfg.ackCooldownMs, 30000)
-    const timeoutMs = () => toMs(cfg.timeoutMs, 240000)
+    const cdMs = () => fromSeconds(cfg.cooldownMs, 60)
+    const ackCdMs = () => fromSeconds(cfg.ackCooldownMs, 30)
+    const timeoutMs = () => fromSeconds(cfg.timeoutMs, 240)
     // 额外请求字段：每次现读（控制台改完下一张就生效）；非法 JSON 由 parseExtraBody 抛清晰错误
     const extrasNow = () => parseExtraBody(cfg.extraBody)
     const inCooldown = () => lastGenAt > 0 && Date.now() - lastGenAt < cdMs()

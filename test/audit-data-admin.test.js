@@ -63,6 +63,30 @@ test('readValue / writeValue：核心项按 scale 换算、插件项原样存；
   assert.throws(() => writeValue(h.kernel, 'group-welcome.mode', 'nope', raw), /可选项|未知/)
 })
 
+test('旧时间配置按原时长展示，单项修改不影响其他值或接话窗口', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const h = await boot(t, { config: { pluginConfig: { imagegen: { cooldownMs: 60000, ackCooldownMs: 2500 },
+    'gate-wake': { keywordCooldownMs: 30, groupFollowUpMs: 10000 }, 'persona-voice': { splitReplyDelayMs: 1500 } } } })
+  const raw = structuredClone(h.raw)
+  const read = key => readValue(h.kernel, key, raw)
+  assert.equal(read('imagegen.cooldownMs'), 60)
+  assert.equal(read('gate-wake.keywordCooldownMs'), 30000)
+  assert.equal(read('pacing.reply.style.splitDelayMs'), 1)
+  writeValue(h.kernel, 'imagegen.cooldownMs', 1200, raw)
+  writeValue(h.kernel, 'gate-wake.keywordCooldownMs', 350, raw)
+  assert.equal(read('imagegen.cooldownMs'), 1200)
+  assert.equal(read('imagegen.ackCooldownMs'), 2.5)
+  assert.equal(read('gate-wake.keywordCooldownMs'), 350)
+  assert.equal(raw.pluginConfig['gate-wake'].groupFollowUpMs, 10000)
+  assert.equal(read('gate-wake.groupFollowUpMs'), 10)
+  const chat = `group:${GROUP_ID}`
+  h.kernel.conversation.open(chat, ADMIN_QQ)
+  t.mock.timers.tick(9999)
+  assert.equal(h.kernel.conversation.hasOpen(chat), true)
+  t.mock.timers.tick(1)
+  assert.equal(h.kernel.conversation.hasOpen(chat), false)
+})
+
 test('createConfigStore.update：落盘（备份 + 原子写）+ kernel.reloadConfig 热重载；reload 失败自动回滚', async (t) => {
   const h = await boot(t)
   const store = createConfigStore({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet() })

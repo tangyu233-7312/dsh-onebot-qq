@@ -78,7 +78,7 @@ const configSchema = {
   // 把它当成 10000ms = **10 秒**。线上实测就是这个值（现网 groupFollowUpMs=10000）。
   // 现在面板直接按**秒**填，存储也按秒，duration() 本来就兼容（<1000 当秒）×1000、跨度上限抬到 600 秒。
   groupFollowUpMs: {
-    type: 'int', default: 60, unit: '秒', group: '唤醒', label: '回复后接话窗口',
+    type: 'int', default: 60, unit: '秒', unitKey: 'groupFollowUpUnit', group: '唤醒', label: '回复后接话窗口',
     min: 0, max: 600, step: 5,
     hint: '回复发出或纯呼名应答后，同一人在窗口内无需再次唤醒，由模型判断是否在接话；不发不续期。独立于主动接话。0 = 关闭。\n'
       + '按**秒**填：60 = 回完话后这 1 分钟内对方接着说，它会接住。默认 60 秒，最大 600 秒（10 分钟）。\n'
@@ -89,7 +89,7 @@ const configSchema = {
     hint: '同一人分条发出的候选接话短暂合并，默认 1 秒，连续收集最多 3 秒。',
   },
   keywordCooldownMs: {
-    type: 'int', default: 60000, unit: '毫秒', group: '唤醒', label: '关键词冷却',
+    type: 'int', default: 60000, min: 0, unit: '毫秒', unitKey: 'keywordCooldownUnit', group: '唤醒', label: '关键词冷却',
     hint: '同群同一人命中唤醒词后这段时间内再命中只记日志；接话窗口内放行（防刷屏）；纯呼名不参与冷却。',
   },
   callAck: { type: 'bool', default: true, group: '唤醒', label: '被叫但没正文时先答应一声', hint: '开：有人只叫了它名字却没接着说事，先回一声「在」再等下文；关：安静等对方把话说完。' },
@@ -127,13 +127,6 @@ function groupMapOf(raw) {
     if (gid) map[gid] = toNumList(qs)
   }
   return map
-}
-
-/** 毫秒归一：两种口径都认 —— 旧配置存 ms（40000），控制台可能写"秒"（40）。 */
-function msOf(v) {
-  const n = Number(v)
-  if (!Number.isFinite(n) || n <= 0) return 0
-  return n >= 1000 ? Math.round(n) : Math.round(n * 1000)
 }
 
 /** 取生效值：**每次判定现读 `bot.cfg`**（控制台热改立即生效），缺键回落到 schema 默认值。 */
@@ -406,6 +399,10 @@ export default {
    */
   migrateConfig(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+    const cd = Number(raw.keywordCooldownMs)
+    if (raw.keywordCooldownUnit !== '毫秒' && Number.isFinite(cd) && cd > 0) {
+      raw = { ...raw, keywordCooldownMs: Math.round(cd < 1000 ? cd * 1000 : cd), keywordCooldownUnit: '毫秒' }
+    }
     const v = raw.groupFollowUpMs
     if (v === undefined || v === null || v === '') return raw
     const n = Number(v)
@@ -567,7 +564,7 @@ export default {
           return ackAndWait(bot, ev, `纯呼名「${keyword}」(不参与冷却)`)
         }
         const scratch = scratchOf(bot, ev.chatKey)
-        const cdMs = bot.conversation.hasOpen(ev.chatKey) ? 0 : msOf(effective(bot, 'keywordCooldownMs'))
+        const cdMs = bot.conversation.hasOpen(ev.chatKey) ? 0 : Math.max(0, Number(effective(bot, 'keywordCooldownMs')) || 0)
         if (Date.now() - (scratch['keywordWakeAt:' + ev.sender?.qq] || 0) < cdMs) {
           // 冷却中：只记日志不回复，也绝不点新时间戳（冷却窗口不因被挡而延长）；不设 stopped 以免堵死下游主动接话
           bot.log.debug(`关键词「${keyword}」命中但冷却中(${cdMs}ms), 忽略`)

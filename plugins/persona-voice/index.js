@@ -21,6 +21,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { splitBubbles } from '../../kernel/format.js'
+import { migrateSecondFields, timeoutMs } from '../../kernel/plugin-timeout.js'
 import { stripBom } from '../../platform/atomic.js'
 import { activePersona as resolveActivePersona, personaSources } from '../../platform/persona-ref.js'
 
@@ -102,16 +103,13 @@ const toRate = (v) => {
   const n = Number(v)
   return Number.isFinite(n) && n >= 1 ? Math.min(1, n / 100) : (Number.isFinite(n) && n > 0 ? n : 0)
 }
-const toMs = (v) => {
-  const n = Number(v)
-  return Number.isFinite(n) && n > 0 ? (n >= 1000 ? Math.round(n) : Math.round(n * 1000)) : 0
-}
 const countPools = (pools) => (pools
   ? Object.fromEntries(Object.entries(pools).map(([k, v]) => [k, v.length]))
   : null)
 
 export default {
   id: 'persona-voice',
+  migrateConfig: raw => migrateSecondFields(raw, ['splitReplyDelayMs']),
   title: '人设句池 / 拆条',
   order: 40,
   configSchema: {
@@ -127,7 +125,7 @@ export default {
     splitReplyEnabled: { type: 'bool', default: true, group: '回话', label: '拆条' },
     splitReplyProbability: { type: 'int', unit: '%', scale: 0.01, default: 50, min: 1, max: 100, group: '回话', label: '拆条概率' },
     splitReplyMinLen: { type: 'int', default: 12, min: 0, max: 200, group: '回话', label: '拆条最小长度' },
-    splitReplyDelayMs: { type: 'int', unit: '秒', scale: 1000, default: 1, min: 0, max: 10, group: '回话', label: '拆条间隔' },
+    splitReplyDelayMs: { type: 'int', unit: '秒', unitKey: 'splitReplyDelayUnit', default: 1, min: 0, max: 10, group: '回话', label: '拆条间隔' },
     splitReplyMaxParts: {
       type: 'int', default: 3, min: 2, max: 4, group: '回话', label: '最多拆几条',
       hint: '一段回复最多拆成几条发（2~4）。只在句末标点/换行处拆，绝不拦腰砍句；\n'
@@ -326,7 +324,7 @@ export default {
       const prob = toRate(cfg.splitReplyProbability)
       if (cfg.splitReplyEnabled === false || prob <= 0) return
       const minLen = Number(cfg.splitReplyMinLen) > 0 ? Number(cfg.splitReplyMinLen) : 12
-      const delayMs = toMs(cfg.splitReplyDelayMs)
+      const delayMs = timeoutMs(cfg.splitReplyDelayMs, 0)
       const maxParts = Math.max(2, Math.min(4, Math.floor(Number(cfg.splitReplyMaxParts) || 3)))
       const text = String(out.text || '')
       // 先认自己拆出去的后几条（放在 mode 判断前：内核可能已按 turnCtx 给它们补了引用）

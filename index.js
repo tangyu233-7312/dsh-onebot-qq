@@ -400,7 +400,7 @@ export async function apply(ctx, bundleConfig = {}) {
       || state.runtimeIgnore?.has?.(String(gid)) === true || state.runtimeIgnore?.has?.(Number(gid)) === true
   }
   const pacing = createPacing({ log: logFor('pacing'), state, dataDir, groupBehavior, groupBlocked })
-  const replyTrace = createReplyTrace()
+  const replyTrace = createReplyTrace(path.join(dataDir, 'state', 'reply-daily.json'), log)
   pacing.apply(runtime.pacing)
   const archiveCfg = { ...runtime.archive }
   const archive = createChatArchive(archiveCfg, log)
@@ -461,8 +461,9 @@ export async function apply(ctx, bundleConfig = {}) {
       promptText })
     if (result) kernel.shared.historyImageStatus = result
   }
+  const wakePlugin = discovered.find(entry => entry.id === 'gate-wake')
   const conversation = createConversationWindow({
-    config: () => runtime.plugins?.['gate-wake'] === false ? { enabled: false } : runtime.pluginConfig?.['gate-wake'], log,
+    config: () => runtime.plugins?.['gate-wake'] === false ? { enabled: false } : wakePlugin?.cfg, log,
   })
   kernel.conversation = conversation
   kernel.tools = kernel.toolDefs // 兼容旧测试面：工具注册表
@@ -2308,7 +2309,7 @@ export async function apply(ctx, bundleConfig = {}) {
     void awake.close().catch(error => log.warn('自由时间卸载清理失败：' + error.message))
     for (const task of detachedAlarms.values()) { clearTimeout(task.timer); task.off() }
     detachedAlarms.clear()
-    const saving = Promise.all([mediaCache.close(), archive.close()])
+    const saving = Promise.all([mediaCache.close(), archive.close(), replyTrace.flush()])
     tmp.cleanup()
     kernel.activeTurns.clear()
     kernel.turnBySession.clear()
