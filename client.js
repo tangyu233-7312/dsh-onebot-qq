@@ -785,7 +785,7 @@ window.__ModuleLoader__.load({
 			const g = status.groups || {}
 			// 欢迎群 = *（所有未被屏蔽群）时，逐群勾选没有意义 → 禁用并指路去「入群欢迎」页
 			const welcomeAll = (((status.welcome || {}).groups) || []).includes('*')
-			const behaviorSelect = (grp, field, label, options) => h('label', { key: field, style: { ...S.row, gap: 6 } }, [
+			const behaviorSelect = (grp, field, label, options = [['inherit', '跟随全局'], ['off', '关闭']]) => h('label', { key: field, style: { ...S.row, justifyContent: 'space-between', gap: 6 } }, [
 				h('span', { key: 'label' }, label),
 				h('select', { key: 'select', value: grp.behavior?.[field] || 'inherit', disabled: busy,
 					'aria-label': `${grp.name || grp.id} ${label}`, style: { ...S.input, width: 'auto', maxWidth: '100%' },
@@ -810,13 +810,13 @@ window.__ModuleLoader__.load({
 			return h('div', null, [
 				// ═══ 群聊管理：每群一张卡片（屏蔽 / 白名单 / 黑名单 / 允许主动接话）═══
 				h('div', { key: 'gmanage' }, [
-					h('div', { style: S.group, key: 'gt' }, '群聊管理（屏蔽 / 白名单 / 黑名单 / 主动接话每群独立；免@唤醒词全局生效）'),
+					h('div', { style: S.title, key: 'gt' }, '群聊管理'),
 					h('div', { style: S.row, key: 'add' }, [
 						h('input', { style: S.input, placeholder: '群号', value: gid, onChange: (e) => setGid(e.target.value) }),
 						h('button', { style: S.btn, disabled: busy, onClick: () => gid && run(`纳入管理 ${gid}`, () => call('group', { kind: 'allowlist', op: 'ensure', group_id: gid })), title: '把这个群纳入管理：加进白名单后「群聊」页会出现它的卡片，方便逐群设置' }, '纳入管理'),
 						h('button', { style: S.btn, disabled: busy, onClick: () => gid && run(`屏蔽 ${gid}`, () => call('group', { kind: 'ignore', op: 'add', group_id: gid })), title: '整群屏蔽：@ 和唤醒词都不理（在卡片里取消屏蔽即可恢复）' }, '直接屏蔽'),
 					]),
-					h('div', { style: S.msg, key: 'hint' }, '说明：屏蔽 = 该群 @ 和关键词都不理；白名单留空 = 群里谁叫都理，填了人 = 只有名单里的人叫得动；**黑名单 = 这些人发的消息机器人不回、也不进留档（优先于白名单）**；免@唤醒词是**全局**的，所有群共用一份（在「人设与语气 → 唤醒」里改）。'),
+					h('div', { style: { ...S.msg, marginBlock: 8 }, key: 'hint' }, '黑名单优先于白名单，命中后不回复、不留档。免 @ 唤醒词由所有群共用。'),
 					gl.length === 0
 						? h('div', { style: S.msg, key: 'none' }, '（还没有纳入管理的群）')
 						: gl.map((grp) => h('div', {
@@ -869,10 +869,14 @@ window.__ModuleLoader__.load({
 									h('span', { key: 't' }, '允许入群欢迎'),
 								]),
 							]),
-							grp.behavior ? h('div', { style: S.row, key: 'behavior' }, [
+							grp.behavior ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 214px), 1fr))', gap: '2px 22px', marginBlock: 10 }, key: 'behavior' }, [
 								behaviorSelect(grp, 'proactive', '主动接话档位', [['inherit', '跟随全局'], ['topic', '仅热聊接话'], ['off', '不主动接话']]),
-								behaviorSelect(grp, 'historyImages', '历史看图', [['inherit', '跟随全局'], ['off', '关闭']]),
-								behaviorSelect(grp, 'freeTime', '自由时间', [['inherit', '跟随全局'], ['off', '关闭']]),
+								behaviorSelect(grp, 'historyImages', '历史看图'),
+								behaviorSelect(grp, 'freeTime', '自由时间'),
+								behaviorSelect(grp, 'tts', '语音输出'),
+								behaviorSelect(grp, 'sing', '唱歌'),
+								behaviorSelect(grp, 'sticker', '表情包发送'),
+								behaviorSelect(grp, 'image', '生图'),
 							]) : null,
 							h('div', { style: S.row, key: 'al' }, [
 								h('span', { key: 'l', style: S.flabel, title: '留空＝群里谁叫都理；填了人＝只有名单里的人叫得动' }, grp.allowlist.length ? '白名单（只有他们能叫）' : '白名单（空＝谁都能叫）'),

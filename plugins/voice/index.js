@@ -655,9 +655,10 @@ export default {
 
     /** 音频 → silk → 发出去。 */
     async function sendAsVoice(target, audioPath, caption = '', { signal, turn, free = false,
-      deferredTask = false, onSending } = {}) {
+      deferredTask = false, onSending, kind = 'tts' } = {}) {
       const cancelled = () => signal?.aborted || (!deferredTask && turn?._finished)
         || (free && bot.shared?.freeTime?.active(turn) !== true)
+        || bot.allowedInGroup?.(target, kind) === false || !(kind === 'sing' ? singOn() : ttsOn())
       if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消' }
       const dir = tmp()
 
@@ -697,6 +698,7 @@ export default {
       try {
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消，未发送' }
         await bot.sendMedia(target, cqMedia('record', r.silk), caption || '', {
+          groupCapability: kind,
           ...(turn ? { turnCtx: turn } : {}), ...(deferredTask ? { deferredTask: true } : {}),
           ...(onSending ? { onSending } : {}),
         })
@@ -943,7 +945,7 @@ export default {
         const result = await downloadRemoteSong(task.remoteJobId, task.query, { signal })
         try {
           const sent = await sendAsVoice(task.chatKey, result.audio, '', {
-            signal, turn: task.turnCtx, free: task.free === true, deferredTask: true, onSending: markSending,
+            signal, turn: task.turnCtx, free: task.free === true, deferredTask: true, onSending: markSending, kind: 'sing',
           })
           if (!sent.ok) throw new Error(sent.reason || '歌曲未能发送')
           if (!task.free && !task.masterFree) {
@@ -983,6 +985,7 @@ export default {
         const turn = bot.currentTurn()
         const target = turn?.chatKey
         if (!target) return { ok: false, reason: '没有进行中的会话' }
+        if (bot.allowedInGroup?.(target, 'tts') === false) return { ok: false, blocked: true, reason: '本群已关闭语音输出' }
         const cap = Math.max(0, Number(cfg().ttsPerTurn))
         if (cap <= 0) return { ok: false, reason: '配置不允许主动发语音，用文字说' }
         const free = bot.shared?.freeTime?.active(turn) === true
@@ -1032,6 +1035,7 @@ export default {
         const turn = bot.currentTurn()
         const target = turn?.chatKey
         if (!target) return { ok: false, reason: '没有进行中的会话' }
+        if (bot.allowedInGroup?.(target, 'sing') === false) return { ok: false, blocked: true, reason: '本群已关闭唱歌' }
         const scratch = scratchOf(bot, target)
         const free = bot.shared?.freeTime?.active(turn) === true
         if (exec?.signal?.aborted || turn._finished || (turn.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次唱歌已取消' }
@@ -1118,7 +1122,7 @@ export default {
         try {
           const r = await makeSong(args?.song ?? '')
           if (!r.ok) { log.warn(`[唱歌] ${r.reason}`); return r }
-          const s = await sendAsVoice(target, r.audio, '', { signal: exec?.signal, turn, free })
+          const s = await sendAsVoice(target, r.audio, '', { signal: exec?.signal, turn, free, kind: 'sing' })
           fsp.unlink(r.audio).catch(() => {})
           if (!s.ok) return s
           delivered = true
@@ -1251,7 +1255,7 @@ export default {
       try {
         const text = String(out?.text || '').trim()
         const target = out?.target
-        if (!text || !target) return
+        if (!text || !target || bot.allowedInGroup?.(target, 'tts') === false) return
         const turn = out?.turnCtx || bot.currentTurn?.()
         const free = bot.shared?.freeTime?.active(turn) === true
         if (turn?.awakeEpoch && !free) return

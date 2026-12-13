@@ -360,7 +360,7 @@ export default {
     // 前置（任一不满足就不掷、零成本）：库开着 / 概率>0 / 只在群聊（旧实现 offerGroupsOnly 默认 true）/
     //  冷却已过 / 库里有可挑的图。
     bot.on('before-turn', (ev) => {
-      if (cfg.enabled === false || !ev.wake) return // 没唤醒的消息不该掷骰（也别白推进冷却）
+      if (cfg.enabled === false || !ev.wake || bot.allowedInGroup?.(ev.chatKey, 'sticker') === false) return
       if (ev.wake.kind === 'welcome') return // 入群欢迎轮只发欢迎语，别塞"发表情包"提醒分心
       const pct = Number(cfg.offerPercent) || 0
       if (!(pct > 0) || !ev.isGroup) return // 私聊不主动提醒（想发时仍可自己调工具）
@@ -391,6 +391,7 @@ export default {
      */
     async function sendStickerTo(target, query = '', turnCtx = null, signal) {
       if (cfg.enabled === false) return { ok: false, reason: '表情包功能未启用' }
+      if (bot.allowedInGroup?.(target, 'sticker') === false) return { ok: false, blocked: true, reason: '本群已关闭表情包发送' }
       if (!/^(group|private):\d{1,12}$/.test(String(target || ''))) return { ok: false, reason: `target 格式不对: ${target}` }
       const turn = turnCtx || bot.currentTurn(target)
       const free = bot.shared?.freeTime?.active(turn) === true
@@ -399,7 +400,7 @@ export default {
       if (!free && (turn?.stickersSent || 0) >= cap) return { ok: false, reason: `这轮已经发过 ${turn.stickersSent} 张了（每轮上限 ${cap}）` }
       const hit = await pick(query)
       if (!hit.ok) return hit
-      if (cfg.enabled === false || signal?.aborted || turn?._finished || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
+      if (cfg.enabled === false || bot.allowedInGroup?.(target, 'sticker') === false || signal?.aborted || turn?._finished || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
         return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
       }
       if (free) {
@@ -407,7 +408,7 @@ export default {
         if (!budget.ok) return budget
       }
       // 说明文字原样交给内核（脱敏 / CQ 转义是 sendMedia → deliver 的事，插件不写第二份）
-      await bot.sendMedia(target, cqImage(hit.path), '')
+      await bot.sendMedia(target, cqImage(hit.path), '', { groupCapability: 'sticker' })
       if (turn) turn.stickersSent = (turn.stickersSent || 0) + 1
       noteSent(hit.id)
       log.info(`[表情] 发出 #${hit.id}${hit.untagged ? '(新收未打标)' : ''} → ${target} (${(hit.tags || []).join('/') || '无标注'})`)

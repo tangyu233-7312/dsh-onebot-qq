@@ -39,7 +39,7 @@ import {
 import { appendQuotedMessage } from './kernel/quoted-message.js'
 import { buildBatchPrompt, collectBatchImages } from './kernel/turn-batch.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
-import { groupBehaviorOf } from './kernel/group-behavior.js'
+import { groupBehaviorOf, groupAllows } from './kernel/group-behavior.js'
 import { appendForwardContext } from './kernel/forward-context.js'
 import { loadIncomingImages, readIncomingImage } from './kernel/incoming-images.js'
 import { createMediaCache } from './kernel/media-cache.js'
@@ -390,6 +390,7 @@ export async function apply(ctx, bundleConfig = {}) {
   // dataDir 传给 pacing 是为了把私聊接话的配额（privateRings）落盘 ——
   // 内存态时 DSH 一重启「每天最多 N 次」就清零，等于每天额度乘以重启次数（2026-10-30 修）。
   const groupBehavior = gid => groupBehaviorOf(runtime.groupBehavior, gid)
+  const allowedInGroup = (target, field) => groupAllows(runtime.groupBehavior, target, field)
   const groupBlocked = gid => {
     const ignored = runtime.pluginConfig?.['gate-wake']?.ignoreGroups
     const ids = Array.isArray(ignored) ? ignored : String(ignored ?? '').split(/[,，\s]+/)
@@ -437,7 +438,7 @@ export async function apply(ctx, bundleConfig = {}) {
   let awake
   const freeTimeConfig = () => discovered.find(entry => entry.id === 'free-time')?.cfg || {}
   const freeTimeEnabled = chatKey => runtime.plugins?.['free-time'] !== false && freeTimeConfig().enabled !== false
-    && (!chatKey?.startsWith('group:') || groupBehavior(chatKey.slice(6)).freeTime !== 'off')
+    && allowedInGroup(chatKey, 'freeTime')
   kernel.shared.freeTime = createFreeTimeBudget({ file: path.join(dataDir, 'state', 'free-time-budget.json'),
     config: freeTimeConfig, active: turn => awake?.current(turn) === true })
   kernel.shared.awake = {
@@ -451,7 +452,7 @@ export async function apply(ctx, bundleConfig = {}) {
   const mediaCache = createMediaCache({ dir: path.join(dataDir, 'media-cache'), config: mediaConfig, log: logFor('media-cache') })
   kernel.shared.mediaCache = mediaCache
   const appendHistory = async (ev) => {
-    if (ev.isGroup && groupBehavior(ev.groupId).historyImages === 'off') return
+    if (ev.isGroup && !allowedInGroup(ev.chatKey, 'historyImages')) return
     const result = await appendHistoryImages(ev, { config: mediaConfig(), cache: mediaCache, onebot, tmp, shrink: shrinkImageForModel, log,
       messages: ev._scratch['media:historyMessages'],
       count: Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5), readGif: kernel.shared.readIncomingGif,
@@ -571,7 +572,7 @@ export async function apply(ctx, bundleConfig = {}) {
     const requesterQq = Number(turnCtx.senderQq) || 0
     if (!match || requesterQq <= 0) return { ok: false, reason: '原聊天或请求者身份无效' }
     const voice = discovered.find(entry => entry.id === 'voice')
-    if (runtime.plugins?.voice === false || voice?.cfg?.singEnabled !== true) {
+    if (runtime.plugins?.voice === false || voice?.cfg?.singEnabled !== true || !allowedInGroup(to, 'sing')) {
       return { ok: false, reason: '唱歌功能已关闭' }
     }
     const isGroup = match[1] === 'group'
@@ -602,6 +603,7 @@ export async function apply(ctx, bundleConfig = {}) {
         const result = await validateDeferredDelivery(rec.turnCtx, rec.target)
         if (!result.ok) throw new Error(`后台任务结果未发送：${result.reason}`)
       }
+      if (rec.groupCapability && !allowedInGroup(rec.target, rec.groupCapability)) throw new Error('本群已关闭这项媒体能力')
       const turn = rec.turnCtx
       if (turn?.awakeEpoch && !awake.current(turn)) throw new Error('自由时间已结束，停止这次发送')
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
@@ -813,7 +815,7 @@ export async function apply(ctx, bundleConfig = {}) {
           try { out.sticker = await sendSticker({ target: r.target, query: wantSticker, turnCtx }) }
           catch (e) { out.sticker = { ok: false, reason: e.message } }
         }
-      } else if (turnCtx?.stickerOffer && turnCtx.stickerOffer.remind !== false && !(Number(turnCtx.stickersSent) > 0) && !(Number(turnCtx.stickerNudged) >= 2)) {
+      } else if (allowedInGroup(r.target, 'sticker') && turnCtx?.stickerOffer && turnCtx.stickerOffer.remind !== false && !(Number(turnCtx.stickersSent) > 0) && !(Number(turnCtx.stickerNudged) >= 2)) {
         // 本轮掷骰命中过「可以发一张」但还没发 → 在工具返回里轻推一次（模型一定会读到工具结果）
         turnCtx.stickerNudged = (Number(turnCtx.stickerNudged) || 0) + 1
         const tag = String(turnCtx.stickerOffer.tag || '').trim()
@@ -933,6 +935,7 @@ export async function apply(ctx, bundleConfig = {}) {
     /** 我自己的流水账（跨会话）：插件用它记「我今天干了什么」，内核用它拼每轮的一行提示。 */
     get selfLog() { return kernel.selfLog },
     flushArchive: archive.flush,
+    allowedInGroup,
     /** 当前生效的人设版本名（人设版本化）：工具回执与每轮头顶那行都用它。 */
     get personaLabel() { return kernel.personaLabel() },
     /** 跨插件共享能力槽（只读视图）：插件把自己的能力挂上来供内核/控制台调用（如 longMemory）。 */

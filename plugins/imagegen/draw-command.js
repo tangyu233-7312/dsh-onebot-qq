@@ -121,6 +121,10 @@ export function registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, fail
         await bot.deliver(ev.chatKey, '🙅 这个命令只有主人能用')
         return
       }
+      if (bot.allowedInGroup?.(ev.chatKey, 'image') === false) {
+        await bot.deliver(ev.chatKey, '本群已关闭生图')
+        return
+      }
 
       let prompt = String(rawPrompt || '')
         .replace(/\[图片\]/g, '')

@@ -77,6 +77,9 @@ test('PC 唱歌工具先返回任务号，完成后经受控出口回到原聊�
 test('后台投递重新检查原 session、群黑名单、全局允许名单与私聊临时会话门禁', async t => {
   const cases = [
     { name: '会话已重置', action: ({ h, sessionId, turn }) => h.kernel.dsh.sessions.set(turn.chatKey, sessionId + '-new') },
+    { name: '本群已关闭唱歌', skipSilk: true, action: ({ h }) => h.kernel.handleAdminRpc('group', {
+      kind: 'behavior', op: 'set', field: 'sing', value: 'off', group_id: GROUP_ID,
+    }) },
     { name: '群内黑名单已修改', action: ({ h }) => { h.kernel.plugins.find(plugin => plugin.id === 'gate-wake').cfg.groupUserBlocklist = `${GROUP_ID}:${MEMBER_QQ}` } },
     { name: '全局允许用户已收紧', action: ({ h }) => { h.kernel.plugins.find(plugin => plugin.id === 'gate-wake').cfg.allowedUsers = [ADMIN_QQ] } },
     { name: '私聊临时会话门禁', chatKey: `private:${MEMBER_QQ}`, subType: 'group', action: () => {} },
@@ -87,14 +90,14 @@ test('后台投递重新检查原 session、群黑名单、全局允许名单与
     const result = await h.ctx.dispatchTool('mcp__qq__sing', { song: '测试歌曲' }, { agent: { session: { id: sessionId } } })
     assert.equal(result.accepted, true)
     await ctx.pollStarted
-    entry.action(ctx)
+    await entry.action(ctx)
     ctx.finishPoll()
     await waitFor(() => {
       const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
       return rows[0]?.state === 'failed'
     }, { label: '迟到任务被投递门禁挡住' })
     assert.equal(h.sent.some(item => item.kind === 'media'), false)
-    assert.equal(ctx.requests.includes('/to-silk'), true, '先完成远端翻唱，再由投递门禁拒绝')
+    assert.equal(ctx.requests.includes('/to-silk'), !entry.skipSilk, '本群关闭唱歌时可提前跳过转码')
   })
 })
 

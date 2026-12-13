@@ -1324,6 +1324,11 @@ export default {
      * 忙碌锁放最外层：并发时第二张直接返回 blocked（不排队、不花钱）。
      */
     async function runGenerate(args = {}, opts = {}) {
+      const target = args.target || opts.sourceTurn?.chatKey || bot.currentTurn?.()?.chatKey
+      if (bot.allowedInGroup?.(target, 'image') === false) {
+        const reason = '本群已关闭生图'
+        return { ok: false, blocked: true, reason, suggestedText: reason }
+      }
       if (generating) {
         const suggestedText = pick('imagegenBusy', 'imageBusy') || FALLBACK_BUSY
         log.info(`[生图] 上一张仍在生成: 本次不生成不入队 (${String(args?.target || '无 target')})`)
@@ -1368,6 +1373,7 @@ export default {
         const caller = sourceTurn || bot.currentTurn?.()
         const free = !fromCommand && bot.shared?.freeTime?.active(caller) === true
         const cancelled = () => signal?.aborted || caller?._finished
+          || bot.allowedInGroup?.(genTarget || caller?.chatKey, 'image') === false
           || (!fromCommand && caller?.awakeEpoch && bot.shared?.freeTime?.active(caller) !== true)
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消' }
         // /draw 的参考图由消息/引用解析器取得，身份来自真实事件，不以 args.target 授权。
@@ -1434,6 +1440,7 @@ export default {
               + '有人等结果时可自己用 mcp__qq__send_message 回一句；冷却结束前不要再调 generate_image，可以等待或做别的事。',
           }
         }
+        if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
         if (free) {
           const budget = bot.shared.freeTime.claim(turn, 'image')
           if (!budget.ok) return budget
@@ -1452,6 +1459,7 @@ export default {
         if (!free && !bypass) lastGenAt = Date.now()
         if (turn) turn.imagegenUsed = (Number(turn.imagegenUsed) || 0) + 1
         if (canReply && !free) await maybeAck(genTarget, { force: fromCommand })
+        if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
 
         const t0 = Date.now()
         const source = localReady ? 'local' : 'remote'
@@ -1538,7 +1546,7 @@ export default {
           + `${opt.used ? `, 优化=${opt.route || '?'}/${opt.ms}ms` : ''}) → ${file}`)
         if (!canReply) return out
 
-        const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '')
+        const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '', { groupCapability: 'image' })
         const messageId = r?.messageId ?? r?.id ?? null
         log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
         // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载

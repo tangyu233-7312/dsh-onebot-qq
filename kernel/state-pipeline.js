@@ -444,6 +444,7 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     // 媒体消息也带上本轮上下文（主动接话统计"已接"、留档排查都要它）；没有上下文时保持 null
     const sending = { target: to, text: cap, ats: [], replyTo: null, mode: 'media', hits: safe.hits, wire,
       turnCtx: opts.turnCtx ?? turnStore.getStore() ?? null, conversationReply: true,
+      ...(opts.groupCapability ? { groupCapability: opts.groupCapability } : {}),
       ...(opts.deferredTask ? { deferredTask: true } : {}) }
     if (onBeforeSend) await onBeforeSend(sending)
     if (typeof opts.onSending === 'function') await opts.onSending(sending)

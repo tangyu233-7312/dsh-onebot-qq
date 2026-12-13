@@ -19,7 +19,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 
-import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
+import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, MEMBER_QQ, GROUP_ID } from './helpers.mjs'
 import { createEvent, createTurnContext } from '../contracts.js'
 import { turnStore } from '../kernel/state-pipeline.js'
 import { collectSchema } from '../admin/schema.js'
@@ -97,6 +97,20 @@ test('DRAW-1 群里没 @ 本机：静默拦掉，不回复、不进模型、不�
   assert.equal(h.sent.length, 0, '不该有任何回复')
   assert.equal(h.ctx._prompts.length, 0, '不该进模型')
   assert.equal(h.ctx._sessions.size, 0, '不该建会话')
+})
+
+test('分群关闭生图时主人也不能用 /draw，未提及仍静默，其他群沿用全局', async t => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station, { config: { groupBehavior: { [GROUP_ID]: { image: 'off' } } } })
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 原样', at: false, messageId: 1 }))
+  assert.equal(h.sent.length, 0)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 原样', messageId: 2 }))
+  assert.match(h.sent.at(-1).wire, /本群已关闭生图/)
+  assert.equal(station.hits.length, 0)
+  await emitRaw(h.kernel, { ...groupAtEvent({ text: '/draw 原样', messageId: 3 }), group_id: GROUP_ID + 1 })
+  assert.equal(gens(station).length, 1)
+  assert.equal(medias(h)[0].target, `group:${GROUP_ID + 1}`)
 })
 
 test('DRAW-2 群里 @ 本机：文生图，提示词原样发出去，不进模型', async (t) => {

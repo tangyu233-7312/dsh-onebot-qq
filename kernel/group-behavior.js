@@ -1,8 +1,19 @@
+const switchOptions = Object.freeze(['inherit', 'off'])
+
 export const GROUP_BEHAVIOR = Object.freeze({
   proactive: Object.freeze(['inherit', 'topic', 'off']),
-  historyImages: Object.freeze(['inherit', 'off']),
-  freeTime: Object.freeze(['inherit', 'off']),
+  historyImages: switchOptions,
+  freeTime: switchOptions,
+  tts: switchOptions,
+  sing: switchOptions,
+  sticker: switchOptions,
+  image: switchOptions,
 })
+
+export function groupAllows(profiles, target, field) {
+  const match = /^group:0*(\d+)$/.exec(String(target || ''))
+  return !match || profiles?.[match[1]]?.[field] !== 'off'
+}
 
 export function groupBehaviorOf(profiles, groupId) {
   const row = profiles?.[String(groupId)]
