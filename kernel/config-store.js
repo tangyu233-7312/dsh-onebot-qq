@@ -30,6 +30,10 @@ import path from 'node:path'
 import { resolveDataDir, resolveDataPath } from '../platform/paths.js'
 import { readJsonFile, writeJsonFileSync, backupFileSync, atomicWriteFileSync } from '../platform/atomic.js'
 
+import { REPLY_DEFAULTS, MERGE_DEFAULTS } from './pacing-defaults.js'
+
+// 提示词由独立注册表处理，保留用户未配置和主动清空的区别。
+const { prompts: _prompts, ...replyConfig } = REPLY_DEFAULTS
 export const CONFIG_VERSION = 2
 
 /** 不含任何私有值的默认配置（adminQq = 0 表示未配置，激活时会明确报错）。 */
@@ -74,60 +78,7 @@ export function defaultConfig() {
     // （`promptTexts.head.first` 这类点路径），值 = 用户改过的文案。
     // 没写的键用出厂文案；写成空串 = 这段不注入。默认留空 → 老配置零迁移。
     promptTexts: {},
-    pacing: {
-      merge: {
-        enabled: true,
-        windowMs: 2000,
-        maxWaitMs: 6000,
-        skipIfSlowMs: 30000,
-        windowActiveMs: 4000,
-        activeGapMs: 15000,
-      },
-      reply: {
-        enabled: false,
-        hourlyMax: 6,
-        minGapMs: 480000,
-        coldSilenceMs: 180000,
-        silenceEnabled: true,     // 冷场找话（关掉 = 只在有群消息时接话）
-        topicWindowMs: 600000,
-        topicMinMsgs: 3,
-        sensitivity: 0.45,
-        maxChars: 140,
-        groups: [],
-        // 静默时段（回流自 NAS 生产副本）：这段时间内不主动开口，被叫照常回
-        quietEnabled: true,
-        quietStart: 0,
-        quietEnd: 7,
-        // 私聊主动接话（2026-10-29）：默认关；开启后按"对方多久没说话"判断，比群聊保守
-        privateEnabled: false,
-        privateQqs: [],
-        privateFriendsOnly: true,
-        privateColdSilenceMs: 7200000,
-        privateHourlyMax: 1,
-        privateMaxPerDay: 3,
-        privateMinGapMs: 10800000,
-        style: {
-          splitEnabled: true,
-          splitProbability: 0.5,
-          splitMinLen: 12,
-          splitDelayMs: 1000,
-          splitMaxParts: 2,
-          stickerEnabled: true,
-          stickerProbability: 0.8,
-        },
-        weights: {
-          intercept: -1.2005,
-          mentionBot: 1.5852,
-          atOther: -1.1157,
-          hasQuestion: 0.4807,
-          placeholderOnly: -1.0281,
-          selfRatio: 2.6525,
-          recentCount: -0.0367,
-          logSecondsSinceBot: 0.0571,
-          pendingCount: 0.1012,
-        },
-      },
-    },
+    pacing: { merge: { ...MERGE_DEFAULTS }, reply: structuredClone(replyConfig) },
     credentials: {
       // 生图协议：openai-images（/images/generations + /images/edits）| openai-chat（部分中转站用 chat/completions 出图）
       gptImage: { protocol: 'openai-images', baseUrl: '', apiKey: '', model: 'gpt-image-2' },

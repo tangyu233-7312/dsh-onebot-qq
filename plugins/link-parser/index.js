@@ -95,6 +95,7 @@ export default {
   id: 'link-parser',
   title: '链接解析',
   order: 70,
+  provides: ['syncVideoSidecar'],
 
   configSchema: {
     enabled: {

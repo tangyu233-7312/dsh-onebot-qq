@@ -4,7 +4,9 @@ export function memoryDeadline(args, turn, alarms, now = Date.now()) {
   if (alarmId) {
     if (args.dueAt || args.ttlMinutes != null) throw new Error('关联闹钟后使用闹钟的时间，请勿另填期限')
     const alarm = alarms?.list(turn, args.recipientQq).find(row => row.id === alarmId)
-    if (!alarm || alarm.status !== 'scheduled' || alarm.dueAt <= now) throw new Error('当前会话没有可关联的待提醒闹钟')
+    const settings = alarms?.settings()
+    if (!alarm || !settings.enabled || !(turn.chatKey.startsWith('group:') ? settings.groups : settings.private)
+      || alarm.status !== 'scheduled' || alarm.dueAt <= now) throw new Error('当前会话没有可关联的待提醒闹钟')
     return { alarmId, dueAt: alarm.dueAt }
   }
   if (args.ttlMinutes != null) {
@@ -25,7 +27,9 @@ export function resolveDeadlines(rows, alarms) {
     if (!row.alarmId) return row
     const alarm = byId.get(row.alarmId)
     const linked = alarm?.chatKey === row.scope ? alarm : null
-    const status = linked?.status || 'unknown'
+    const settings = alarms?.settings()
+    const allowed = settings?.enabled && (row.scope.startsWith('group:') ? settings.groups : settings.private)
+    const status = allowed ? linked?.status || 'unknown' : 'unknown'
     const state = row.state !== 'active' ? row.state : status === 'scheduled' ? 'active'
       : status === 'cancelled' ? 'cancelled' : 'stale'
     return { ...row, dueAt: linked?.dueAt ?? row.dueAt, state, alarmStatus: status }

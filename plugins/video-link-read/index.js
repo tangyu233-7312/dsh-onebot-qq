@@ -102,6 +102,8 @@ function mediaTypeOf(buf) {
 
 export default {
   id: 'video-link-read',
+  provides: ['videoSubtitleSettings'],
+  optional: { syncVideoSidecar: '同步服务未加载，使用侧车现有设置' },
   title: '看视频链接',
   order: 45,
   migrateConfig: migrateTimeoutConfig,

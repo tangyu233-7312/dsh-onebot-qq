@@ -1248,6 +1248,7 @@ window.__ModuleLoader__.load({
 								}),
 						]),
 						p.desc || p.hint ? h('div', { key: 'dc', style: { fontSize: 12, opacity: .75, marginTop: 3 } }, p.desc || p.hint) : null,
+						p.on && p.capabilities?.fallback?.length > 0 && h('div', { key: 'fallback', style: S.msg }, p.capabilities.fallback.join('。')),
 					])),
 			])
 		}
@@ -1620,6 +1621,7 @@ window.__ModuleLoader__.load({
 		    importance: String(m.importance ?? 0.5),
 		    memoryType: String(m.memoryType || 'fact'),
 		    state: String(m.state || 'active'),
+		    alarmStatus: m.alarmStatus,
 		    dueAt: Number(m.dueAt) > 0
 		      ? new Date(Number(m.dueAt) - new Date(Number(m.dueAt)).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 		      : '',
@@ -1635,7 +1637,7 @@ window.__ModuleLoader__.load({
 		    }
 		    if (['plan', 'commitment'].includes(editDraft.memoryType)) {
 		      patch.state = editDraft.state
-		      patch.dueAt = editDraft.dueAt ? Date.parse(editDraft.dueAt) : ''
+		      if (!editDraft.alarmStatus) patch.dueAt = editDraft.dueAt ? Date.parse(editDraft.dueAt) : ''
 		    }
 		    if (editDraft.scope === editDraft.originalScope) patch.relatedIds = splitList(editDraft.relatedIds)
 		    return act('保存记忆', patch, async () => { setEditDraft(null); setDetail(null); await loadList(); await loadStatus() })
@@ -1792,7 +1794,8 @@ window.__ModuleLoader__.load({
 		          ...[['active', '进行中'], ['completed', '已完成'], ['cancelled', '已取消'], ['superseded', '已替代'], ['expired', '已过期'], ['stale', '待确认']].map(([v, label]) => h('option', { key: v, value: v }, label)),
 		        ]),
 		        h('label', { key: 'due-label', style: { fontSize: 12 } }, '截止时间'),
-		        h('input', { key: 'due', type: 'datetime-local', style: S.input, value: editDraft.dueAt, disabled: busy2, onChange: (e) => updateDraft('dueAt', e.target.value) }),
+		        editDraft.alarmStatus ? h('span', { key: 'due', style: S.msg }, `跟随闹钟 · ${editDraft.dueAt.replace('T', ' ')}`)
+		          : h('input', { key: 'due', type: 'datetime-local', style: S.input, value: editDraft.dueAt, disabled: busy2, onChange: (e) => updateDraft('dueAt', e.target.value) }),
 		      ]) : null,
 		      h('label', { key: 'related-label', style: { fontSize: 12 } }, '关联 ID'),
 		      h('input', { key: 'related', style: Object.assign({}, S.input, { width: 220 }), value: editDraft.relatedIds, disabled: busy2 || editDraft.scope !== editDraft.originalScope, placeholder: '逗号分隔', onChange: (e) => updateDraft('relatedIds', e.target.value) }),
@@ -1852,6 +1855,8 @@ window.__ModuleLoader__.load({
 		          h('span', { key: 'w', style: { fontSize: 11, opacity: .7, minWidth: 48 } }, when(m.createdAt)),
 		          h('span', { key: 's', style: { fontSize: 11, opacity: .7 } }, String(m.scope || '')),
 		          h('span', { key: 'i', style: S.chip }, `重要 ${Number(m.importance || 0).toFixed(2)}`),
+		          m.alarmStatus && h('span', { key: 'alarm', style: S.chip }, `闹钟 · ${{ scheduled: '待提醒', fired: '已提醒', cancelled: '已取消', queued: '已排队', sending: '发送中', dispatching: '唤醒中' }[m.alarmStatus] || '待核实'}`),
+		          m.dueAt && h('span', { key: 'deadline', style: S.chip }, `${m.dueAt <= Date.now() ? '已到期' : '截止'} ${fmtTime(m.dueAt)}`),
 		          m.effective != null ? h('span', { key: 'e', style: S.chip }, `清晰度 ${Number(m.effective).toFixed(2)}`) : null,
 		          Number(m.forgottenAt) > 0 ? h('span', { key: 'f', style: S.badge(false) }, '已遗忘') : null,
 		          m.needsConfirmation ? h('span', { key: 'conflict', style: S.badge(false) }, '偏好冲突，待确认') : null,

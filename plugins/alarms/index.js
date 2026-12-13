@@ -9,6 +9,7 @@ const time = {
 }
 export default {
   id: 'alarms', title: '自主闹钟', order: 87,
+  provides: ['alarms'],
   configSchema: {
     enabled: bool('启用自主闹钟', true, '模型设置/取消，到点在原会话唤醒。关闭时暂停调度；重新打开只在补响宽限内补响。'),
     allowGroups: bool('允许群聊闹钟', true, '仅向设置时所在群提醒，不允许工具借target串群。'),

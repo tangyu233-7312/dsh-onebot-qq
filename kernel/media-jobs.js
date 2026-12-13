@@ -25,6 +25,10 @@ export function createMediaJobs(bot, kind) {
     const delivery = { turnCtx, deferredTask: true, noForward: true }
     return { id: row.id, signal, delivery,
       sending() { signal.throwIfAborted(); row.state = '发送中' },
+      fail(error) {
+        if (signal.aborted) return
+        row.state = error?.code === 'delivery_unknown' ? '投递未确认' : error?.code === 'delivery_rejected' ? '投递被拒绝' : '未完成'
+      },
       finish(value) {
         if (signal.aborted) return
         row.state = value?.ok ? (value.sent === false || value.skipped ? '未发送' : '已完成')

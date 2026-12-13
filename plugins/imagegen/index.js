@@ -27,7 +27,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { detectImageMediaType, imagePixelSize, pickImageSizeByRatio } from '../../kernel/format.js'
+import { imagePixelSize, pickImageSizeByRatio } from '../../kernel/format.js'
 import { isInsidePath } from '../../platform/paths.js'
 import { createSourceAccess } from '../file-transfer/sources.js'
 import { cqImage } from '../../platform/cq-file.js'
@@ -37,7 +37,9 @@ import { registerDrawCommand } from './draw-command.js'
 import { createMediaJobs } from '../../kernel/media-jobs.js'
 import { migrateSecondFields, timeoutField, timeoutMs as fromSeconds } from '../../kernel/plugin-timeout.js'
 import { nativeGenerate, probeNative, listNativeModels } from './native.js'
-import { saveBuf, fetchWithTimeout, fetchJsonOrThrow, LOCAL_SIZE_MAP } from './local-runtime.js'
+import { comfyGenerate, probeLocalComfy, listLocalModels } from './simple-api.js'
+import { parseExtraBody, siteOf, secToMs, collectFallbacks, remoteGenerateChain, buildRemoteTiers, classifyTierFailure } from './remote.js'
+export { buildRemoteTiers, allocateTierBudget, shouldFallbackTier, classifyTierFailure, summarizeTierFailures } from './remote.js'
 
 // 句池取不到时的兜底话（不带角色口吻，换人设也不会穿帮）
 const FALLBACK_ACK = '在画了，稍等'
@@ -64,201 +66,6 @@ function failReplyText(line, reason, secrets = []) {
   return short ? `${base}｜${short}` : base
 }
 
-const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
-
-/** 支持的生图协议（与 kernel/config-store.js 的校验口径一致） */
-const PROTOCOLS = ['openai-images', 'openai-chat']
-
-/** 生图错误统一带「当前协议」前缀：控制台/模型都能看出挂在哪条线上 */
-function protocolError(protocol, message) {
-  return new Error(`生图(${protocol}协议)失败：${message}`)
-}
-
-/**
- * 控制台的「额外请求字段」→ 对象。
- * 空/未填 = {}（完全不加字段，行为与旧版一致）；非法 JSON 直接报错（宁可不发，也不静默失效）。
- */
-function parseExtraBody(raw) {
-  const text = String(raw == null ? '' : raw).trim()
-  if (!text || text === '{}') return {}
-  let parsed
-  try { parsed = JSON.parse(text) } catch (e) {
-    throw new Error(`「额外请求字段」不是合法 JSON（${e.message}）：${text.slice(0, 120)}`)
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('「额外请求字段」必须是 JSON 对象，例如 {"watermark": false}')
-  }
-  const out = {}
-  for (const [k, v] of Object.entries(parsed)) {
-    if (v === undefined) continue
-    out[k] = v
-  }
-  return out
-}
-
-/** multipart 追加：对象/数组按 JSON 串，布尔用 'true'/'false'（与 OpenAI 兼容接口的习惯一致）。 */
-function appendFormFields(form, extras) {
-  for (const [k, v] of Object.entries(extras || {})) {
-    if (v === undefined || v === null) continue
-    const vals = Array.isArray(v) ? v : [v]
-    for (const one of vals) {
-      if (one === undefined || one === null) continue
-      form.append(k, typeof one === 'object' ? JSON.stringify(one) : String(one))
-    }
-  }
-}
-
-
-/** 上游失败时把可读原因挖出来（别把整页 HTML 甩给模型） */
-async function throwImagegenError(res) {
-  const raw = await res.text().catch(() => '')
-  let emsg = ''
-  try { emsg = JSON.parse(raw).error?.message || raw } catch { emsg = `HTTP ${res.status}` }
-  const err = new Error(String(emsg || `HTTP ${res.status}`).slice(0, 200))
-  // 带上状态码：多级降级要靠它判断「换站也没用」的 4xx
-  err.status = res.status
-  throw err
-}
-
-/** 统一解析响应：`data[0].{url|b64_json}` → 本地图片路径（两条线共用） */
-async function imagegenResult(res, what, timeoutMs, tmp) {
-  if (!res.ok) await throwImagegenError(res)
-  const data = await res.json()
-  const item = (data.data || [])[0]
-  if (!item) throw new Error(`${what}响应无 data`)
-  if (item.url) {
-    const rf = await fetchWithTimeout(item.url, { method: 'GET' }, timeoutMs, '生图图片下载')
-    if (!rf.ok) throw new Error(`图片下载 HTTP ${rf.status}`)
-    return saveBuf(Buffer.from(await rf.arrayBuffer()), tmp)
-  }
-  if (item.b64_json) return saveBuf(Buffer.from(item.b64_json, 'base64'), tmp)
-  throw new Error('无法取得图片内容')
-}
-
-/**
- * 从一个值里尽量宽容地挖出图片引用：data URI / markdown 图 / 裸 URL / 纯 base64。
- * 返回 `{kind:'b64', mediaType?, data}` 或 `{kind:'url', url}`；挖不到返回 null。
- */
-function extractImageRef(value) {
-  if (value == null) return null
-  if (typeof value === 'object') {
-    // 常见形态：{ url } / { image_url: { url } } / { b64_json } / { data } / { image } / { text }
-    for (const key of ['url', 'b64_json', 'data', 'image', 'image_url', 'content', 'text']) {
-      if (!(key in value)) continue
-      const found = extractImageRef(value[key])
-      if (found) return found
-    }
-    return null
-  }
-  const text = String(value || '').trim()
-  if (!text) return null
-  // ① data URI（有些网关直接把图 base64 嵌进 content，甚至整条消息就是 data URI）
-  const dataUri = /data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)/i.exec(text)
-  if (dataUri) return { kind: 'b64', mediaType: dataUri[1].toLowerCase(), data: dataUri[2].replace(/\s+/g, '') }
-  // ② markdown 图 `![alt](url)`
-  const md = /!\[[^\]]*\]\(\s*([^)\s]+)\s*\)/i.exec(text)
-  if (md) return extractImageRef(md[1])
-  // ③ 裸 http(s) URL（chat 出图最常见的返回形态）
-  const url = /https?:\/\/[^\s"'<>()]+/i.exec(text)
-  if (url) return { kind: 'url', url: url[0] }
-  // ④ 纯 base64 大块（没有 data URI 前缀的网关）
-  if (/^[A-Za-z0-9+/=\r\n]{256,}$/.test(text)) return { kind: 'b64', data: text.replace(/\s+/g, '') }
-  return null
-}
-
-/** 解析 chat/completions 响应里的图片：按宽容优先级逐个字段试 */
-function extractChatImage(data) {
-  if (!data || typeof data !== 'object') return null
-  const choice = (Array.isArray(data.choices) ? data.choices[0] : null) || {}
-  const message = choice.message && typeof choice.message === 'object' ? choice.message : {}
-  // ① message.images[]（部分兼容层这么返回）
-  for (const item of Array.isArray(message.images) ? message.images : []) {
-    const found = extractImageRef(item)
-    if (found) return found
-  }
-  // ② message.content：字符串（含 markdown/URL/data URI）或数组（image_url / image 项与文本片段）
-  const content = message.content
-  if (Array.isArray(content)) {
-    for (const part of content) {
-      const found = extractImageRef(part)
-      if (found) return found
-    }
-  } else if (content != null) {
-    const found = extractImageRef(content)
-    if (found) return found
-  }
-  // ③ 有些网关直接回 data[0].{url,b64_json}（与 /images 同形）
-  const fromData = extractImageRef(Array.isArray(data.data) ? data.data[0] : null)
-  if (fromData) return fromData
-  // ④ 兜底扫整个响应（极少见；已按上面优先级排除常见形态）
-  return extractImageRef(data)
-}
-
-/** 把解析出来的图片引用落成本地快照（下载 URL / 解码 base64） */
-async function materializeChatImage(found, timeoutMs, tmp, protocol) {
-  if (found?.kind === 'b64') {
-    const buf = Buffer.from(found.data, 'base64')
-    if (!buf.length) throw protocolError(protocol, '响应里的 base64 图片为空')
-    return saveBuf(buf, tmp)
-  }
-  if (!found?.url) throw protocolError(protocol, '响应里没有可下载的图片地址')
-  const res = await fetchWithTimeout(found.url, { method: 'GET' }, timeoutMs, '生图(chat协议)图片下载')
-  if (!res.ok) throw protocolError(protocol, `图片下载 HTTP ${res.status}`)
-  const buf = Buffer.from(await res.arrayBuffer())
-  const head = buf.subarray(0, 64).toString('utf8').trimStart().toLowerCase()
-  if (!buf.length || head.startsWith('<')) throw protocolError(protocol, '下载到的内容不是图片（可能是 HTML/错误页）')
-  return saveBuf(buf, tmp)
-}
-
-/**
- * openai-chat 协议：`POST {base}/chat/completions`，参考图以 data URL 放进 user 消息。
- * 为什么需要：部分中转站只暴露 chat/completions 出图（models 里给的是 image 模型但走 chat 接口）。
- * 失败一律抛 `生图(openai-chat协议)失败：…`（调用方统一代答 + 禁止重试）。
- */
-async function chatGenerate({ prompt, refs, extras = {}, timeoutMs, downloadTimeoutMs, creds, tmp }) {
-  const protocol = 'openai-chat'
-  const base = String(creds.baseUrl || '').replace(/\/+$/, '')
-  if (!base) throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填')
-  const content = [{ type: 'text', text: prompt }]
-  for (const real of refs) {
-    const buf = fs.readFileSync(real)
-    const mediaType = detectImageMediaType(buf)
-    content.push({ type: 'image_url', image_url: { url: `data:${mediaType};base64,${buf.toString('base64')}` } })
-  }
-  const body = { model: creds.model, stream: false, messages: [{ role: 'user', content }], ...extras }
-  const what = refs.length ? `图生图(${refs.length}张参考)` : '生图'
-  let res
-  try {
-    res = await fetchWithTimeout(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${creds.apiKey}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    }, timeoutMs, `${what}(chat协议)`)
-  } catch (e) {
-    throw protocolError(protocol, e.message)
-  }
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`
-    try {
-      const raw = await res.text()
-      try { detail = JSON.parse(raw).error?.message || raw || detail } catch { detail = raw || detail }
-    } catch { /* 读不到 body 就用状态码 */ }
-    throw protocolError(protocol, `${what}请求失败：${String(detail).slice(0, 200)}`)
-  }
-  let data
-  try { data = await res.json() } catch { throw protocolError(protocol, `${what}响应不是 JSON（该中转站可能不支持 chat 出图）`) }
-  const found = extractChatImage(data)
-  if (!found) {
-    throw protocolError(protocol, `${what}响应里没找到图片（支持 content 里的 URL/markdown/data URI、message.images[]、data[0].{url,b64_json}）`)
-  }
-  // 下载/落盘用独立的下载超时（不算进生成超时；图已出就不再换站）
-  try {
-    return await materializeChatImage(found, Math.max(5000, Number(downloadTimeoutMs) || 180000), tmp, protocol)
-  } catch (e) {
-    if (/下载/.test(String(e.message))) e.noFallback = true
-    throw e
-  }
-}
 
 /**
  * 参考图 / 头像白名单：只允许真实文件，且落在这些根目录下（realpath 解析，软链穿不出去）。
@@ -299,37 +106,7 @@ function isSharedReference(file, refDir) {
   try { return isInsidePath(fs.realpathSync(refDir), fs.realpathSync(file)) } catch { return false }
 }
 
-/** 按协议分派；未知协议给可读错误（带上当前值，便于控制台自检） */
-async function gptGenerate(opts) {
-  const protocol = String(opts?.creds?.protocol || 'openai-images')
-  if (!PROTOCOLS.includes(protocol)) {
-    throw new Error(`未知生图协议：${protocol}（可用 ${PROTOCOLS.join(' / ')}；改 credentials.gptImage.protocol 或环境变量 QQ_IMAGEGEN_PROTOCOL）`)
-  }
-  if (protocol === 'openai-chat') return chatGenerate(opts)
-  return imagesGenerate(opts)
-}
 
-/** 这一张图是哪个站出的：`主站 · api.example.com` / `备用1 · relay.xx` / `本机 ComfyUI`。
- *  只进工具回执（控制台/轨迹里能看），不会发到 QQ。2026-11-29 用户要求：别再一个个站翻账单。 */
-function siteOf(creds, tier, source) {
-  if (source === 'local') return '本机 ComfyUI'
-  let host = ''
-  try { host = new URL(String(creds?.baseUrl || '')).host } catch {
-    host = String(creds?.baseUrl || '').replace(/^https?:\/\//i, '').split('/')[0]
-  }
-  const label = Number(tier) <= 1 ? '主站' : `备用${Number(tier) - 1}`
-  return host ? `${label} · ${host}` : label
-}
-
-/**
- * 秒 → 毫秒，夹在 10s~10min（每级超时用；配置里存的是秒）。
- * 2026-11-29：每一级各自配超时，所以换算放在模块层，collectFallbacks 也能用。
- */
-function secToMs(value, defaultSec = 90) {
-  const n = Number(value)
-  const sec = Number.isFinite(n) && n > 0 ? n : defaultSec
-  return Math.max(10000, Math.min(600000, Math.round(sec * 1000)))
-}
 
 /** 提示词优化超时配置以秒存储，调用模型接口时换算为毫秒。 */
 function promptTimeoutMsFromSeconds(value) {
@@ -338,246 +115,6 @@ function promptTimeoutMsFromSeconds(value) {
   return Math.max(5000, Math.round(seconds * 1000))
 }
 
-/**
- * 从控制台字段收集备用接口（第 3/4 级）。
- * 每级：baseUrl 非空才算配了；protocol/model 留空跟随主站；
- * Key 优先环境变量 QQ_IMAGEGEN_KEY_3 / _4，其次控制台输入框（secret，磁盘明文但面板脱敏）。
- * 地址写错要**立刻**报错（不占冷却、不先说「在画了」），不能静默跳过一个用户以为配好的级。
- */
-function collectFallbacks(cfg) {
-  const out = []
-  for (const n of [1, 2]) {
-    const at = '备用接口 ' + n
-    const baseUrl = String(cfg['fallback' + n + 'BaseUrl'] || '').trim()
-    if (!baseUrl) continue
-    try {
-      const u = new URL(baseUrl)
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('proto')
-    } catch { throw new Error(at + ' 的 API 地址不是合法 http(s) 地址：' + baseUrl) }
-    const protocol = String(cfg['fallback' + n + 'Protocol'] || '').trim()
-    if (protocol && !PROTOCOLS.includes(protocol)) {
-      throw new Error(at + ' 的生图协议不支持：' + protocol + '（可用 ' + PROTOCOLS.join(' / ') + '；留空 = 跟随主站）')
-    }
-    const envKey = String(process.env['QQ_IMAGEGEN_KEY_' + (n + 2)] || '')
-    out.push({
-      baseUrl,
-      protocol,
-      model: String(cfg['fallback' + n + 'Model'] || '').trim(),
-      apiKey: envKey || String(cfg['fallback' + n + 'ApiKey'] || ''),
-      apiKeyEnv: envKey ? 'QQ_IMAGEGEN_KEY_' + (n + 2) : '',
-      // 这一级自己的超时（配置里是秒）→ 毫秒；没配就用 90 秒
-      timeoutMs: secToMs(cfg['fallback' + n + 'TimeoutMs'], 90),
-      label: '备用' + n,
-    })
-  }
-  return out
-}
-
-
-/**
- * 主站 + 备用 → 有序候选链；Key 只从环境变量名或内联取，缺 Key 的级直接跳过并留日志。
- *
- * 级别编号（2026-11-29 修）：**按实际尝试顺序**从 1 数。以前写死「主站=第2级」，
- * 是假设本机永远占第 1 级；可本机没开/没探通时整条链根本不碰本地，于是用户看到
- * 「只配了三个接口，主站却叫第2级、备用2叫第4级」——编号全错位。
- */
-export function buildRemoteTiers(primary, fallbacks, log, primaryTimeoutMs = 90000) {
-  const tiers = []
-  if (primary.baseUrl && primary.apiKey) tiers.push({ label: '主站（第1级）', timeoutMs: Number(primaryTimeoutMs) || 90000, creds: primary })
-  else if (primary.baseUrl && !primary.apiKey) log?.warn?.('[生图] 主站有地址但没 API Key，跳过（备用接口仍可尝试）')
-  fallbacks.forEach((one, i) => {
-    // Key 已在 collectFallbacks 里解析好（环境变量优先）；空 Key 也照打，交给服务端判断
-    tiers.push({
-      // 名字用控制台那一栏的名字（备用1 / 备用2），级别按实际尝试顺序数
-      label: (one.label || '备用' + (i + 1)) + '（第' + (i + 2) + '级）',
-      timeoutMs: Number(one.timeoutMs) || 90000,
-      creds: {
-        protocol: one.protocol || primary.protocol,
-        baseUrl: one.baseUrl,
-        model: one.model || primary.model,
-        apiKey: one.apiKey,
-      },
-    })
-  })
-  return tiers
-}
-
-/**
- * 每一级能用多少时间（2026-11-29 第二次改：**每级固定 1 分半**）。
- *
- * 历史：① 先按级**平均分**（250s/3≈83s）→ 主站 83 秒刚出图就被 abort；
- *      ② 改成**主站优先**（留 25s 保底）→ 用户指出"前面 200 秒太长、后面 25 秒根本画不完"。
- * 现在：**每一级在控制台各自的栏位里配超时**（主站超时 / 备用接口1 超时 / 备用接口2 超时，默认都是 90 秒）；
- *       超时就换下一级。总预算 = 各级超时之和，所以前面卡住不会吃掉后面几级的时间。
- *
- * @param {number} remainingMs 整条链还剩多少
- * @param {number} tiersLeft 含当前级还有几级
- * @param {number} [perTierMs=90000] 当前这一级的上限
- * @returns {number}
- */
-export function allocateTierBudget(remainingMs, tiersLeft, perTierMs = 90000) {
-  const remaining = Math.max(0, Number(remainingMs) || 0)
-  const per = Math.max(5000, Number(perTierMs) || 90000)
-  if (!remaining) return per
-  return Math.max(5000, Math.min(per, remaining))
-}
-
-/**
- * 这个错误值得换下一级吗：请求本身不合法（400/422）换站也一样，别多打一次。
- *
- * 2026-11-29 补一个例外：中转站**忙/限流**也常用 400 回「We're so sorry, try again later」，
- * 这种换一级是有用的；而内容审核那种 400 换站也一样被拦，仍然不换（也避免重复计费）。
- */
-export function shouldFallbackTier(err) {
-  const status = Number(err && err.status)
-  const msg = String(err && err.message ? err.message : err)
-  if (status === 400 || status === 422) {
-    // 只有"明确的临时性 400"才换级；内容审核 / 参数错误的 400 不换
-    if (status === 400 && /sorry|try again|later|busy|overload|temporar|rate.?limit|稍后|繁忙|重试/i.test(msg)
-      && !/内容审核|审核未通过|moderation|content[_\s-]?policy|violat/i.test(msg)) return true
-    return false
-  }
-  if (/未配置生图凭据|未知生图协议/.test(msg)) return false
-  return true
-}
-
-/**
- * 把一条接口报错翻成**给人看的短标签**（2026-11-29）。
- *
- * 为什么要有它：以前失败时只对模型说"全部生图接口都失败：<原始英文>"，用户听到的却是句池里那句
- * "画失败了…等会儿再试"，完全不知道是超时、模型不支持还是被内容审核拦了。控制台能看到原始错误，
- * 群里看不到 —— 这里把原始错误归类成一句中文短语，**代答那句和工具错误里都用它**。
- *
- * 只做归类，不吞原始信息：日志和工具错误里仍保留 `reason` 原文。
- * @param {string} msg
- * @returns {string} 例如「超时」「账号不支持这个模型」「内容审核没过」
- */
-export function classifyTierFailure(msg) {
-  const s = String(msg || '')
-  // 图已经出来了、只是下载失败 —— 与"没出图"要分开说（2026-11-29 线上：Prime 55s 出图、下载又吃 90s）
-  if (/生图图片下载|图片下载|下载失败/.test(s)) return '图已生成但下载失败'
-  if (/aborted due to timeout|timed?\s*out\b|TimeoutError|超时/i.test(s)) return '超时'
-  if (/not supported by any configured account|model[^]{0,40}not supported|unsupported (model|parameter)/i.test(s)) return '账号不支持这个模型'
-  if (/内容审核|审核未通过|moderation|content[_\s-]?policy|safety[_\s-]?system|敏感|违规/i.test(s)) return '内容审核没过'
-  // 图生图的专用通道（2026-12-01）：有的站只认 /images/generations，edits 直接 404/400。
-  // 要单独说，否则用户会以为是自己提示词写坏了。
-  if (/images\/edits|edits[^]{0,24}(not supported|unsupported|unknown)|multipart[^]{0,20}(not supported|invalid)/i.test(s)) return '该站不支持图生图'
-  if (/HTTP\s*401|unauthorized|invalid[^]{0,14}(api[_\s-]?)?key|密钥无效|鉴权失败/i.test(s)) return '密钥无效'
-  if (/HTTP\s*429|rate[_\s-]?limit|quota|insufficient|余额不足|额度|积分/i.test(s)) return '额度或限流'
-  if (/HTTP\s*5\d\d|bad gateway|service unavailable|server error|网关/i.test(s)) return '对方服务出错'
-  if (/HTTP\s*400|HTTP\s*422|invalid request|参数|不支持该尺寸|size/i.test(s)) return '请求被对方拒绝'
-  return '失败'
-}
-
-/**
- * 把「哪条线 + 什么原因」拼成一句话，给用户看（也进工具错误）。
- * @param {Array<{label:string, reason?:string, kind?:string}>} fails
- * @returns {string} 例如「主站（第1级）：超时；备用1（第2级）：账号不支持这个模型」
- */
-export function summarizeTierFailures(fails) {
-  return (Array.isArray(fails) ? fails : [])
-    .map((f) => `${String(f.label || '接口')}：${f.kind || classifyTierFailure(f.reason)}`)
-    .join('；')
-}
-
-/**
- * 顺序降级调用：主站 → 备用1 → 备用2 …
- * 每一级只管**生成**：该级超时就换下一级；站点已经出图、只是我们要下载时，用独立的下载超时，
- * **不换站、不重复计费**（`noFallback`）。
- * 注意：**生成超时也会降级** —— 对方可能其实已经出图了（甚至已计费），极端情况下会多计一次费。
- */
-async function remoteGenerateChain({ tiers, prompt, refs, size, extras, perTierMs, downloadMs, tmp, log, job }) {
-  const fallbackPer = Math.max(5000, Number(perTierMs) || 90000)
-  // 总预算 = 每一级各自超时之和（每一级都能轮到自己那份，前面卡住也不会吃光后面）
-  const total = tiers.reduce((sum, t) => sum + (Number(t.timeoutMs) || fallbackPer), 0)
-  const started = Date.now()
-  const fails = []
-  for (let i = 0; i < tiers.length; i += 1) {
-    job?.signal.throwIfAborted()
-    const left = tiers.length - i
-    const remaining = total - (Date.now() - started)
-    const budget = allocateTierBudget(remaining, left, Number(tiers[i].timeoutMs) || fallbackPer)
-    const t0 = Date.now()
-    try {
-      const file = await gptGenerate({
-        prompt, refs, size, extras, timeoutMs: budget, downloadTimeoutMs: downloadMs, creds: tiers[i].creds, tmp, log,
-      })
-      if (i > 0 && log) log.info('[生图] ' + tiers[i].label + '出图成功（前面 ' + fails.length + ' 级失败）')
-      return { file, creds: tiers[i].creds, tier: i + 1 }
-    } catch (e) {
-      const raw = String(e && e.message ? e.message : e).slice(0, 200)
-      fails.push({ label: tiers[i].label, reason: raw, kind: classifyTierFailure(raw), noFallback: Boolean(e?.noFallback) })
-      if (log) log.warn('[生图] ' + tiers[i].label + '失败（用时 ' + (Date.now() - t0) + 'ms / 本级预算 ' + budget + 'ms）：' + raw)
-      // 图已经在那边生成好了，只是没下回来：换站只会再花一次钱，停在这里如实报
-      if (e?.noFallback) {
-        if (log) log.warn('[生图] 图已生成但下载失败，不再换下一级（避免重复计费）')
-        break
-      }
-      if (job && !Number(e?.status || e?.statusCode)) break
-      if (!shouldFallbackTier(e)) break
-    }
-  }
-  // ① 给用户/模型看的短原因（中文），② 原始信息留给日志和排查
-  const summary = summarizeTierFailures(fails)
-  const rawAll = fails.map((x) => x.label + '：' + x.reason).join('；')
-  const noFallback = fails.some((f) => f.noFallback)
-  const err = new Error((noFallback ? '生图没完成（图已生成但没下载回来）：' : '全部生图接口都失败：')
-    + summary + '｜原始信息：' + rawAll.slice(0, 400))
-  err.genSummary = summary
-  err.genFails = fails
-  err.genNoFallback = noFallback
-  throw err
-}
-
-
-/** openai-images 协议：文生图 JSON，图生图 multipart（重复 `image` 字段 = 多张参考，顺序即传入顺序） */
-async function imagesGenerate({ prompt, refs, size, extras = {}, timeoutMs, downloadTimeoutMs, creds, tmp, log }) {
-  const dlMs = Math.max(5000, Number(downloadTimeoutMs) || 180000)
-  const base = String(creds.baseUrl || '').replace(/\/+$/, '')
-  if (!base) throw new Error('未配置生图凭据：请设置环境变量 QQ_IMAGEGEN_BASE_URL / QQ_IMAGEGEN_API_KEY，或在实例配置 credentials.gptImage 里填')
-  const headers = { authorization: `Bearer ${creds.apiKey}` }
-  if (!refs.length) {
-    // 额外字段最后并进去：用户显式写的优先（比如关水印 {"watermark": false}）
-    const body = { model: creds.model, prompt, n: 1, ...(size ? { size } : {}), ...extras }
-    const t0 = Date.now()
-    const res = await fetchWithTimeout(`${base}/images/generations`, {
-      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
-    }, timeoutMs, '生图')
-    // 2026-11-29 阶段日志：分清「站点慢」和「取图慢」（这次 Prime 22 秒出图、我们却等了 173 秒）
-    if (log) log.info(`[生图] 生成请求已返回 ${Date.now() - t0}ms（开始取图，下载预算 ${Math.round(dlMs / 1000)}s）`)
-    // 2026-11-29：**生成超时只管生成**；站点已经出图、只是我们要下载，就用独立的下载超时，
-    // 不占用下一级的额度，也不因为下载慢就换站重复计费。
-    try {
-      const got = await imagegenResult(res, '生图', dlMs, tmp)
-      if (log) log.info(`[生图] 取图完成 ${Date.now() - t0}ms → ${got}`)
-      return got
-    } catch (e) {
-      if (log) log.warn(`[生图] 取图失败 ${Date.now() - t0}ms：${e.message}`)
-      if (/图片下载/.test(String(e.message))) e.noFallback = true
-      throw e
-    }
-  }
-  const form = new FormData()
-  form.append('model', creds.model)
-  form.append('prompt', prompt)
-  form.append('n', '1')
-  if (size) form.append('size', size)
-  appendFormFields(form, extras)
-  refs.forEach((real, i) => {
-    const buf = fs.readFileSync(real)
-    const mediaType = detectImageMediaType(buf)
-    form.append('image', new Blob([buf], { type: mediaType }), `ref${i + 1}.${IMG_EXT[mediaType] || 'png'}`)
-  })
-  const what = refs.length > 1 ? `图生图(${refs.length}张参考)` : '图生图'
-  // ⚠️ edits 只吃 multipart，不要给它加 content-type（浏览器/Node 会自己带 boundary）
-  const res = await fetchWithTimeout(`${base}/images/edits`, { method: 'POST', headers, body: form }, timeoutMs, what)
-  try {
-    return await imagegenResult(res, what, dlMs, tmp)
-  } catch (e) {
-    if (/图片下载/.test(String(e.message))) e.noFallback = true
-    throw e
-  }
-}
 
 /** 控制台「提示词优化提示词」框没填时的默认提示词（同时用于生成时兜底）。 */
 function defaultOptimizePromptText() {
@@ -667,164 +204,6 @@ function promptContextOf(bot, target) {
 }
 
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 本机 ComfyUI（PC 独有）
-//
-// 为什么单开一层而不是加第三种"协议"：本地和远端是**两条并存的线**，
-// 不是二选一 —— 本地活就用本地（免费、约 11 秒），本地没起来就回落中转站。
-// 所以它挂在"来源"上，不改 `credentials.gptImage.protocol`（那个仍然描述中转站怎么说话）。
-//
-// 两种适配器（localAdapter）：native = 官方 ComfyUI 本体（8188 原生 API，见 native.js，**默认**）；
-// simple-api = 带 /api/generate 的自建包装 HTTP 接口（本文件 comfyGenerate，旧配置兼容）。
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** 本地尺寸映射：插件按比例给的是 1536 档，8GB 显存上比 1280² 还险，降一档。 */
-const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)))
-
-/**
- * 本地 ComfyUI 是否**真的能出图**。
- * 判据是 `/api/status` 里的 `comfy.alive`：8899 活着但 8188 没起来时它是 false，
- * 那种情况提交任务会 500，不如现在就判掉、直接回落。
- * **不抛错**：探不通只是"没有本地"，由调用方决定回落还是报错。
- * @returns {Promise<{ok:boolean, reason:string, gpu?:string, vramFreeMB?:number}>}
- */
-async function probeLocalComfy(baseUrl, timeoutMs = 2000) {
-  const base = String(baseUrl || '').replace(/\/+$/, '')
-  if (!base) return { ok: false, reason: '没配本地地址' }
-  try {
-    const res = await fetchWithTimeout(base + '/api/status', { method: 'GET' }, timeoutMs, '本地生图探测')
-    if (!res.ok) return { ok: false, reason: '本地服务返回 HTTP ' + res.status }
-    const j = await res.json()
-    const comfy = j && j.comfy ? j.comfy : {}
-    if (!comfy.alive) return { ok: false, reason: 'ComfyUI 主程序没起来（' + (comfy.error || '8188 不通') + '）' }
-    const vramFreeMB = Number(comfy.vram_free) > 0 ? Math.round(Number(comfy.vram_free) / 1048576) : 0
-    return { ok: true, reason: '', gpu: String(comfy.gpu || ''), vramFreeMB }
-  } catch (e) {
-    return { ok: false, reason: String(e && e.message ? e.message : e).slice(0, 120) }
-  }
-}
-
-/**
- * 列本机服务里**实际可用**的模型名。
- * 为什么要有：模型标识是每套服务自己的事（有人叫 zimage、有人叫 sdxl、有人叫 flux1-dev），
- * 插件里写死任何一个都是错的 —— 所以让服务自己报，用户照着填。
- * 兼容两种常见形状：`{ models: { key: {label} } }` 和 `{ models: [key,...] }`。
- * @returns {Promise<{ok:boolean, items:Array<{id:string,label:string}>, reason:string}>}
- */
-async function listLocalModels(baseUrl, timeoutMs = 5000) {
-  const base = String(baseUrl || '').replace(/\/+$/, '')
-  if (!base) return { ok: false, items: [], reason: '没配本地服务地址' }
-  let j
-  try {
-    j = await fetchJsonOrThrow(base + '/api/status', { method: 'GET' }, timeoutMs, '读取本机模型')
-  } catch (e) {
-    return { ok: false, items: [], reason: String(e && e.message ? e.message : e).slice(0, 120) }
-  }
-  const raw = j && j.models
-  const items = []
-  if (Array.isArray(raw)) {
-    for (const one of raw) {
-      if (typeof one === 'string') items.push({ id: one, label: '' })
-      else if (one && (one.id || one.name || one.model)) items.push({ id: String(one.id || one.name || one.model), label: String(one.label || '') })
-    }
-  } else if (raw && typeof raw === 'object') {
-    for (const [id, v] of Object.entries(raw)) {
-      const label = v && typeof v === 'object' ? String(v.label || '') : (typeof v === 'string' ? v : '')
-      items.push({ id, label })
-    }
-  }
-  if (!items.length) return { ok: false, items: [], reason: '服务没报出模型清单（可能不是 /api/status 这套接口）' }
-  return { ok: true, items, reason: '' }
-}
-
-/**
- * 本地 ComfyUI 出图：提交 → 轮询 → 取图。
- *
- * 状态机（server.py 的 /api/progress 只有这几种）：
- *   running / pending / waiting → 继续等（waiting 是"还不在队列里"的瞬时态，**不是失败**）
- *   done + images[]             → 成功，取第一张
- *   done + 空 images            → ComfyUI 执行出错（它把错误吞在 status 里）
- *   unknown                     → 8188 主程序挂了
- * 超时用调用方给的总预算，不无限等。
- */
-async function comfyGenerate({ prompt, refs, size, timeoutMs, local, tmp, log }) {
-  const base = String(local.baseUrl || '').replace(/\/+$/, '')
-  // 模型名**由用户自己填**（每个服务/每台机器都可能不同）；留空就不传，
-  // 让服务端用它自己的默认 —— 插件里不假定任何具体模型。
-  const model = String(local.model || '').trim()
-  const sizeStr = String(size || '1024x1024')
-  const mapped = LOCAL_SIZE_MAP[sizeStr]
-  const [wRaw, hRaw] = sizeStr.split('x')
-  const dim = mapped || { w: Number(wRaw) || 1024, h: Number(hRaw) || 1024 }
-  const totalMs = Math.max(10000, Number(timeoutMs) || 240000)
-
-  // 图生图：底图必须先传到 ComfyUI 的 input 目录（它自己的 LoadImage 只认那里）
-  let initImage = ''
-  if (refs && refs.length) {
-    const buf = fs.readFileSync(refs[0])
-    const mediaType = detectImageMediaType(buf)
-    const ext = IMG_EXT[mediaType] || 'png'
-    const name = 'qqbot_' + Date.now() + '.' + ext
-    const up = await fetchJsonOrThrow(base + '/api/upload', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, data: 'data:' + mediaType + ';base64,' + buf.toString('base64') }),
-    }, Math.min(totalMs, 60000), '本地生图(上传底图)')
-    if (!up.ok) throw new Error('上传底图失败：' + (up.error || '未知原因'))
-    initImage = String(up.name || name)
-  }
-
-  const body = { prompt, width: dim.w, height: dim.h, seed: 0, batch: 1 }
-  if (model) body.model = model
-  if (initImage) {
-    body.init_image = initImage
-    body.denoise = Number(local.denoise) > 0 ? Number(local.denoise) : 0.65
-  }
-  const sub = await fetchJsonOrThrow(base + '/api/generate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }, Math.min(totalMs, 60000), '本地生图(提交)')
-  if (!sub.ok) {
-    const detail = sub.error || JSON.stringify(sub.node_errors || '').slice(0, 160) || '未知原因'
-    throw new Error('提交失败：' + detail)
-  }
-  const pid = String(sub.prompt_id || '')
-  if (!pid) throw new Error('提交成功但没拿到 prompt_id')
-
-  const tSubmit = Date.now()
-  const deadline = tSubmit + totalMs
-  let lastState = ''
-  while (Date.now() < deadline) {
-    await sleep(1500)
-    let st = null
-    try {
-      st = await fetchJsonOrThrow(base + '/api/progress/' + encodeURIComponent(pid), { method: 'GET' }, 15000, '本地生图(进度)')
-    } catch (e) {
-      lastState = String(e && e.message ? e.message : e)
-      continue
-    }
-    const state = String((st && st.state) || '')
-    if (state === 'done') {
-      const name = (st.images || [])[0]
-      if (!name) throw new Error('任务结束但没出图（ComfyUI 执行出错，去看它自己的窗口）')
-      const img = await fetchWithTimeout(base + '/image/' + encodeURIComponent(name), { method: 'GET' }, totalMs, '本地生图(取图)')
-      if (!img.ok) throw new Error('取图 HTTP ' + img.status)
-      const buf = Buffer.from(await img.arrayBuffer())
-      if (!buf.length) throw new Error('取到的图是空的')
-      if (log) {
-        const used = Math.max(0, Date.now() - tSubmit)
-        log.info('[生图] 本地出图完成（' + (model || '服务端默认模型') + ' ' + dim.w + 'x' + dim.h + '，' + (used / 1000).toFixed(1) + 's）')
-      }
-      return saveBuf(buf, tmp)
-    }
-    if (state === 'unknown') {
-      throw new Error('ComfyUI 主程序没响应了（' + ((st && st.error) || '8188 不通') + '）')
-    }
-    lastState = state || lastState
-  }
-  throw new Error('本地生图超时（' + Math.round(totalMs / 1000) + 's，最后状态 ' + (lastState || '?') + '）')
-}
 
 /** 凭据解析：实例配置注入优先，其次环境变量；代码里永远没有明文 key / 默认 baseUrl */
 function resolveCreds(injected) {
@@ -843,6 +222,7 @@ function resolveCreds(injected) {
 export default {
   migrateConfig: raw => migrateSecondFields(raw, ['cooldownMs', 'ackCooldownMs', 'timeoutMs']),
   id: 'imagegen',
+  provides: ['drawJobs'],
   title: '生图 / 头像',
   order: 60,
 
@@ -1456,7 +836,7 @@ export default {
         if (background || (fromCommand && caller?.senderQq)) job = jobs.begin(caller, genTarget, fromCommand)
         if (background) {
           detach()
-          generate().then(job.finish, () => job.finish({ ok: false })).finally(() => { generating = false })
+          generate().then(job.finish, job.fail).finally(() => { generating = false })
           return { ok: true, accepted: true, taskId: job.id, note: '已在后台处理，结果会回到当前聊天。不要重复提交。' }
         }
         if (!job) return generate()
@@ -1465,7 +845,7 @@ export default {
           job.finish(result)
           return result
         } catch (error) {
-          job.finish({ ok: false })
+          job.fail(error)
           if (fromCommand) {
             log.warn('[生图] 命令未取得投递确认，不补发')
             return { ok: false, replied: false }
@@ -1474,116 +854,116 @@ export default {
         }
 
         async function generate() {
-        // 先让大模型把需求改写成"能画出来的描述"（可关；失败/超时一律退回原文，绝不打断这次生图）。
-        // 放在冷却计数**之前**：这一步失败不该吃掉一次配额 —— 它不花钱画图，只是没拿到更好的提示词。
-        // /draw 命令一律跳过（2026-12-01）：用户要的就是"原话直出"，优化那一步正是他要绕开的。
-        const opt = skipOptimize
-          ? { prompt, used: false, reason: '命令直出（不优化）' }
-          : await optimizePromptMaybe({ bot, cfg, log, prompt, genTarget })
-        const finalPrompt = opt.prompt
-        if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
+          // 先让大模型把需求改写成"能画出来的描述"（可关；失败/超时一律退回原文，绝不打断这次生图）。
+          // 放在冷却计数**之前**：这一步失败不该吃掉一次配额 —— 它不花钱画图，只是没拿到更好的提示词。
+          // /draw 命令一律跳过（2026-12-01）：用户要的就是"原话直出"，优化那一步正是他要绕开的。
+          const opt = skipOptimize
+            ? { prompt, used: false, reason: '命令直出（不优化）' }
+            : await optimizePromptMaybe({ bot, cfg, log, prompt, genTarget })
+          const finalPrompt = opt.prompt
+          if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
 
-        // ② 冷却从**触发那一刻**起算、含失败 —— 防上游抖动时反复打、反复花钱
-        //    主人不写：他的生图不该占用/刷新群友的冷却窗口（2026-12-01 用户要求）。
-        if (!free && !bypass) lastGenAt = Date.now()
-        if (turn) turn.imagegenUsed = (Number(turn.imagegenUsed) || 0) + 1
-        if (canReply && !free && !background) await maybeAck(genTarget, { force: fromCommand })
-        if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
+          // ② 冷却从**触发那一刻**起算、含失败 —— 防上游抖动时反复打、反复花钱
+          //    主人不写：他的生图不该占用/刷新群友的冷却窗口（2026-12-01 用户要求）。
+          if (!free && !bypass) lastGenAt = Date.now()
+          if (turn) turn.imagegenUsed = (Number(turn.imagegenUsed) || 0) + 1
+          if (canReply && !free && !background) await maybeAck(genTarget, { force: fromCommand })
+          if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消，未开始生成' }
 
-        const t0 = Date.now()
-        const source = localReady ? 'local' : 'remote'
-        let file
-        let usedCreds = creds
-        let usedTier = 1
-        try {
-          if (localReady) {
-            file = await (local.adapter === 'native' ? nativeGenerate : comfyGenerate)({
-              prompt: finalPrompt, refs, size, timeoutMs: timeoutMs(), local, tmp: bot.core?.tmp, log,
-            })
-          } else {
-            const chain = await remoteGenerateChain({
-              tiers: remoteTiers, prompt: finalPrompt, refs, size, extras, job,
-              timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90),
-              downloadMs: secToMs(cfg.downloadTimeoutMs, 180), tmp: bot.core?.tmp, log,
-            })
-            file = chain.file
-            usedCreds = chain.creds
-            usedTier = chain.tier
-          }
-        } catch (e) {
-          log.error(`[生图] ${refs.length ? '图生图' : '生图'}失败(${source === 'local' ? '本地' : usedCreds.protocol}) (${Date.now() - t0}ms, prompt=${finalPrompt.slice(0, 60)}): ${e.message}`)
-          // ③ **失败就到此为止**：本插件自己如实说一句（零 token），并在错误里写明"已代答、别补话、别重试"。
-          //    ⚠️ 这里**没有、也不要加**任何重试逻辑 —— 重试是模型自发行为，靠错误文案三处一起掐。
-          //    2026-11-29：用户反馈"只听得到画失败了，不知道为什么"——原来只把原始英文/控制台错误发给模型。
-          //    现在把**归类后的中文原因**（超时 / 模型不支持 / 内容审核没过…）直接拼进代答那句，
-          //    用户不用去控制台也知道是哪条线、因为什么失败；原始信息仍留在日志和工具错误里。
-          const summary = String(e?.genSummary || classifyTierFailure(e?.message))
-          if (cancelled()) return { ok: false, cancelled: true, replied: false, reason: '本次生图已取消' }
-          if (free) return { ok: false, reason: summary, replied: false, retryable: false,
-            note: '这次创作失败，没有自动发 QQ 消息。不要盲目重试；可以改做其他事情。' }
-          if (canReply) {
-            const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
-            const told = summary && summary !== '失败'
-              ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey])
-              : failLine
-            job?.sending()
-            await bot.deliver(genTarget, told, job?.delivery).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
-            if (background) return { ok: false, rejected: true }
-            // /draw：本函数已代答，命令层必须收手 —— 否则一次失败回两句
-            if (fromCommand) {
-              log.info(`[生图] /draw 已代答失败 (${genTarget})：${summary}`)
-              return { ok: false, reason: summary }
+          const t0 = Date.now()
+          const source = localReady ? 'local' : 'remote'
+          let file
+          let usedCreds = creds
+          let usedTier = 1
+          try {
+            if (localReady) {
+              file = await (local.adapter === 'native' ? nativeGenerate : comfyGenerate)({
+                prompt: finalPrompt, refs, size, timeoutMs: timeoutMs(), local, tmp: bot.core?.tmp, log,
+              })
+            } else {
+              const chain = await remoteGenerateChain({
+                tiers: remoteTiers, prompt: finalPrompt, refs, size, extras, job,
+                timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90),
+                downloadMs: secToMs(cfg.downloadTimeoutMs, 180), tmp: bot.core?.tmp, log,
+              })
+              file = chain.file
+              usedCreds = chain.creds
+              usedTier = chain.tier
             }
+          } catch (e) {
+            log.error(`[生图] ${refs.length ? '图生图' : '生图'}失败(${source === 'local' ? '本地' : usedCreds.protocol}) (${Date.now() - t0}ms, prompt=${finalPrompt.slice(0, 60)}): ${e.message}`)
+            // ③ **失败就到此为止**：本插件自己如实说一句（零 token），并在错误里写明"已代答、别补话、别重试"。
+            //    ⚠️ 这里**没有、也不要加**任何重试逻辑 —— 重试是模型自发行为，靠错误文案三处一起掐。
+            //    2026-11-29：用户反馈"只听得到画失败了，不知道为什么"——原来只把原始英文/控制台错误发给模型。
+            //    现在把**归类后的中文原因**（超时 / 模型不支持 / 内容审核没过…）直接拼进代答那句，
+            //    用户不用去控制台也知道是哪条线、因为什么失败；原始信息仍留在日志和工具错误里。
+            const summary = String(e?.genSummary || classifyTierFailure(e?.message))
+            if (cancelled()) return { ok: false, cancelled: true, replied: false, reason: '本次生图已取消' }
+            if (free) return { ok: false, reason: summary, replied: false, retryable: false,
+              note: '这次创作失败，没有自动发 QQ 消息。不要盲目重试；可以改做其他事情。' }
+            if (canReply) {
+              const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
+              const told = summary && summary !== '失败'
+                ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey])
+                : failLine
+              job?.sending()
+              await bot.deliver(genTarget, told, job?.delivery).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
+              if (background) return { ok: false, rejected: true }
+              // /draw：本函数已代答，命令层必须收手 —— 否则一次失败回两句
+              if (fromCommand) {
+                log.info(`[生图] /draw 已代答失败 (${genTarget})：${summary}`)
+                return { ok: false, reason: summary, rejected: true }
+              }
+            }
+            const rawReason = String(e.message || '')
+            // 错误信息里带上「走的是哪条线」（chat 协议自己已带前缀，别重复拼）
+            const reason = /生图\([^)]*协议\)|全部生图接口都失败/.test(rawReason) || source === 'local'
+              ? rawReason.slice(0, 360)
+              : `生图(${usedCreds.protocol}协议)失败：${rawReason.slice(0, 360)}`
+            // 这句"别再发/别重试"的指令现在也能在控制台「提示词」页改（2026-11-29 用户反馈写死）
+            const noteId = canReply ? 'imagegen.failNote' : 'imagegen.failNoteSilent'
+            let note = ''
+            try { note = typeof bot.prompt === 'function' ? String(bot.prompt(noteId) ?? '') : '' } catch { note = '' }
+            throw new Error(`${reason}｜给用户的原因：${summary}${note}`)
           }
-          const rawReason = String(e.message || '')
-          // 错误信息里带上「走的是哪条线」（chat 协议自己已带前缀，别重复拼）
-          const reason = /生图\([^)]*协议\)|全部生图接口都失败/.test(rawReason) || source === 'local'
-            ? rawReason.slice(0, 360)
-            : `生图(${usedCreds.protocol}协议)失败：${rawReason.slice(0, 360)}`
-          // 这句"别再发/别重试"的指令现在也能在控制台「提示词」页改（2026-11-29 用户反馈写死）
-          const noteId = canReply ? 'imagegen.failNote' : 'imagegen.failNoteSilent'
-          let note = ''
-          try { note = typeof bot.prompt === 'function' ? String(bot.prompt(noteId) ?? '') : '' } catch { note = '' }
-          throw new Error(`${reason}｜给用户的原因：${summary}${note}`)
-        }
 
-        const buf = fs.readFileSync(file)
-        try { rememberSource(file, caller?.chatKey) } catch (e) { log.warn(`[图片] 成品来源未登记：${e.message}；不会为此重新生成`) }
-        const px = imagePixelSize(buf)
-        const out = {
-          ok: true,
-          file,
-          bytes: buf.length,
-          ms: Date.now() - t0,
-          mode: refs.length ? 'edit' : 'generate',
-          // 走的哪条线：local = 本机 ComfyUI；remote = 中转站
-          source,
-          protocol: source === 'local' ? 'comfyui' : usedCreds.protocol,
-          // 哪个站出的图（2026-11-29）：只在回执里给你看，不会发到 QQ
-          site: siteOf(usedCreds, usedTier, source),
-          // 实际生效的级：1=主站，2+=备用接口
-          tier: usedTier,
-          ...(usedTier > 1 ? { fallbackUsed: true } : {}),
-          actualSize: px ? `${px.w}x${px.h}` : null,
-          // 实际发给生图模型的提示词全文（用户要求保留：群里看着不对时能直接对照）
-          prompt: finalPrompt,
-          // 只留一个 bool；提示词原文/优化失败原因都不再回传（模型自己知道，没必要占上下文）
-          promptOptimized: Boolean(opt.used),
-        }
-        if (cancelled()) return { ...out, ok: false, cancelled: true, reason: '本次生图已取消，成品未发送' }
-        log.info(`[生图] (${out.protocol}${source === 'local' ? '/本地' : `/第${out.tier}级`}) ${out.mode === 'edit' ? '图生图' : '生图'}完成 (${out.ms}ms, ${out.bytes}B, `
-          + `请求尺寸=${size}, 实际=${out.actualSize || '?'}${refs.length ? `, ref=${refs.join(' + ')}` : ''}, `
-          + `${Object.keys(extras).length ? `额外字段=${Object.keys(extras).join(',')}, ` : ''}prompt=${finalPrompt.slice(0, 60)}`
-          + `${opt.used ? `, 优化=${opt.route || '?'}/${opt.ms}ms` : ''}) → ${file}`)
-        if (!canReply) return out
+          const buf = fs.readFileSync(file)
+          try { rememberSource(file, caller?.chatKey) } catch (e) { log.warn(`[图片] 成品来源未登记：${e.message}；不会为此重新生成`) }
+          const px = imagePixelSize(buf)
+          const out = {
+            ok: true,
+            file,
+            bytes: buf.length,
+            ms: Date.now() - t0,
+            mode: refs.length ? 'edit' : 'generate',
+            // 走的哪条线：local = 本机 ComfyUI；remote = 中转站
+            source,
+            protocol: source === 'local' ? 'comfyui' : usedCreds.protocol,
+            // 哪个站出的图（2026-11-29）：只在回执里给你看，不会发到 QQ
+            site: siteOf(usedCreds, usedTier, source),
+            // 实际生效的级：1=主站，2+=备用接口
+            tier: usedTier,
+            ...(usedTier > 1 ? { fallbackUsed: true } : {}),
+            actualSize: px ? `${px.w}x${px.h}` : null,
+            // 实际发给生图模型的提示词全文（用户要求保留：群里看着不对时能直接对照）
+            prompt: finalPrompt,
+            // 只留一个 bool；提示词原文/优化失败原因都不再回传（模型自己知道，没必要占上下文）
+            promptOptimized: Boolean(opt.used),
+          }
+          if (cancelled()) return { ...out, ok: false, cancelled: true, reason: '本次生图已取消，成品未发送' }
+          log.info(`[生图] (${out.protocol}${source === 'local' ? '/本地' : `/第${out.tier}级`}) ${out.mode === 'edit' ? '图生图' : '生图'}完成 (${out.ms}ms, ${out.bytes}B, `
+            + `请求尺寸=${size}, 实际=${out.actualSize || '?'}${refs.length ? `, ref=${refs.join(' + ')}` : ''}, `
+            + `${Object.keys(extras).length ? `额外字段=${Object.keys(extras).join(',')}, ` : ''}prompt=${finalPrompt.slice(0, 60)}`
+            + `${opt.used ? `, 优化=${opt.route || '?'}/${opt.ms}ms` : ''}) → ${file}`)
+          if (!canReply) return out
 
-        job?.sending()
-        const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '', { groupCapability: 'image', ...job?.delivery })
-        const messageId = r?.messageId ?? r?.id ?? null
-        log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
-        // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载
-        rememberGen(genTarget, file, messageId)
-        return { ...out, target: genTarget, message_id: messageId }
+          job?.sending()
+          const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '', { groupCapability: 'image', ...job?.delivery })
+          const messageId = r?.messageId ?? r?.id ?? null
+          log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
+          // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载
+          rememberGen(genTarget, file, messageId)
+          return { ...out, target: genTarget, message_id: messageId }
         }
     }
 

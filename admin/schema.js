@@ -1134,6 +1134,7 @@ export function collectModules(kernel, rawConfig = {}) {
       id,
       title: def.title || id,
       label: `${def.title || id}（${id}）`,
+      capabilities: def.capabilities,
       order,
       key: hasEnabled ? `${id}.enabled` : null,
       on,

@@ -276,6 +276,7 @@ async function downloadBili(py, bvid, dir, proxy = []) {
 }
 export default {
   id: 'voice',
+  provides: ['songJobs', 'voiceModels'],
   title: '语音与唱歌',
   order: 50,
 

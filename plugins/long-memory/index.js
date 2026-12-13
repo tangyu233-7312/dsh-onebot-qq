@@ -66,6 +66,8 @@ export { llmConfigOf }
 
 export default {
   id: 'long-memory',
+  provides: ['longMemory'],
+  optional: { alarms: '闹钟服务不可用，普通记忆仍可用，已关联的约定只供历史查询' },
   title: '长期记忆',
   order: 46,
   description: '存盘的长期记忆：自动提炼要点、按相关/新鲜/重要打分、每轮注入；不依赖压缩插件。',

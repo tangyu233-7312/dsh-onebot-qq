@@ -4,7 +4,7 @@ import path from 'node:path'
 import { detectImageMediaType } from '../../kernel/format.js'
 import { resolveTmpDir } from '../../platform/paths.js'
 
-const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
+export const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 let tmpSeq = 0
 export const LOCAL_SIZE_MAP = { '1536x1024': { w: 1216, h: 832 }, '1024x1536': { w: 832, h: 1216 }, '512x512': { w: 768, h: 768 } }
 

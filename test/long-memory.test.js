@@ -456,6 +456,16 @@ test('群纠错要求主人明确提及，歧义、取消、过期、并发编�
   }
 })
 
+test('闹钟插件未装配时给出降级说明，普通记忆不受影响', async t => {
+  const h = await bootKernel({ config: { ...baseCfg(), plugins: { alarms: false } } })
+  t.after(() => h.dispose())
+  const schema = await h.kernel.handleAdminRpc('schema')
+  assert.match(schema.modules.find(m => m.id === 'long-memory').capabilities.fallback.join(''), /闹钟服务不可用/)
+  const save = args => turnStore.run({ chatKey: `private:${ADMIN_QQ}` }, () => h.kernel.toolDefs.get('remember').execute(args))
+  assert.equal((await save({ text: '约定', alarmId: 'missing' })).ok, false)
+  assert.equal((await save({ text: '普通记忆' })).ok, true)
+})
+
 test('临时事项到期仅保留历史，约定跟随已有闹钟的改时和取消', async t => {
   const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
   const scope = `private:${ADMIN_QQ}`
