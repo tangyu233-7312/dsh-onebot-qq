@@ -20,6 +20,7 @@ import { cqImage } from '../../platform/cq-file.js'
 // 提示句式在控制台「提示词」页可改：模板一行一个句式，这里随机挑一行
 import { pickVariant } from '../../kernel/prompt-texts.js'
 import { createShelf, readIndex } from './shelf.js'
+import { reserveSticker } from './rotation.js'
 
 /** 是不是 GIF（GIF87a / GIF89a）。**按内容魔数判，不看扩展名** —— 扩展名改成 .jpg 也拦得住。 */
 function isGif(buf) {
@@ -58,12 +59,6 @@ class AsyncQueue {
 
 /** 元标签：描述的是"图源/场合大类"，不是情绪，拿它点名只会永远发同一张 → 不许用来匹配提示。 */
 const META_TAGS = new Set(['群聊', '表情包', '二次元', '搞笑', '可爱', '梗图', '网络', '日常', '图片', '动画表情'])
-
-/**
- * 最近发过的图（进程内，最多 30 个 id，最新在前）：只用于**避开重复**，不写索引。
- * 只读模式下 `uses/lastUsed` 不更新，没有这层轮换时"同一个词"会永远挑到同一张。
- */
-const RECENT_SENT_MAX = 30
 
 export default {
   id: 'stickers',
@@ -190,86 +185,6 @@ export default {
       if (gone.length) log.info(`[表情] 清理 ${gone.length} 条「文件已被手删」的索引条目：#${gone.map((i) => i.id).join(' #')}`)
     }
 
-    /** 把索引条目变成挑图结果（只读；写 uses/lastUsed 由 shelf.recordUse 负责）。 */
-    // 索引只存标签（没有 desc/use 了）→ 挑图结果也只带标签，别再透传空字段
-    const hitOf = (it, p) => ({ id: it.id, file: it.file, path: p, tags: it.tags || [], untagged: !it.tagged })
-
-    // 最近发过的 id（最新在前）。只影响"挑哪张"，不影响点名 `#N`（点名要严格听模型的）。
-    const recentSent = []
-    const noteSent = (id) => {
-      const n = Number(id)
-      if (!Number.isFinite(n)) return
-      const at = recentSent.indexOf(n)
-      if (at >= 0) recentSent.splice(at, 1)
-      recentSent.unshift(n)
-      if (recentSent.length > RECENT_SENT_MAX) recentSent.length = RECENT_SENT_MAX
-    }
-    /** 把最近发过的排到后面（全都发过就保持原样 —— 库小的时候只能重复）。 */
-    const preferFresh = (list) => {
-      const fresh = list.filter((it) => !recentSent.includes(it.id))
-      return fresh.length ? fresh : list
-    }
-
-    /** 点名 `#N`：只认库里真有的那张，没找到就 null（**绝不换一张别的** —— 严格性是踩坑换来的）。 */
-    function pickById(s, q, readOnly = false) {
-      const n = Number(String(q).replace(/^#/, '')) // ⚠️ 必须剥 #：Number('#3') 是 NaN
-      if (!Number.isFinite(n)) return null
-      const it = readIndex(dir).items.find((x) => x.id === n)
-      if (!it || it.blocked || !it.file) return null
-      const p = path.join(dir, it.file)
-      if (!fs.existsSync(p)) return null
-      if (!readOnly) s.recordUse(it.id) // 可写模式：记一次使用（uses/lastUsed）
-      return hitOf(it, p)
-    }
-
-    /**
-     * 只读关键词挑图：与 `shelf.resolve(词)` 的匹配规则一致（只按标签），但**不写 uses/lastUsed**、不落盘。
-     * 只在「收表情（会写索引）」关着时用 —— 索引是只读的，绝不能在挑图这步把内存副本写回去。
-     */
-    function pickByKeywordReadOnly(q) {
-      const usable = readIndex(dir).items.filter((i) => !i.blocked && i.file)
-      if (!usable.length) return null
-      let pool = usable.filter((i) => (i.tags || []).includes(q)) // 只有标签，没有 desc/use 可匹配
-      if (!pool.length) pool = q.length <= 1 ? usable : []
-      if (!pool.length) return null
-      // 只读模式没有 uses/lastUsed 可依据 → 用进程内"最近发过"做轮换，避免同一个词永远一张
-      const fresh = preferFresh(pool)
-      const it = fresh[Math.floor(Math.random() * fresh.length)]
-      const p = path.join(dir, it.file)
-      if (!fs.existsSync(p)) return null
-      return hitOf(it, p)
-    }
-
-    /**
-     * 随便挑一张**可用**的（真随机，不防重复 —— 表情包重复用也是一种聊天方法）。
-     * 池子包含"刚收未打标"的图：shelf 的清单只列打过标签的，全靠它挑会永远只用旧图（旧实现真踩过）。
-     */
-    function pickRandom(s, readOnly = false) {
-      const usable = readIndex(dir).items.filter((i) => !i.blocked && i.file)
-      if (!usable.length) return null
-      const fresh = preferFresh(usable) // 随机也避开刚发过的那几张（库里只有几张时自动退化成纯随机）
-      const it = fresh[Math.floor(Math.random() * fresh.length)]
-      const p = path.join(dir, it.file)
-      if (!fs.existsSync(p)) return null // 手删的（prune 通常已清掉，这里只挡竞态）
-      if (!readOnly) s.recordUse(it.id) // 可写模式：记一次使用
-      return hitOf(it, p)
-    }
-
-    /** 挑一张（在队列里跑）。关键词没命中 → 随便给一张；点名没找到 → 如实说没合适的。 */
-    async function pickLocked(s, query) {
-      const readOnly = !collectOn()
-      if (!readOnly) await pruneLocked(s) // 清理=写索引；只读模式不跑
-      const q = String(query || '').trim()
-      const pointed = /^#?\d{1,4}$/.test(q) // `#12` / `12` = 点名
-      const wantsRandom = !q || q === '随机' || q === '随便'
-      let hit = pointed || wantsRandom ? null
-        : (readOnly ? pickByKeywordReadOnly(q) : s.resolve(q)) // 关键词只在"打过标"的池里找
-      if ((!hit || !hit.path) && pointed) hit = pickById(s, q, readOnly)
-      if ((!hit || !hit.path) && !pointed) hit = pickRandom(s, readOnly)
-      if (!hit || !hit.path) return { ok: false, reason: '没合适的' }
-      return { ok: true, id: hit.id, path: hit.path, untagged: !!hit.untagged, tags: hit.tags || [] }
-    }
-
     /** 清单（模型主动问时才给）：刚收未打标的排最前，后面接 shelf 那份（旧图照旧）。 */
     async function catalogLocked(s, limit) {
       const lim = Number(limit) || 30
@@ -333,11 +248,13 @@ export default {
       return [...hit].sort((a, b) => b.length - a.length || a.localeCompare(b))[0]
     }
 
-    /** 挑图（工具与自检共用；所有触碰索引的动作都走这条队列）。 */
-    async function pick(query) {
+    async function pick(target, query) {
       if (cfg.enabled === false) return { ok: false, reason: '表情库没开' }
       return queue.push(async () => {
-        try { return await pickLocked(shelf, query) } catch (e) {
+        try {
+          await pruneLocked(shelf)
+          return reserveSticker(bot.state.get(target), dir, readIndex(dir).items, query)
+        } catch (e) {
           log.warn(`[表情] 挑图失败: ${e.message}`)
           return { ok: false, reason: '挑图出错' }
         }
@@ -389,6 +306,7 @@ export default {
      * 发一张表情包（本插件唯一的发送实现）：工具 send_sticker 与内核 send_message 的 sticker 参数都走这里。
      * target 只认会话键；每轮上限 / 主动接话条数上限都在这里判，避免两套计数。
      */
+    const pendingTurns = new WeakMap()
     async function sendStickerTo(target, query = '', turnCtx = null, signal) {
       if (cfg.enabled === false) return { ok: false, reason: '表情包功能未启用' }
       if (bot.allowedInGroup?.(target, 'sticker') === false) return { ok: false, blocked: true, reason: '本群已关闭表情包发送' }
@@ -397,20 +315,30 @@ export default {
       const free = bot.shared?.freeTime?.active(turn) === true
       if (signal?.aborted || turn?._finished || (turn?.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
       const cap = maxPerTurn()
-      if (!free && (turn?.stickersSent || 0) >= cap) return { ok: false, reason: `这轮已经发过 ${turn.stickersSent} 张了（每轮上限 ${cap}）` }
-      const hit = await pick(query)
-      if (!hit.ok) return hit
-      if (cfg.enabled === false || bot.allowedInGroup?.(target, 'sticker') === false || signal?.aborted || turn?._finished || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
-        return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
+      const pending = pendingTurns.get(turn) || 0
+      if (!free && (turn?.stickersSent || 0) + pending >= cap) return { ok: false, reason: `本轮表情名额已用完（每轮上限 ${cap}）` }
+      if (turn && !free) pendingTurns.set(turn, pending + 1)
+      let hit, sent = false
+      try {
+        hit = await pick(target, query)
+        if (!hit.ok) return hit
+        if (cfg.enabled === false || bot.allowedInGroup?.(target, 'sticker') === false || signal?.aborted || turn?._finished || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
+          return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
+        }
+        if (free) {
+          const budget = bot.shared.freeTime.claim(turn, 'sticker')
+          if (!budget.ok) return budget
+        }
+        await bot.sendMedia(target, cqImage(hit.path), '', { groupCapability: 'sticker', turnCtx: turn })
+        sent = true
+        if (turn) turn.stickersSent = (turn.stickersSent || 0) + 1
+      } finally {
+        hit?.finish?.(sent)
+        if (turn && !free) pendingTurns.set(turn, pendingTurns.get(turn) - 1)
       }
-      if (free) {
-        const budget = bot.shared.freeTime.claim(turn, 'sticker')
-        if (!budget.ok) return budget
-      }
-      // 说明文字原样交给内核（脱敏 / CQ 转义是 sendMedia → deliver 的事，插件不写第二份）
-      await bot.sendMedia(target, cqImage(hit.path), '', { groupCapability: 'sticker' })
-      if (turn) turn.stickersSent = (turn.stickersSent || 0) + 1
-      noteSent(hit.id)
+      if (collectOn()) await queue.push(() => {
+        if (collectOn()) shelf.recordUse(hit.id)
+      }).catch(e => log.warn(`[表情] 已发送但记使用失败: ${e.message}`))
       log.info(`[表情] 发出 #${hit.id}${hit.untagged ? '(新收未打标)' : ''} → ${target} (${(hit.tags || []).join('/') || '无标注'})`)
       return { ok: true, target, pick: { id: hit.id, tags: hit.tags, untagged: hit.untagged } }
     }
@@ -420,7 +348,7 @@ export default {
     bot.registerTool('send_sticker', {
       description: '从群里攒下来的表情包库里挑一张发出去（库里的图都是群里真实发过的，带标签）。'
         + '表情包多数时候只是语气（敷衍/赞同/无语/看热闹）或图一乐 —— 想发就发，不必给它找理由。'
-        + 'query 给心情/关键词（「无语」「夸人」「震惊」）或 `#12` 点名；什么都不给 = 真随机挑一张；同一张反复用没问题。'
+        + 'query 给心情/关键词（「无语」「夸人」「震惊」）或 `#12` 点名。留空或按关键词会优先避开本聊天刚发过的图，明确点名可重复。'
         + '关键词没命中会随便给你一张；只有点名没找到才返回 ok:false —— 那时别改发别的图，也别在正文里解释。'
         + '提示里出现 `[表情:…]` 就发，不必贴合当下语境。'
         + '**最快的方式是不单独调本工具**：发正文时给 send_message 加 sticker:"关键词" 即可一并带出。普通回话按每轮配置限制，自由时间只受短时发送预算限制。',

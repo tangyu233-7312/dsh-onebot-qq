@@ -955,29 +955,32 @@ test('表情提示不吃脚手架标签：上下文里的「[群聊上文]」不
   assert.ok(h.ctx._prompts[1].content.map(c => c.text).join('').includes('[表情:'), '具体标签命中后才提醒')
 })
 
-test('表情挑图轮换：同一个词连发两次不重复（只读模式不写索引也能轮换）', async (t) => {
-  const h = await boot(t, {
-    config: {
-      pluginConfig: {
-        'gate-wake': { adminQq: ADMIN_QQ },
-        stickers: { enabled: true, dir: 'qq-stickers', collect: false },
-      },
-    },
+test('小表情库跨轮持续轮换，按聊天独立，点名可重复，确认发送后才记使用', async t => {
+  for (const collect of [false, true]) await t.test(collect ? '可写' : '只读', async st => {
+    const h = await boot(st, { config: { pluginConfig: { stickers: { dir: 'qq-stickers', collect } } } })
+    const dir = makeStickerLib(h.dataDir, [{ id: 1, tags: ['无语'] }, { id: 2, tags: ['无语'] }])
+    const index = () => fs.readFileSync(path.join(dir, 'index.json'), 'utf8')
+    const before = index()
+    const send = (query, group = GROUP_ID, turnCtx) => h.kernel.shared.stickerSend({ target: `group:${group}`, query, turnCtx })
+    assert.equal((await send('#3')).ok, false)
+    assert.equal((await send('#1')).pick.id, 1)
+    assert.equal((await send('#1')).pick.id, 1)
+    assert.equal((await send('#2', GROUP_ID + 1)).pick.id, 2)
+    const original = h.kernel.onebot.sendMedia
+    const turn = { chatKey: `group:${GROUP_ID}` }
+    h.kernel.onebot.sendMedia = async () => { throw Object.assign(new Error('模拟拒绝'), { code: 'delivery_rejected', deliveryOutcome: 'rejected' }) }
+    await assert.rejects(send('无语', GROUP_ID, turn), { code: 'delivery_rejected' })
+    h.kernel.onebot.sendMedia = async () => null
+    await assert.rejects(send('无语', GROUP_ID, turn), { code: 'delivery_unknown' })
+    h.kernel.onebot.sendMedia = original
+    const results = await Promise.all(['无语', '随机'].map(q => send(q, GROUP_ID, turn)))
+    assert.equal(results[0].pick.id, 2)
+    assert.match(results[1].reason, /每轮上限/)
+    assert.equal((await send('随机')).pick.id, 1)
+    assert.equal((await send('无语')).pick.id, 2)
+    if (collect) assert.deepEqual(JSON.parse(index()).items.map(it => it.uses), [3, 3])
+    else assert.equal(index(), before, '只读模式下不得写 index.json')
   })
-  const dir = makeStickerLib(h.dataDir, [
-    { id: 1, tags: ['无语'] }, { id: 2, tags: ['无语'] }, { id: 3, tags: ['无语'] }, { id: 4, tags: ['无语'] },
-  ])
-  const indexFile = path.join(dir, 'index.json')
-  const before = fs.readFileSync(indexFile, 'utf8')
-  const pick = h.kernel.shared.stickerSend
-  const got = []
-  for (let i = 0; i < 3; i += 1) {
-    const r = await pick({ target: `group:${GROUP_ID}`, query: '无语' })
-    assert.equal(r.ok, true)
-    got.push(r.pick.id)
-  }
-  assert.equal(new Set(got).size, got.length, `连发三次应各不相同，实际 ${got.join(',')}`)
-  assert.equal(fs.readFileSync(indexFile, 'utf8'), before, '只读模式下不得写 index.json')
 })
 
 test('控制台数量跟着磁盘走：手删一张图 → 数量立刻 -1，并报"索引指向已删文件"', async (t) => {

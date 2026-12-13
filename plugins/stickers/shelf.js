@@ -21,7 +21,7 @@
  * - `hash`：图片内容 sha1 的前 16 位 → **去重**就靠它（同一张图再被发进群只算"见过"，不重复存）；
  * - `file`：相对 `<dir>` 的文件名 `<id>-<hash>.<ext>` → 索引靠它定位真实图片（改名必须同步改这里）；
  * - `tags`：情绪/场合关键词（索引**只记标签**，不存画面描述）；
- * - `uses` / `lastUsed`：可写模式下挑图时更新（只读模式不写盘）；
+ * - `uses` / `lastUsed`：可写模式下发送确认后更新（只读模式不写盘）；
  * - `blocked`：历史字段，目前不用（保留只为兼容旧索引里的值）。
  *
  * ## 单写者
@@ -121,7 +121,7 @@ export function createShelf(opts = {}) {
   /** 挑图结果（统一形状）。 */
   const hitOf = (it) => ({ id: it.id, file: it.file, path: path.join(dir, it.file), tags: it.tags || [], untagged: !it.tagged })
 
-  /** 记一次使用（挑中 → uses+1、lastUsed=now，保存）。 */
+  /** 记一次已成功发送的使用。 */
   function take(it) {
     it.uses = (Number(it.uses) || 0) + 1
     it.lastUsed = Date.now()
@@ -213,31 +213,7 @@ export function createShelf(opts = {}) {
     return { ok: true, id: n }
   }
 
-  /**
-   * 挑一张（可写模式用；会记 uses/lastUsed）。
-   * - `#12` / `12`：点名，**没找到就 null**（绝不换一张别的）；
-   * - 关键词：只按 `tags` 精确匹配；没命中 → null（调用方再回落随机）。
-   * @returns {object|null} { id, file, path, tags, untagged }
-   */
-  function resolve(tag) {
-    const t = String(tag == null ? '' : tag).trim()
-    const usable = usableItems()
-    if (!usable.length) return null
-    const m = /^#?(\d{1,4})$/.exec(t)
-    if (m) {
-      const it = usable.find((x) => x.id === Number(m[1]))
-      return it ? take(it) : null
-    }
-    if (!t) return null
-    const pool = usable.filter((i) => (Array.isArray(i.tags) ? i.tags : []).includes(t))
-    if (!pool.length) return null
-    // 最少用的 5 张里随机 —— 避免老发同一张
-    pool.sort((a, b) => (Number(a.lastUsed) || 0) - (Number(b.lastUsed) || 0))
-    const top = pool.slice(0, Math.min(5, pool.length))
-    return take(top[Math.floor(Math.random() * top.length)])
-  }
-
-  /** 只记一次使用（可写模式下点名/随机挑中某张时用）。 */
+  /** 由插件在可写模式下排队记录。 */
   function recordUse(id) {
     load()
     const it = cache.items.find((x) => x.id === Number(id))
@@ -282,5 +258,5 @@ export function createShelf(opts = {}) {
     }
   }
 
-  return { dir, harvest, remove, resolve, recordUse, catalog, stats, usableItems }
+  return { dir, harvest, remove, recordUse, catalog, stats, usableItems }
 }
