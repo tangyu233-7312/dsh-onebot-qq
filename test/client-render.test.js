@@ -43,6 +43,30 @@ test('总览区分主动候选、自由时间和工具耗时', async t => {
   assert.match(textOfNode(tree), /热聊接话.*主动候选已拦截.*自由时间缓冲.*QQ 工具 2 次.*54 ms.*失败 1/)
 })
 
+test('总览首屏和人格与语气的人设版本共用切换入口，预览前不修改人设', async t => {
+  const schema = await bootSchema(t)
+  const status = { health: { selfNickname: '昵称示例' }, persona: { current: '甲', personas: [{ name: '甲' }, { name: '乙' }] } }
+  for (const tab of ['overview', 'group:人设与语气']) {
+    const view = renderClientPage({ tab, schema, status })
+    const header = findElement(view.renderShell(), n => n.type === 'header')
+    assert.doesNotMatch(textOfNode(header), /QQ 控制台|昵称示例|甲/)
+    assert.match(textOfNode(view.tree), tab === 'overview' ? /当前人格 甲 切换人格.*今日入站/ : /人格与语气.*人设版本.*当前人格 甲 切换人格.*同一会话隔几轮重读人设/)
+    const button = pattern => findElement(view.tree, n => n.type === 'button' && pattern.test(textOfNode(n)))
+    button(/^切换人格$/).props.onClick()
+    assert.match(textOfNode(view.rerender()), /甲（使用中）.*乙/)
+    assert.equal(view.requests.length, 0)
+    await button(/^乙$/).props.onClick()
+    assert.deepEqual(view.requests.map(r => r.slice(1)), [['persona', { op: 'preview', name: '乙' }]])
+    if (tab !== 'overview') {
+      button(/人设版本（收起）/).props.onClick()
+      assert.doesNotMatch(textOfNode(view.rerender()), /当前人格|切换人格|使用中/)
+    }
+  }
+  const empty = renderClientPage({ tab: 'overview', schema, status: { persona: { personas: [] } } })
+  assert.match(textOfNode(empty.tree), /暂无可用的人设版本/)
+  assert.equal(findElement(empty.tree, n => n.type === 'button' && textOfNode(n) === '切换人格').props.disabled, true)
+})
+
 test('自由时间页展示本次活动和剩余额度，确认后只结束选中的活动', async t => {
   const schema = await bootSchema(t)
   const status = { freeTime: { active: [{ chatKey: 'group:20001', epoch: 'current', startedAt: 1, expiresAt: 60001,

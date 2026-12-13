@@ -472,8 +472,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       {
         id: 'persona', label: '人设', required: true, ok: Boolean(persona?.current),
         hint: persona?.current
-          ? `当前人设：${persona.current}（安装时已自动投递「蓝色大肥鱼」；想换人设见安装说明）`
-          : '安装时已自动投递「蓝色大肥鱼」；若缺失可重启插件，或按安装说明自己放人设文件',
+          ? '已设置'
+          : '在总览的「切换人格」中选择版本。若列表为空，请先将人设文件放入人设库。',
       },
       {
         id: 'imagegen', label: '生图（可选）', required: false, ok: Boolean(imagegen?.configured),
