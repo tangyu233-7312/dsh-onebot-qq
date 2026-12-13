@@ -1,5 +1,6 @@
 import { createAwakeCoordinator } from './awake-coordinator.js'
 import { beginAwakeInputState, buildAwakePrompt } from './awake-input.js'
+import { createAwakeActivity } from './awake-activity.js'
 
 const FREE_TIME = '自由时间已开启。可以随兴趣观察、翻群、阅读、观看、唱歌、创作或发话，没有必须完成的任务或汇报。'
   + 'QQ发送工具不会结束自由时间；想歇一会用wait_for_events等待消息或自己指定的时间。环境消息不必逐条回应。'
@@ -12,7 +13,10 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   const finishes = new Map()
   const liveAgents = new Map()
   const ended = new Set()
+  const activity = createAwakeActivity()
   const coordinator = createAwakeCoordinator({ dataDir: kernel.dataDir, log,
+    onFinish: activity.finish,
+    onExpire: sid => kernel.dsh.cancel(sid, 'expired'),
     submitBatch: async (events, meta) => {
       const context = coordinator.state(meta.sessionId)
       if (!context) throw new Error('自由时间状态已失效')
@@ -33,6 +37,10 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
         if (!prepared.length) return { ok: true, skipped: true }
         kernel.shared.personaRefresh?.prepareSession(meta.sessionId, prepared.at(-1))
         const text = buildAwakePrompt(prepared, { chatKey: meta.chatKey, batchId: meta.batchId })
+        // Preparation may span the deadline before the timer gets a chance to run.
+        if (!coordinator.isActive(meta.sessionId) || coordinator.epoch(meta.sessionId) !== meta.epoch || !enabled(meta.chatKey)) {
+          throw new DOMException('自由时间已结束', 'AbortError')
+        }
         await admit(prepared, meta, text)
         tx.commit()
         return { ok: true }
@@ -45,7 +53,7 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   })
 
   const current = turn => Boolean(turn && coordinator.isActive(turn.sessionId)
-    && coordinator.epoch(turn.sessionId) === turn.awakeEpoch)
+    && coordinator.epoch(turn.sessionId) === turn.awakeEpoch && enabled(turn.chatKey))
 
   function observeInput(turn, events) {
     const context = coordinator.state(turn.sessionId)
@@ -87,8 +95,11 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     return action
   }
 
-  async function start(turn, exec) {
-    if (!enabled() || config().enabled === false) return { ok: false, reason: '自由时间已关闭' }
+  async function start(turn, exec, { minutes } = {}) {
+    if (!enabled(turn?.chatKey) || config().enabled === false) return { ok: false, reason: '本会话的自由时间已关闭' }
+    if (minutes != null && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) {
+      return { ok: false, reason: 'minutes 应为 1 至 1440 的整数，留空表示不限时' }
+    }
     if (!turn?.chatKey || turn.alarmId || kernel.scopedSessions.has(turn.sessionId)
       || kernel.maintSessionIds.has(turn.sessionId)) return { ok: false, reason: '只能在普通QQ聊天会话开启' }
     const agent = exec?.agent
@@ -96,11 +107,12 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     if (presets?.composedPreset && agent?.ctx && presets.composedPreset(agent.ctx) !== 'qq-chat') {
       return { ok: false, reason: '自由时间只提供给qq-chat预设' }
     }
-    const snapshot = coordinator.start({ chatKey: turn.chatKey, sessionId: turn.sessionId, turn })
+    const snapshot = coordinator.start({ chatKey: turn.chatKey, sessionId: turn.sessionId, turn, minutes })
     ended.delete(turn.sessionId)
     if (agent) liveAgents.set(turn.sessionId, agent)
     // Switching collection is synchronous; drain old admission before reporting activation.
     await state.serialize(turn.chatKey, async () => {})
+    if (!current(turn)) return { ok: false, reason: '这段自由时间已结束' }
     coordinator.bindTurn(kernel.turnBySession.get(turn.sessionId))
     const context = coordinator.state(turn.sessionId)
     if (!context.inputState) {
@@ -113,7 +125,18 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     }
     if (turn._awakeSourceEvents) { observeInput(turn, turn._awakeSourceEvents); delete turn._awakeSourceEvents }
     retain(turn.sessionId)
-    return { ok: true, epoch: snapshot.epoch, note: FREE_TIME }
+    return { ok: true, epoch: snapshot.epoch, expiresAt: snapshot.expiresAt, note: FREE_TIME }
+  }
+
+  async function stopActivity(chatKey, epoch) {
+    const row = coordinator.snapshot(chatKey)
+    if (!row?.active || row.chatKey !== chatKey || row.epoch !== epoch || !coordinator.isActive(row.sessionId)) {
+      return { ok: false, error: '这段自由时间已结束或已更新' }
+    }
+    if (kernel.dsh.sessions.get(chatKey) !== row.sessionId) return { ok: false, error: '原聊天绑定已变化' }
+    const cancelled = await kernel.dsh.cancel(row.sessionId, 'owner')
+    return cancelled ? { ok: true, message: '已结束本会话的自由时间' }
+      : { ok: false, error: '本地已停止接收，宿主未确认中止' }
   }
 
   async function wait(turn, args = {}, exec) {
@@ -207,6 +230,8 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   }
 
   return { ...coordinator, start, wait, current, observeInput, toolTurn, postExecute, stopping, sessionEvent, stream,
+    stopActivity, trackTool: activity.trackTool,
+    dashboard: () => activity.dashboard(coordinator.snapshot(), kernel.shared.freeTime.snapshot()),
     cancel, close: () => coordinator.close(),
     capture: ev => coordinator.capture(ev, { normalWake: ev._scratch?.awakeNormalWake ?? (ev.wake?.kind === 'awake' ? null : ev.wake) }),
     onConsumed: turn => {

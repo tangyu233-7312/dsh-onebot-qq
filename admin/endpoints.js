@@ -843,6 +843,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       },
       groupList,
       recentReplies: kernel.replyTrace?.snapshot() || [],
+      freeTime: kernel.awake?.dashboard?.(),
       persona,
       linesPool,
       wake,
@@ -1424,6 +1425,10 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       }
     }
 
+    if (id === 'stop-awake') {
+      if (!kernel.awake?.stopActivity) return { ok: false, error: '自由时间服务不可用' }
+      return kernel.awake.stopActivity(toStr(payload.chat), toStr(payload.epoch))
+    }
     if (id === 'reset-session') {
       const chat = toStr(payload.chat)
       if (!/^(group|private):\d{1,12}$/.test(chat)) {

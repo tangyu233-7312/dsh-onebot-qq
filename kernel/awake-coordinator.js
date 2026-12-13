@@ -72,7 +72,7 @@ function unpackEvent(record) {
 /** The coordinator owns collection, never the model loop or the host's inbox. */
 export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
   submitBatch = async () => { throw new Error('持续会话提交入口不可用') },
-  replay = async () => {}, maxBatch = 20, maxChars = 12000 } = {}) {
+  replay = async () => {}, onExpire, onFinish, maxBatch = 20, maxChars = 12000 } = {}) {
   if (!dataDir) throw new Error('持续会话需要实例数据目录')
   const root = path.join(path.resolve(dataDir), 'awake')
   const bySession = new Map()
@@ -91,7 +91,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
   function persist(entry) {
     writeJsonFileSync(path.join(entry.directory, 'state.json'), {
       version: 1, epoch: entry.epoch, chatKey: entry.chatKey, sessionId: entry.sessionId,
-      startedAt: entry.startedAt, active: entry.active, reason: entry.reason || '',
+      startedAt: entry.startedAt, expiresAt: entry.expiresAt, active: entry.active, reason: entry.reason || '',
       head: entry.head, tail: entry.tail, queued: entry.queued,
       admitted: entry.admitted, consumed: entry.consumed,
     }, { mode: 0o600 })
@@ -109,9 +109,11 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
 
   function snapshot(value) {
     const entries = value == null ? [...bySession.values()] : [find(value)].filter(Boolean)
+    const at = now()
     const rows = entries.map(entry => ({
       chatKey: entry.chatKey, sessionId: entry.sessionId, epoch: entry.epoch,
-      active: entry.active, waiting: entry.waiters.size > 0, startedAt: entry.startedAt,
+      active: entry.active, waiting: entry.waiters.size > 0, startedAt: entry.startedAt, expiresAt: entry.expiresAt,
+      remainingMinutes: entry.expiresAt == null ? null : Math.max(0, Math.ceil((entry.expiresAt - at) / 60000)),
       queued: entry.queued, admitted: entry.admitted, consumed: entry.consumed,
       pendingRequestIds: [...entry.inflight.keys()],
       reason: entry.reason || '',
@@ -119,11 +121,26 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     return value == null ? rows : rows[0] || null
   }
 
-  function start({ chatKey, sessionId, turn } = {}) {
+  // Check the clock on use as well: a busy event loop can run the expiry timer late.
+  function active(entry) {
+    if (stopped || !entry?.active) return false
+    if (entry.expiresAt == null || now() < entry.expiresAt) return true
+    const stop = onExpire ? onExpire(entry.sessionId) : finish(entry.sessionId, { reason: 'expired' })
+    void Promise.resolve(stop).catch(error => log.warn?.('[自由时间] 到期清理失败：' + error.message))
+    return false
+  }
+
+  function scheduleExpiry(entry) {
+    if (entry.expiresAt == null || !active(entry)) return
+    entry.timer = setTimeout(() => scheduleExpiry(entry), Math.max(1, entry.expiresAt - now()))
+    entry.timer.unref?.()
+  }
+
+  function start({ chatKey, sessionId, turn, minutes } = {}) {
     if (stopped) throw new Error('持续会话协调器已关闭')
     if (!chatPattern.test(String(chatKey)) || !sessionId) throw new Error('无法识别持续会话身份')
     const current = byChat.get(String(chatKey))
-    if (current?.active) {
+    if (active(current)) {
       if (current.sessionId !== String(sessionId)) throw new Error('当前聊天已绑定其他持续会话')
       if (turn) bindTurn(turn)
       return snapshot(sessionId)
@@ -133,9 +150,11 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     const epoch = crypto.randomUUID()
     const directory = path.join(root, digest(chatKey).slice(0, 20), epoch)
     fs.mkdirSync(path.join(directory, 'seen'), { recursive: true, mode: 0o700 })
+    const startedAt = now()
     const entry = {
       chatKey: String(chatKey), sessionId: String(sessionId), epoch, directory,
-      startedAt: now(), active: true, reason: '', head: 1, tail: 0, queued: 0,
+      startedAt, expiresAt: minutes == null ? null : startedAt + minutes * 60000,
+      active: true, reason: '', head: 1, tail: 0, queued: 0,
       admitted: 0, consumed: 0, tailTask: Promise.resolve(), waiters: new Set(),
       abort: new AbortController(), pendingBatch: null, lastStep: null,
       inflight: new Map(), context: Object.create(null), ended: false,
@@ -143,6 +162,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     persist(entry)
     bySession.set(entry.sessionId, entry)
     byChat.set(entry.chatKey, entry)
+    scheduleExpiry(entry)
     if (turn) bindTurn(turn)
     log.info?.(`[自由时间] 开启 ${entry.chatKey}`)
     return snapshot(sessionId)
@@ -150,7 +170,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
 
   function capture(ev, { normalWake = ev?.wake } = {}) {
     const entry = byChat.get(String(ev?.chatKey || ''))
-    if (stopped || !entry?.active || ev?.stopped) return false
+    if (!active(entry) || ev?.stopped) return false
     const sequence = entry.tail + 1
     const identity = ev.messageId == null ? crypto.randomUUID() : String(ev.messageId)
     const marker = path.join(entry.directory, 'seen', digest(identity))
@@ -208,9 +228,9 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
 
   function flush(sessionId, { step, signal } = {}) {
     const entry = find(sessionId)
-    if (!entry?.active || stopped) return Promise.resolve({ ok: false, reason: 'inactive', count: 0 })
+    if (!active(entry)) return Promise.resolve({ ok: false, reason: 'inactive', count: 0 })
     return serial(entry, async () => {
-      if (!entry.active || stopped) return { ok: false, reason: 'inactive', count: 0 }
+      if (!active(entry)) return { ok: false, reason: 'inactive', count: 0 }
       if (signal?.aborted || entry.abort.signal.aborted) throw abortError()
       const stepKey = step == null ? null : String(step)
       if (stepKey != null && entry.lastStep === stepKey) return { ok: true, reason: 'step-delivered', count: 0 }
@@ -266,7 +286,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
 
   async function wait(sessionId, { signal, timeoutMs, until, step } = {}) {
     const entry = find(sessionId)
-    if (stopped || !entry?.active) return { ok: false, reason: 'inactive', count: 0 }
+    if (!active(entry)) return { ok: false, reason: 'inactive', count: 0 }
     if (signal?.aborted || entry.abort.signal.aborted) throw abortError()
     // A sibling tool already supplied the next step; waiting here would keep that step from starting.
     if (step != null && entry.lastStep === String(step)) return { ok: true, reason: 'step-delivered', count: 0 }
@@ -297,7 +317,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
         else if (entry.queued) done('message')
       })
     }
-    if (!entry.active) return { ok: false, reason: entry.reason || 'inactive', count: 0 }
+    if (!active(entry)) return { ok: false, reason: entry.reason || 'inactive', count: 0 }
     if (!entry.queued) return { ok: true, reason, count: 0 }
     return { ...await flush(sessionId, { step, signal }), reason }
   }
@@ -348,9 +368,11 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     if (entry.active) {
       entry.active = false
       entry.reason = reason
+      clearTimeout(entry.timer)
       entry.abort.abort()
       signalWaiters(entry, reason)
       if (byChat.get(entry.chatKey) === entry) byChat.delete(entry.chatKey)
+      onFinish?.(entry, reason)
       persist(entry)
       log.info?.(`[自由时间] 关闭 ${entry.chatKey}（${reason}）`)
     }
@@ -415,7 +437,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
   return {
     start, capture, flush, wait, finish, turnEnd, acknowledge, discardAdmission,
     cancel: sessionId => finish(sessionId, { reason: 'cancelled' }), close, snapshot, bindTurn,
-    isActive: value => !stopped && !!find(value)?.active,
+    isActive: value => active(find(value)),
     isWaiting: value => !!find(value)?.waiters.size,
     epoch: value => find(value)?.epoch || '',
     state: value => find(value)?.context || null,

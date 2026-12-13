@@ -55,7 +55,9 @@ test('分群 RPC 热应用并移除继承项；只收紧主动权限，不阻断
   assert.equal(kernel.raw.groupBehavior, undefined)
   assert.equal(kernel.pacing.groupProactiveAllowed(GROUP_ID, 'silence'), true)
   const status = await kernel.handleAdminRpc('status')
-  assert.deepEqual(status.groupList.find(g => g.id === String(GROUP_ID)).behavior, { proactive: 'inherit', historyImages: 'inherit' })
+  assert.deepEqual(status.groupList.find(g => g.id === String(GROUP_ID)).behavior, {
+    proactive: 'inherit', historyImages: 'inherit', freeTime: 'inherit',
+  })
   await kernel.handleAdminRpc('group', { kind: 'ignore', op: 'add', group_id: GROUP_ID })
   assert.equal(kernel.pacing.groupProactiveAllowed(GROUP_ID, 'silence'), false)
   assert.equal(kernel.pacing.groupProactiveAllowed(OTHER_GROUP, 'silence'), true)

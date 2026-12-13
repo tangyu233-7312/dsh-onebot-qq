@@ -450,12 +450,15 @@ export async function apply(ctx, bundleConfig = {}) {
   }
   let awake
   const freeTimeConfig = () => discovered.find(entry => entry.id === 'free-time')?.cfg || {}
-  const freeTimeEnabled = () => runtime.plugins?.['free-time'] !== false && freeTimeConfig().enabled !== false
+  const freeTimeEnabled = chatKey => runtime.plugins?.['free-time'] !== false && freeTimeConfig().enabled !== false
+    && (!chatKey?.startsWith('group:') || groupBehavior(chatKey.slice(6)).freeTime !== 'off')
   kernel.shared.freeTime = createFreeTimeBudget({ file: path.join(dataDir, 'state', 'free-time-budget.json'),
     config: freeTimeConfig, active: turn => awake?.current(turn) === true })
   kernel.shared.awake = {
     start: (...args) => awake.start(...args), wait: (...args) => awake.wait(...args),
     isActive: key => awake?.isActive(key) === true,
+    status: chatKey => awake.snapshot(chatKey),
+    stop: (chatKey, epoch) => awake.stopActivity(chatKey, epoch),
   }
   const mediaCfg = discovered.find((entry) => entry.id === 'media-context')?.cfg || {}
   const mediaConfig = () => ({ ...mediaCfg, enabled: runtime.plugins?.['media-context'] !== false && mediaCfg.enabled !== false })
@@ -1226,7 +1229,8 @@ export async function apply(ctx, bundleConfig = {}) {
               }
             }
             const execute = () => turnStore.run(turnCtx, () => def.execute(callArgs, exec))
-            const value = toolName === 'wait_for_events' ? await execute() : await replyTrace.runTool(turnCtx?._traceIds, execute)
+            const value = toolName === 'wait_for_events' ? await execute() : await replyTrace.runTool(turnCtx?._traceIds,
+              () => turnCtx?.awakeEpoch ? awake.trackTool(turnCtx, toolName, execute) : execute())
             return videoImages ? admitVideoToolImages(value, child.get('attachments'), log) : value
           },
         }))
@@ -1661,8 +1665,8 @@ export async function apply(ctx, bundleConfig = {}) {
     }
   }, { order: 10000, pluginId: 'kernel:awake' })
   const originalCancel = dsh.cancel
-  dsh.cancel = async sid => {
-    const cleanup = awake.cancel(sid)
+  dsh.cancel = async (sid, reason) => {
+    const cleanup = awake.cancel(sid, reason)
     const [, cancelled] = await Promise.all([cleanup, originalCancel(sid)])
     return cancelled
   }
@@ -1678,7 +1682,7 @@ export async function apply(ctx, bundleConfig = {}) {
   ctx.on('session/event', (session, event) => awake.sessionEvent(session, event))
   ctx.on('agent/pre-step', async (payload, next) => {
     const sid = String(payload.agent?.session?.id || '')
-    if (awake.isActive(sid) && !freeTimeEnabled()) await awake.cancel(sid, 'disabled')
+    if (awake.isActive(sid) && !freeTimeEnabled(awake.snapshot(sid).chatKey)) await dsh.cancel(sid, 'disabled')
     return next()
   })
 
@@ -2042,12 +2046,8 @@ export async function apply(ctx, bundleConfig = {}) {
     mediaCache.scheduleCleanup()
     refreshKeywordTable()
     refreshPluginDefs()
-    if (!freeTimeEnabled()) {
-      for (const row of awake.snapshot()) if (row.active) {
-        const cleanup = awake.cancel(row.sessionId, 'disabled')
-        await Promise.all([cleanup, originalCancel(row.sessionId)])
-      }
-    }
+    await Promise.all(awake.snapshot().filter(row => row.active && !freeTimeEnabled(row.chatKey))
+      .map(row => dsh.cancel(row.sessionId, 'disabled')))
     pacing.apply(runtime.pacing)
     conversation.clear()
     deliver.configure({

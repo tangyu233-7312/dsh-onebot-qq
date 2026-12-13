@@ -37,14 +37,26 @@ test('自由时间额度跨会话共用、重开不刷新、重启保留，滚�
 test('小时与24小时额度同时生效，短窗口恢复不能绕过全天总量', t => {
   const f = setup(t, { imagePerHour: 2, imagePerDay: 3 })
   const budget = f.create(), turn = { awakeEpoch: 'a' }
+  const display = b => b.snapshot().resources.find(row => row.kind === 'image').limits
+  assert.deepEqual(display(budget).map(row => row.remaining), [2, 3])
+  assert.equal(fs.existsSync(f.file), false)
   assert.equal(budget.claim(turn, 'image').ok, true)
   assert.equal(budget.claim(turn, 'image').ok, true)
   assert.equal(budget.claim(turn, 'image').retryAfterMs, 3600000)
+  const original = fs.readFileSync(f.file, 'utf8')
+  assert.equal(display(f.create())[0].retryAt, f.now + 3600000)
+  assert.deepEqual(display(budget).map(row => row.remaining), [0, 1])
+  assert.equal(fs.readFileSync(f.file, 'utf8'), original)
   f.advance(3600000)
+  assert.deepEqual(display(budget).map(row => row.remaining), [2, 1])
   assert.equal(budget.claim(turn, 'image').ok, true)
   const full = budget.claim(turn, 'image')
   assert.equal(full.blocked, true)
   assert.equal(full.retryAfterMs, 86400000 - 3600000)
+  assert.equal(display(budget)[1].retryAt, full.retryAt)
+  f.config.imagePerHour = 0
+  assert.equal(display(budget)[0].cap, 0)
+  f.config.imagePerHour = 2
   f.advance(86400000 - 3600000)
   assert.equal(budget.claim(turn, 'image').ok, true)
 })
@@ -98,6 +110,8 @@ test('额度账本损坏只关闭自由时间能力，不抛异常也不覆盖�
     fs.writeFileSync(f.file, original)
     const budget = f.create()
     assert.equal(budget.status().unavailable, true)
+    assert.equal(budget.snapshot().unavailable, true)
+    assert.equal(budget.snapshot().resources, undefined)
     assert.equal(budget.active({ awakeEpoch: 'a' }), true)
     assert.equal(budget.claim({ awakeEpoch: 'a' }, 'sticker').unavailable, true)
     assert.equal(fs.readFileSync(f.file, 'utf8'), original)

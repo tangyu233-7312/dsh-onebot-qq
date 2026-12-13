@@ -1,6 +1,7 @@
 export const GROUP_BEHAVIOR = Object.freeze({
   proactive: Object.freeze(['inherit', 'topic', 'off']),
   historyImages: Object.freeze(['inherit', 'off']),
+  freeTime: Object.freeze(['inherit', 'off']),
 })
 
 export function groupBehaviorOf(profiles, groupId) {

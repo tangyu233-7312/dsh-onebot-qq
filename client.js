@@ -209,7 +209,7 @@ window.__ModuleLoader__.load({
 				return h('span', { key: 'nw', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } }, [
 					h('input', {
 						// key 带 c.value：保存成功后 schema 回读新值 → 输入框重挂载，显示的是**归一化后的真值**
-						key: `v:${c.value}`, type: 'number', style: S.input, defaultValue: c.value, min: c.min, max: c.max, step: c.step, disabled: busy,
+						key: `v:${c.value}`, type: 'number', 'aria-label': c.label, style: S.input, defaultValue: c.value, min: c.min, max: c.max, step: c.step, disabled: busy,
 						onBlur: (e) => {
 							const raw = String(e.target.value ?? '').trim()
 							const v = Number(raw)
@@ -407,6 +407,7 @@ window.__ModuleLoader__.load({
 			return h('div', null, [
 				GROUP_NOTES[group] ? h('div', { key: 'note', style: S.msg }, GROUP_NOTES[group]) : null,
 				extraHead,
+				group === '自由时间' ? h(FreeTimePanel, { key: 'activity', ...api }) : null,
 				// 「群聊」页：群卡片（自定义交互）放在控件前面；「空间日记（看自己）」页：看自己那块放最后
 				group === '群聊' ? h(GroupCardsBody, { key: 'cards', ...api, group }) : null,
 				h(SwitchGroup, Object.assign({}, api, {
@@ -489,6 +490,53 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		function FreeTimePanel({ status, run, busy, call, setConfirmBox }) {
+			const dashboard = status.freeTime
+			if (!dashboard) return h('p', { style: S.msg }, '自由时间状态暂不可用')
+			const { active, history, budget } = dashboard
+			const resources = { sticker: '表情', tts: '语音', image: '生图', video: '视频', sing: '唱歌', qzone: '空间' }
+			const results = { final: '正常结束', error: '异常中止', expired: '到期', owner: '主人结束', cancelled: '已取消',
+				disabled: '已停用', reset: '会话已重置', 'turn-end': '回合结束', accepted: '已接单', completed: '工具完成', failed: '工具失败' }
+			const clock = at => new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+			const chat = key => {
+				const [kind, id] = key.split(':')
+				const group = kind === 'group' && status.groupList?.find(item => item.id === id)
+				return kind === 'group' ? `${group?.name || '群聊'} (${id})` : `私聊 ${id}`
+			}
+			const divider = { borderTop: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 9 }
+			const stop = row => setConfirmBox({ title: '结束这段自由时间？', lines: [chat(row.chatKey), `开始于 ${clock(row.startedAt)}`],
+				okLabel: '确认结束', onOk: () => run('结束自由时间', () => call('action', { id: 'stop-awake', chat: row.chatKey, epoch: row.epoch })) })
+			return h('section', { 'aria-label': '自由时间活动', style: { marginBottom: 16, fontVariantNumeric: 'tabular-nums' } }, [
+				h('div', { key: 'title', style: S.title }, `当前活动 (${active.length})`),
+				!active.length && h('div', { key: 'idle', style: S.msg }, '当前没有进行中的自由时间'),
+				...active.map(row => h('div', { key: row.epoch, style: { ...divider, ...S.row, paddingBlock: 9 } }, [
+					h('div', { key: 'chat', style: { flex: '1 1 220px', minWidth: 0 } }, [
+						h('strong', { key: 'name' }, chat(row.chatKey)),
+						h('span', { key: 'state', style: { ...S.chip, marginLeft: 8 } }, row.activity),
+						h('div', { key: 'time', style: S.msg }, `${clock(row.startedAt)} 开始 · ${row.expiresAt == null ? '不限时' : `${clock(row.expiresAt)} 到期 · 剩余 ${row.remainingMinutes} 分钟`}`),
+						h('div', { key: 'queue', style: S.msg }, `缓冲 ${row.queued} · 宿主接收 ${row.admitted} · 已读取 ${row.consumed}`),
+					]),
+					h('button', { key: 'stop', style: S.btn, disabled: busy, onClick: () => stop(row) }, '结束活动'),
+				])),
+				h('div', { key: 'quota', style: { ...S.title, marginTop: 16 } }, '全实例共享额度 · 剩余 / 上限'),
+				budget?.ok ? h('div', { key: 'limits', style: { display: 'grid', gap: '0 18px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' } },
+					budget.resources.map(({ kind, limits }) => h('div', { key: kind, style: divider }, [
+						h('strong', { key: 'label', style: { fontSize: 13 } }, resources[kind]),
+						...limits.map(limit => h('div', { key: limit.span, style: { ...S.row, ...S.msg, justifyContent: 'space-between' } }, [
+							h('span', { key: 'window' }, limit.span === 60000 ? '每分钟' : limit.span === 3600000 ? '每小时' : '24 小时'),
+							h('span', { key: 'left' }, limit.cap ? `${limit.remaining} / ${limit.cap}` : '额度已关闭'),
+						])),
+						limits.every(limit => limit.cap) && limits.some(limit => limit.retryAt) && h('div', { key: 'retry', style: S.msg },
+							`${clock(Math.max(...limits.map(limit => limit.retryAt || 0)))} 恢复可用额度`),
+					]))) : h('div', { key: 'error', role: 'alert', style: S.msg }, budget?.reason || '额度暂不可用'),
+				h('details', { key: 'history', style: divider }, [
+					h('summary', { key: 'head', style: { ...S.title, cursor: 'pointer' } }, `最近活动 (${history.length})`),
+					...history.map((row, index) => h('div', { key: index, style: { ...S.msg, paddingBlock: 4 } },
+						`${clock(row.at)} · ${chat(row.chatKey)} · ${row.action} · ${results[row.result] || '已结束'}`)),
+				]),
+			])
+		}
+
 		function TabOverview(props) {
 			const { schema, status, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = props
 			const health = status.health || {}
@@ -546,8 +594,8 @@ window.__ModuleLoader__.load({
 					...onboarding.map((it) => h('div', { style: S.row, key: it.id }, [
 						h('span', { style: S.badge(!!it.ok), key: 'b' }, it.ok ? '✅' : '❌'),
 						h('span', { style: Object.assign({}, S.label, { fontWeight: it.ok ? 400 : 600 }), key: 'l' },
-							`${it.label || it.id}${it.required === false ? '（可选）' : ''}`),
-						h('span', { style: Object.assign({}, S.msg, { flex: '0 0 auto', opacity: .7 }), key: 'h' }, it.hint || ''),
+							`${it.label || it.id}${it.required === false && !it.label?.endsWith('（可选）') ? '（可选）' : ''}`),
+						h('span', { style: { ...S.msg, maxWidth: '100%', overflowWrap: 'anywhere', opacity: .7 }, key: 'h' }, it.hint || ''),
 						(WIZARD_ACTIONS[it.id] && !it.ok)
 							? h('button', {
 								key: 'a', style: S.btn, disabled: busy, title: it.hint || '',
@@ -823,6 +871,7 @@ window.__ModuleLoader__.load({
 							grp.behavior ? h('div', { style: S.row, key: 'behavior' }, [
 								behaviorSelect(grp, 'proactive', '主动接话档位', [['inherit', '跟随全局'], ['topic', '仅热聊接话'], ['off', '不主动接话']]),
 								behaviorSelect(grp, 'historyImages', '历史看图', [['inherit', '跟随全局'], ['off', '关闭']]),
+								behaviorSelect(grp, 'freeTime', '自由时间', [['inherit', '跟随全局'], ['off', '关闭']]),
 							]) : null,
 							h('div', { style: S.row, key: 'al' }, [
 								h('span', { key: 'l', style: S.flabel, title: '留空＝群里谁叫都理；填了人＝只有名单里的人叫得动' }, grp.allowlist.length ? '白名单（只有他们能叫）' : '白名单（空＝谁都能叫）'),

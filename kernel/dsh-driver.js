@@ -356,8 +356,8 @@ export function createDshDriver(opts) {
   // ── 取消 / 改名 / 归档 ──────────────────────────────────────
   async function cancel(sessionId) {
     try {
-      await ctx.sessionController.cancel({ sessionId })
-      return true
+      const result = await ctx.sessionController.cancel({ sessionId })
+      return result !== false && result?.cancelled !== false && result?.ok !== false
     } catch (e) {
       log.warn(`取消会话失败: ${e.message}`)
       return false

@@ -42,6 +42,21 @@ test('总览区分主动候选、自由时间和工具耗时', async t => {
   assert.match(textOfNode(tree), /热聊接话.*主动候选已拦截.*自由时间缓冲.*QQ 工具 2 次.*54 ms.*失败 1/)
 })
 
+test('自由时间页展示本次活动和剩余额度，确认后只结束选中的活动', async t => {
+  const schema = await bootSchema(t)
+  const status = { freeTime: { active: [{ chatKey: 'group:20001', epoch: 'current', startedAt: 1, expiresAt: 60001,
+    activity: '等待消息', remainingMinutes: 1, queued: 1, admitted: 2, consumed: 2 }], history: [],
+    budget: { ok: true, resources: [{ kind: 'image', limits: [{ span: 3600000, cap: 12, remaining: 5 }] }] } } }
+  const view = renderClientPage({ tab: 'group:自由时间', schema, status, click: /^结束活动$/ })
+  assert.match(textOfNode(view.tree), /等待消息.*到期.*剩余 1 分钟.*生图.*5 \/ 12/)
+  assert.equal(view.requests.length, 0)
+  const confirm = findElement(view.renderShell(), n => n.type === 'button' && textOfNode(n) === '确认结束')
+  confirm.props.onClick()
+  assert.deepEqual(view.requests[0].slice(1), ['action', { id: 'stop-awake', chat: 'group:20001', epoch: 'current' }])
+  status.freeTime.budget = { ok: false, reason: '账本不可用' }
+  assert.match(textOfNode(renderClientPage({ tab: 'group:自由时间', schema, status }).tree), /账本不可用/)
+})
+
 test('控制台按用途导航，搜索可直接定位原有表单', async t => {
   const schema = await bootSchema(t)
   const rendered = renderClientPage({ tab: 'overview', schema })

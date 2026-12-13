@@ -22,8 +22,28 @@ export default {
     }
     bot.registerTool('start_awake', {
       description: '开启当前会话的自由时间：持续接收本群或本私聊的合规新消息，可随兴趣翻群、阅读、观看、唱歌、创作、发话或等待。没有必须完成的任务或汇报。QQ发送工具不结束自由时间，只有正常最终正文才结束；需要安静观察时用wait_for_events。',
-      parameters: {},
-      execute: (_args, exec) => ready() || bot.shared.awake.start(bot.currentTurn(), exec),
+      parameters: {
+        minutes: { type: 'number', description: '可选，活动时长 1 至 1440 分钟的整数。例如半小时填 30，两小时填 120。留空不限时，同一活动重复开启不续期。' },
+      },
+      execute: (args, exec) => ready() || bot.shared.awake.start(bot.currentTurn(), exec, args),
+    })
+    bot.registerCommand('awake', {
+      permission: 'master', description: '查看当前聊天的自由时间，/awake stop 结束本次活动',
+      async handler(ev, args = []) {
+        ev.stopped = true
+        ev.stopReason = 'free-time:command'
+        const reply = text => bot.deliver(ev.chatKey, text, { noForward: true })
+        if (ev.sender?.isMaster !== true) return reply('这个命令只有主人能用')
+        if (args.length > 1 || (args.length && args[0] !== 'stop')) return reply('用法：/awake 或 /awake stop')
+        const row = bot.shared.awake.status(ev.chatKey)
+        if (!row?.active) return reply('当前聊天没有进行中的自由时间')
+        if (args[0] === 'stop') {
+          const result = await bot.shared.awake.stop(ev.chatKey, row.epoch)
+          return reply(result.ok ? result.message : result.error)
+        }
+        const limit = row.remainingMinutes == null ? '不限时' : `剩余 ${row.remainingMinutes} 分钟`
+        return reply(`自由时间${row.waiting ? '正在等待消息' : '进行中'}，${limit}，缓冲 ${row.queued} 条`)
+      },
     })
     bot.registerTool('wait_for_events', {
       description: '在自由时间等待当前会话新消息或自己指定的时间。已有新消息立即提供，否则挂起且不空转。可不填时间一直等；未来必须送达的提醒仍用set_alarm。',

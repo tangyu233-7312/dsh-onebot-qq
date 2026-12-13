@@ -28,23 +28,33 @@ export function createFreeTimeBudget({ file, config = () => ({}), active = () =>
   const windows = kind => (Object.hasOwn(DEFAULTS, kind) ? DEFAULTS[kind] : []).map(([key, fallback, span]) => ({
     key, span, cap: Math.max(0, Math.min(10000, Math.floor(Number(config()[key] ?? fallback) || 0))),
   }))
+  function usage(kind, at) {
+    const rows = (state.uses[kind] || []).filter(time => time > at - 86400000).sort((a, b) => a - b)
+    const limits = windows(kind).map(({ cap, span }) => {
+      const recent = rows.filter(time => time > at - span)
+      return { cap, span, remaining: Math.max(0, cap - recent.length),
+        retryAt: cap && recent.length >= cap ? recent[recent.length - cap] + span : null }
+    })
+    return { rows, limits }
+  }
   return {
     status,
+    snapshot() {
+      if (unavailable) return status()
+      const at = now()
+      return { ok: true, resources: Object.keys(DEFAULTS).map(kind => ({ kind, limits: usage(kind, at).limits })) }
+    },
     active: turn => Boolean(turn?.awakeEpoch && active(turn)),
     limit: kind => windows(kind).at(-1)?.cap ?? 0,
     claim(turn, kind) {
       if (!turn?.awakeEpoch || !active(turn)) return { ok: false, reason: '自由时间已结束' }
       if (config().enabled === false) return { ok: false, blocked: true, reason: '自由时间功能已关闭' }
       if (unavailable) return status()
-      const at = now(), rules = windows(kind)
-      if (!rules.length) return { ok: false, reason: '未知自由时间额度' }
-      const rows = (state.uses[kind] || []).filter(time => time > at - 86400000).sort((a, b) => a - b)
-      let retryAfterMs = 0
-      for (const rule of rules) {
-        if (!rule.cap) return { ok: false, blocked: true, reason: '自由时间中的这项能力已关闭' }
-        const recent = rows.filter(time => time > at - rule.span)
-        if (recent.length >= rule.cap) retryAfterMs = Math.max(retryAfterMs, recent[recent.length - rule.cap] + rule.span - at)
-      }
+      if (!Object.hasOwn(DEFAULTS, kind)) return { ok: false, reason: '未知自由时间额度' }
+      const at = now()
+      const { rows, limits } = usage(kind, at)
+      if (limits.some(rule => !rule.cap)) return { ok: false, blocked: true, reason: '自由时间中的这项能力已关闭' }
+      const retryAfterMs = Math.max(at, ...limits.map(rule => rule.retryAt ?? at)) - at
       if (retryAfterMs > 0) return { ok: false, blocked: true, retryAfterMs,
         retryAt: at + retryAfterMs, reason: '这项自由时间额度暂时用完，可以做别的事或等待恢复' }
       const next = { version: 1, uses: { ...state.uses, [kind]: [...rows, at].sort((a, b) => a - b) } }
