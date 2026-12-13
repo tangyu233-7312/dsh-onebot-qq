@@ -29,6 +29,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { PROMPT_TEXT_DEFS } from '../kernel/prompt-texts.js'
+import { defaultConfig } from '../kernel/config-store.js'
+
+const coreDefaults = defaultConfig()
 
 export const SECRET_MASK = '••••••••'
 
@@ -861,6 +864,14 @@ export function readValue(kernel, key, rawConfig = {}) {
   return panelValue(entry, rawConfig, kernel)
 }
 
+/** 仅提供可通过原写入校验的面板单位默认值，连接凭据和路径不做快捷重置。 */
+export function resetValue(entry) {
+  if (!entry || entry.secret || !['int', 'float', 'enum', 'bool'].includes(entry.type)) return undefined
+  const value = entry.kind === 'core' ? panelValue(entry, coreDefaults, {}) : entry.default
+  if (value == null || typeof value === 'object') return undefined
+  try { return coercePanel(entry, value) } catch { return undefined }
+}
+
 /**
  * 写一个白名单键：校验/归一 → 返回该落在 raw 配置的哪个路径、存什么值。
  * **不落盘**（落盘由 admin/store.js 负责，方便先校验后备份）。
@@ -1072,6 +1083,12 @@ function controlView(entry, rawConfig, kernel) {
     if (!String(entry.key).startsWith(`${entry.plugin}.`)) view.mapped = true
   }
   if (entry.secret) view.secret = true
+  const initial = resetValue(entry)
+  if (initial !== undefined && view.value !== initial) view.resetValue = initial
+  if (!entry.secret && getPath(rawConfig, entry.configPath) !== undefined && (entry.default !== undefined || view.helperDefault !== undefined)) {
+    const original = initial ?? view.helperDefault ?? (entry.kind === 'core' ? panelValue(entry, coreDefaults, {}) : entry.default)
+    view.modified = JSON.stringify(view.value) !== JSON.stringify(original)
+  }
   // 进阶项：控制台默认折叠在「高级」按钮里（比如主动接话的语境权重）
   if (entry.advanced) view.advanced = true
   // 具名折叠块：前端据此在同一个标签页里额外渲染一个独立折叠区（如「私聊主动接话」）

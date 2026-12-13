@@ -34,7 +34,7 @@ import { createConfigStore } from './store.js'
 import { runDiagnostics } from './diagnostics.js'
 import {
   ACTIONS, GROUP_PATHS, SECRET_MASK, collectModules, collectSchema, findControl,
-  getPath, pluginDefs, readValue, setPath, writeValue,
+  getPath, pluginDefs, readValue, resetValue, setPath, writeValue,
 } from './schema.js'
 import { hasOps } from '../ops/provider.js'
 import { isForgettable } from '../plugins/long-memory/decay.js'
@@ -953,11 +953,19 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
     const raw = store.read()
     const next = clone(raw)
-    const written = writeValue(kernel, key, payload.value, next)
+    const control = findControl(kernel, key)
+    let value = payload.value
+    if (payload.reset === true) {
+      value = resetValue(control)
+      if (value === undefined) throw new Error('该设置不支持快捷恢复')
+      if (payload.revision !== configRevisionOf() || payload.previous !== readValue(kernel, key, raw)) {
+        throw new Error('配置已变化，请刷新并重新核对')
+      }
+    }
+    const written = writeValue(kernel, key, value, next)
     if (written.unchanged) {
       return { ok: true, key, value: readValue(kernel, key, raw), message: '未修改（秘密字段写回占位符 = 保持原值）' }
     }
-    const control = findControl(kernel, key)
     const isSecret = control?.secret === true
     // 秘密字段（token / API Key）：日志、RPC 返回、控制台消息里都不得出现明文
     const what = isSecret ? `${key} = <已更新>` : `${key} = ${JSON.stringify(written.value)}`

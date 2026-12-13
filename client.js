@@ -1238,19 +1238,37 @@ window.__ModuleLoader__.load({
 		]
 		const categoryOf = tab => NAV.find(entry => entry.groups.includes(tab.label))?.title || '能力'
 
-		function ControlSearch({ query, api }) {
+		function ControlSearch({ query, api, modified }) {
+			const [limit, setLimit] = react.useState(30)
 			const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 			const hits = (api.schema?.controls || []).filter(c => {
-				if (c.type === 'info') return false
+				if (c.type === 'info' || (modified && !c.modified)) return false
 				const terms = [c.label, c.group, c.section, c.key, c.plugin].filter(Boolean).join(' ').toLowerCase()
 				return words.every(word => terms.includes(word))
 			})
+			const format = (c, v) => {
+				if (c.type === 'bool') return v ? '开' : '关'
+				if (c.type === 'enum') return c.options?.find(o => o.value === v)?.label || String(v || '空')
+				return `${v}${c.unit || ''}`
+			}
+			const reset = c => api.setConfirmBox({ title: `恢复「${c.label}」的默认值？`,
+				lines: [[c.group, c.section].filter(Boolean).join(' / '), `当前 ${format(c, c.value)} → 默认 ${format(c, c.resetValue)}`],
+				okLabel: '确认恢复', onOk: () => api.run(`已恢复${c.label}`, () => api.call('set', {
+					key: c.key, reset: true, previous: c.value, revision: api.schema.revision,
+				})),
+			})
 			return h('section', { 'aria-label': '设置搜索结果' }, [
 				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length ? `${hits.length} 项匹配` : '未找到匹配的设置'),
-				...hits.slice(0, 30).map((c, i) => h('div', { key: c.key || i, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6 } }, [
-					h('div', { key: 'in', style: S.group }, [c.group, c.section].filter(Boolean).join(' / ')),
+				...hits.slice(0, limit).map((c, i) => h('div', { key: c.key || i, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6 } }, [
+					h('div', { key: 'in', style: S.group }, [...new Set([c.group, c.section].filter(Boolean))].join(' / ')),
 					ctrlRow(c, api),
+					c.resetValue !== undefined && h('div', { key: 'compare', style: { ...S.row, justifyContent: 'space-between' } }, [
+						h('span', { key: 'values', style: S.msg }, `当前 ${format(c, c.value)} · 默认 ${format(c, c.resetValue)}`),
+						h('button', { key: 'restore', style: S.btn, disabled: api.busy, onClick: () => reset(c),
+							'aria-label': `恢复默认：${c.label}` }, '恢复默认'),
+					]),
 				])),
+				limit < hits.length && h('button', { key: 'more', style: { ...S.btn, marginBlock: 12 }, onClick: () => setLimit(n => n + 30) }, `显示更多（还有 ${hits.length - limit} 项）`),
 			])
 		}
 
@@ -1269,6 +1287,7 @@ window.__ModuleLoader__.load({
 			const [tip, setTip] = useState(null)
 			const [query, setQuery] = useState('')
 			const [nav, setNav] = useState('')
+			const [modified, setModified] = useState(false)
 			const schemaVersion = react.useRef(null)
 			const refreshEpoch = react.useRef(0)
 
@@ -1375,7 +1394,7 @@ window.__ModuleLoader__.load({
 
 			const body = (!schema || !status)
 				? h('div', { style: S.msg, key: 'loading' }, msg || '读取中…')
-				: search ? h(ControlSearch, { key: 'search-results', query: search, api })
+				: search || modified ? h(ControlSearch, { key: `search-${search}-${modified}`, query: search, api, modified })
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
 					: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
 						// 合并后需要「动作按钮 + 自定义交互」的页走专用组件；其余全是通用折叠渲染
@@ -1393,16 +1412,21 @@ window.__ModuleLoader__.load({
 						h('h2', { key: 'name', style: { fontSize: 22, lineHeight: 1.35, margin: 0 } }, status?.health?.selfNickname || status?.persona?.current || 'QQ 机器人'),
 						status?.health?.selfNickname && status?.persona?.current ? h('div', { key: 'persona', style: S.group }, `人设：${status.persona.current}`) : null,
 					]),
-					h('input', { key: 'search', type: 'search', 'aria-label': '搜索设置', placeholder: '搜索设置', value: query || '',
-						onChange: e => setQuery(e.target.value), style: { ...S.input, boxSizing: 'border-box', width: 238, maxWidth: '100%', minHeight: 34 } }),
+					h('div', { key: 'filters', style: { ...S.row, maxWidth: '100%', gap: 10 } }, [
+						h('input', { key: 'search', type: 'search', 'aria-label': '搜索设置', placeholder: '搜索设置', value: query || '',
+							onChange: e => setQuery(e.target.value), style: { ...S.input, boxSizing: 'border-box', width: 216, maxWidth: '100%', minHeight: 34 } }),
+						h('label', { key: 'modified', style: { display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 13 } }, [
+							h('input', { key: 'check', type: 'checkbox', checked: modified, onChange: e => setModified(e.target.checked) }), '仅看已修改',
+						]),
+					]),
 				]),
 				h('nav', { style: S.tabs, key: 'tabs', 'aria-label': '控制台页面' }, ['总览', '聊天', '人格', '能力', '系统'].map(label => {
 					const first = label === '总览' ? TABS[0] : TABS.find(t => t.id !== 'overview' && categoryOf(t) === label)
-					const selected = !search && label === (activeNav || '总览')
+					const selected = !search && !modified && label === (activeNav || '总览')
 					return h('button', { key: label, type: 'button', disabled: !first, 'aria-pressed': selected, style: selected ? S.tabOn : S.tab,
-						onClick: () => { setQuery(''); setNav(label === '总览' ? '' : label); setTab(first.id) } }, label)
+						onClick: () => { setQuery(''); setModified(false); setMsg(''); setNav(label === '总览' ? '' : label); setTab(first.id) } }, label)
 				})),
-				!search && categoryTabs.length > 0 ? h('nav', { style: S.tabs, key: 'details', 'aria-label': activeNav + '设置' }, categoryTabs.map(t => h('button', {
+				!search && !modified && categoryTabs.length > 0 ? h('nav', { style: S.tabs, key: 'details', 'aria-label': activeNav + '设置' }, categoryTabs.map(t => h('button', {
 					key: t.id, type: 'button', 'aria-pressed': curTab.id === t.id, style: curTab.id === t.id ? S.tabOn : S.tab, onClick: () => setTab(t.id),
 				}, t.label))) : null,
 				body,

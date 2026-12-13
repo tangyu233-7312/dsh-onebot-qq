@@ -125,6 +125,38 @@ test('8 端点：schema / status / set / module 正常返回；非法键返回 {
   assert.match(String(bad.error), /白名单/)
 })
 
+test('控制台按面板值恢复单项配置，版本变化和秘密字段不能重置', async t => {
+  const h = await boot(t)
+  const rpc = (endpoint, payload) => h.kernel.handleAdminRpc(endpoint, payload)
+  const first = await rpc('schema')
+  assert.ok(!first.controls.find(c => c.key === 'long-memory.dir').modified)
+  for (const [key, current, expected] of [
+    ['pacing.reply.minGapMs', 12, 8], ['free-time.ttsPerMinute', 7, 6], ['free-time.enabled', false, true],
+  ]) {
+    assert.equal((await rpc('set', { key, value: current })).ok, true)
+    const schema = await rpc('schema')
+    const entry = schema.controls.find(c => c.key === key)
+    assert.equal(entry.modified, true)
+    assert.equal(entry.resetValue, expected)
+    const reset = { key, reset: true, previous: current, revision: schema.revision }
+    assert.equal((await rpc('set', { ...reset, revision: first.revision })).ok, false)
+    assert.equal((await rpc('set', { ...reset, previous: expected })).ok, false)
+    assert.equal((await rpc('set', { ...reset, value: current })).ok, true)
+    const after = (await rpc('schema')).controls.find(c => c.key === key)
+    assert.equal(after.value, expected)
+    assert.equal(after.modified, false)
+    assert.equal(h.kernel.raw.pacing.reply.minGapMs, 480000)
+  }
+  const schema = await rpc('schema')
+  for (const c of schema.controls.filter(c => c.secret)) {
+    assert.equal(c.resetValue, undefined)
+    assert.equal(c.modified, undefined)
+  }
+  for (const key of ['onebot.wsToken', 'long-memory.dir', 'unknown.setting']) {
+    assert.equal((await rpc('set', { key, reset: true, revision: schema.revision })).ok, false)
+  }
+})
+
 test('schema（新手引导）：protocol enum / 模型 suggestions / info 控件 / 4 个可见动作', async (t) => {
   const h = await boot(t)
   const endpoints = createAdminEndpoints({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet(), ops: null })
