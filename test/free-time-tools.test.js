@@ -9,6 +9,7 @@ import imagegen from '../plugins/imagegen/index.js'
 import video from '../plugins/video-wander/index.js'
 import qzone from '../plugins/qzone/index.js'
 import freeTime from '../plugins/free-time/index.js'
+import { waitFor } from './helpers.mjs'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL9WQAAAABJRU5ErkJggg==', 'base64')
@@ -101,8 +102,10 @@ test('普通语音与唱歌按真实回合计数，新回合恢复，旧会话sc
     const args = name === 'speak' ? { text: '测试短句' } : { song: '测试歌曲' }
     assert.equal((await f.tools.get(name).execute(args)).ok, true)
     assert.match((await f.tools.get(name).execute(args)).reason, /这轮已经/)
+    if (name === 'sing') await waitFor(() => f.sent.length === 1, { label: '后台唱歌完成' })
     f.setTurn({ chatKey: f.turn.chatKey, senderQq: 10002, isMaster: false })
     assert.equal((await f.tools.get(name).execute(args)).ok, true)
+    if (name === 'sing') await waitFor(() => f.sent.length === 2, { label: '新回合唱歌完成' })
     assert.equal(f.sent.length, 2)
     f.setTurn({ chatKey: f.turn.chatKey, senderQq: 10002, isMaster: false })
     const parallel = await Promise.all([f.tools.get(name).execute(args), f.tools.get(name).execute(args)])
@@ -120,7 +123,9 @@ test('自由时间语音和唱歌使用共享预算，整轮次数耗尽不阻�
     f.bot.state.get(f.turn.chatKey)._scratch = { 'voice:singCd:10002': Date.now() + 600000 }
     const args = name === 'speak' ? { text: '自由时间短句' } : { song: '测试歌曲' }
     assert.equal((await f.tools.get(name).execute(args)).ok, true)
+    if (name === 'sing') await waitFor(() => f.sent.length === 1, { label: '自由时间首首唱歌完成' })
     assert.equal((await f.tools.get(name).execute(args)).ok, true)
+    if (name === 'sing') await waitFor(() => f.sent.length === 2, { label: '自由时间第二首唱歌完成' })
     const before = requests.length
     assert.equal((await f.tools.get(name).execute(args)).blocked, true)
     assert.equal(requests.length, before, '预算拒绝不能触发合成')

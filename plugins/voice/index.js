@@ -21,6 +21,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cqMedia } from '../../platform/cq-file.js'
 import { createModelCatalog } from './models.js'
+import { createVoiceJobs } from './jobs.js'
+import { sanitizeTaskReason } from './sanitize-task-reason.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
 
 const pexec = promisify(execFile)
@@ -477,6 +479,9 @@ export default {
     const log = bot.log || console
     const ttsOn = () => cfg().ttsEnabled === true
     const singOn = () => cfg().singEnabled === true
+    const requesterOf = turn => Number(turn?.senderQq) > 0
+      ? Number(turn.senderQq) : Number(turn?.voiceRequesterQq) || 0
+    const isMasterQq = qq => Number(qq) > 0 && Number(qq) === Number(bot.core?.adminQq)
     // 路径全部可配；留空时回落「PATH 里的 python」与「<dataDir>/singing-pack」，
     // 不再写死任何一台机器的绝对路径（原版这里硬编码了开发机的 E:/ D:/ 路径）
     //
@@ -515,10 +520,15 @@ export default {
     const remoteTok = () => String(cfg().remoteToken || '').trim()
 
     /** 调网关。返回 { ok, ... } 或 { ok:false, unreachable:true, reason }。永不抛。 */
-    async function remoteCall(pathname, body, { timeoutMs = 180_000 } = {}) {
+    const requestSignal = (signal, timeoutMs) => signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs)
+
+    async function remoteCall(pathname, body, { timeoutMs = 180_000, signal } = {}) {
       const base = remoteCfg()
       if (!base) return { ok: false, unreachable: true, reason: '没配 PC 算力网关地址' }
       try {
+        signal?.throwIfAborted()
         const r = await fetch(base + pathname, {
           method: 'POST',
           headers: {
@@ -526,37 +536,56 @@ export default {
             ...(remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {}),
           },
           body: typeof body === 'string' ? body : JSON.stringify(body),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: requestSignal(signal, timeoutMs),
         })
         const text = await r.text()
         if (!r.ok) {
-          return { ok: false, unreachable: r.status === 401 || r.status === 403, reason: `网关 HTTP ${r.status}：${text.slice(0, 160)}` }
+          return { ok: false, unreachable: r.status === 401 || r.status === 403, uncertain: r.status >= 500,
+            reason: sanitizeTaskReason(`网关 HTTP ${r.status}：${text.slice(0, 160)}`) }
         }
         return JSON.parse(text)
       } catch (e) {
+        if (signal?.aborted) return { ok: false, cancelled: true, reason: '已取消远端任务提交' }
         const why = e?.name === 'TimeoutError' ? '超时' : (e?.cause?.code || e?.code || e?.message || '未知错误')
-        return { ok: false, unreachable: true, reason: `连不上 PC 算力网关（${base}）：${why}` }
+        return { ok: false, unreachable: true, uncertain: true,
+          reason: sanitizeTaskReason(`连不上 PC 算力网关（${base}）：${why}`) }
       }
     }
 
     /** 轮询任务直到完成。PC 那边下载+RVC 要几十秒，所以这里等。 */
-    async function remoteWait(jobId, { timeoutMs = 180_000, intervalMs = 2_000 } = {}) {
+    async function remoteWait(jobId, { timeoutMs = 180_000, intervalMs = 2_000, signal } = {}) {
       const base = remoteCfg()
+      if (!base) return { ok: false, reason: 'PC 算力网关地址未配置' }
       const deadline = Date.now() + timeoutMs
       let last = { ok: false }
       while (Date.now() < deadline) {
+        signal?.throwIfAborted()
         try {
-          const r = await fetch(`${base}/job/${jobId}`, {
+          const r = await fetch(`${base}/job/${encodeURIComponent(jobId)}`, {
             headers: remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {},
-            signal: AbortSignal.timeout(15_000),
+            signal: requestSignal(signal, 15_000),
           })
           last = await r.json()
           if (last && last.state === 'done') return last
+          if (last && ['failed', 'error', 'cancelled', 'not_found', 'expired'].includes(String(last.state).toLowerCase())) {
+            return { ...last, ok: false, reason: last.result?.reason || last.reason || `PC 唱歌任务状态：${last.state}` }
+          }
           if (last && last.ok === false && !last.state) return last   // 明确失败
         } catch (e) {
+          if (signal?.aborted) throw e
           last = { ok: false, reason: `轮询失败：${e?.message || e}` }
         }
-        await new Promise(res => setTimeout(res, intervalMs))
+        await new Promise((resolve, reject) => {
+          const finish = () => { signal?.removeEventListener('abort', abort); resolve() }
+          const abort = () => {
+            clearTimeout(timer)
+            signal?.removeEventListener('abort', abort)
+            reject(signal.reason || new DOMException('已取消', 'AbortError'))
+          }
+          const timer = setTimeout(finish, intervalMs)
+          if (signal?.aborted) abort()
+          else signal?.addEventListener('abort', abort, { once: true })
+        })
       }
       return { ...last, ok: false, reason: '等 PC 出结果超时' }
     }
@@ -564,19 +593,21 @@ export default {
     /** 网关是否在线 —— 结果缓 30 秒，避免每条语音都先探一次。 */
     let remoteHealthAt = 0
     let remoteHealthOk = false
-    async function remoteAlive() {
+    async function remoteAlive({ signal } = {}) {
       const base = remoteCfg()
       if (!base) return false
+      signal?.throwIfAborted()
       if (Date.now() - remoteHealthAt < 30_000) return remoteHealthOk
       remoteHealthAt = Date.now()
       try {
         const r = await fetch(base + '/health', {
           headers: remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {},
-          signal: AbortSignal.timeout(3_000),
+          signal: requestSignal(signal, 3_000),
         })
         remoteHealthOk = r.ok
         return r.ok
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw error
         remoteHealthOk = false
         return false
       }
@@ -623,8 +654,9 @@ export default {
       || String(bot.credentials?.mimoTts || bot.core?.credentials?.mimoTts || '').trim()
 
     /** 音频 → silk → 发出去。 */
-    async function sendAsVoice(target, audioPath, caption = '', { signal, turn, free = false } = {}) {
-      const cancelled = () => signal?.aborted || turn?._finished
+    async function sendAsVoice(target, audioPath, caption = '', { signal, turn, free = false,
+      deferredTask = false, onSending } = {}) {
+      const cancelled = () => signal?.aborted || (!deferredTask && turn?._finished)
         || (free && bot.shared?.freeTime?.active(turn) !== true)
       if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消' }
       const dir = tmp()
@@ -635,11 +667,11 @@ export default {
       let r = null
       const remoteBase = remoteCfg()
       if (remoteBase) {
-        if (!await remoteAlive()) return { ok: false, reason: 'PC 算力网关离线，未转换语音' }
+        if (!await remoteAlive({ signal })) return { ok: false, reason: 'PC 算力网关离线，未转换语音' }
         try {
           const buf = await fsp.readFile(audioPath)
           const resp = await fetch(remoteBase + '/to-silk', {
-            method: 'POST', body: buf, signal: AbortSignal.timeout(120_000),
+            method: 'POST', body: buf, signal: requestSignal(signal, 120_000),
             headers: {
               'Content-Type': 'application/octet-stream',
               ...(remoteTok() ? { Authorization: 'Bearer ' + remoteTok() } : {}),
@@ -664,7 +696,10 @@ export default {
       if (!r.ok) return { ok: false, reason: `转语音失败：${r.reason}` }
       try {
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消，未发送' }
-        await bot.sendMedia(target, cqMedia('record', r.silk), caption || '')
+        await bot.sendMedia(target, cqMedia('record', r.silk), caption || '', {
+          ...(turn ? { turnCtx: turn } : {}), ...(deferredTask ? { deferredTask: true } : {}),
+          ...(onSending ? { onSending } : {}),
+        })
         return { ok: true, seconds: r.seconds, bytes: r.bytes }
       } catch (e) {
         return { ok: false, reason: `发送失败：${e.message}` }
@@ -762,38 +797,31 @@ export default {
       }
     }
 
+    async function enqueueRemoteSong(query, { signal } = {}) {
+      if (!await remoteAlive({ signal })) return { ok: false, reason: 'PC 算力网关离线，未开始翻唱' }
+      return remoteCall('/sing-by-name', {
+        query: String(query || ''),
+        ...modelRequest('sing'),
+        proxy: (proxyArg(cfg()) || []).join(' '),
+      }, { timeoutMs: 20_000, signal })
+    }
+
+    async function downloadRemoteSong(jobId, query, { signal } = {}) {
+      const done = await remoteWait(jobId, { timeoutMs: 900_000, signal })
+      if (!done.ok || !done.mp3) throw new Error(done.result?.reason || done.reason || 'PC 没唱出来')
+      const dir = tmp()
+      await fsp.mkdir(dir, { recursive: true })
+      const outMp3 = path.join(dir, `sing-${String(jobId).replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now()}.mp3`)
+      await fsp.writeFile(outMp3, Buffer.from(done.mp3, 'base64'))
+      const meta = done.result || {}
+      notePitchGuard(meta)
+      return { ok: true, audio: outMp3, name: meta.title || String(query || ''),
+        via: 'pc', ms: meta.ms, fromBili: true }
+    }
+
+    /** 未配置 PC 网关时的本机唱歌路径；远端任务由 voiceJobs 单独执行。 */
     async function makeSong(query) {
       const libDir = musicDirOf(cfg(), bot.core)
-
-      // ① 配了 PC 算力网关：搜索 + 下载 + RVC 全交给 PC，NAS 只要成品。
-      //    为什么要这样：NAS 只是转发，没必要为点歌在 NAS 上装 yt-dlp、维护曲库、
-      //    还要把 10MB 的 mp3 传过去再传回来。PC 本来就要跑 RVC，顺手把下载做了。
-      if (remoteCfg() && await remoteAlive()) {
-        const rr = await remoteCall('/sing-by-name', {
-          query: String(query || ''),
-          ...modelRequest('sing'),
-          proxy: (proxyArg(cfg()) || []).join(' '),
-        }, { timeoutMs: 20_000 })
-        if (rr.ok && rr.job) {
-          // 超时给足单首歌的处理时间（下载+RVC 实测约 90 秒），但**必须有上限**——
-          // 不设上限会让群会话一直卡在等待中；冷启动和 GPU 排队也计入等待时间。
-          const done = await remoteWait(rr.job, { timeoutMs: 900_000 })
-          if (done.ok && done.mp3) {
-            const dir2 = tmp()
-            await fsp.mkdir(dir2, { recursive: true })
-            const outMp3 = path.join(dir2, `sing-${Date.now()}.mp3`)
-            await fsp.writeFile(outMp3, Buffer.from(done.mp3, 'base64'))
-            const meta = done.result || {}
-            notePitchGuard(meta)
-            return { ok: true, audio: outMp3, name: meta.title || String(query || ''),
-                     via: 'pc', ms: meta.ms, fromBili: true }
-          }
-          return { ok: false, reason: done.result?.reason || done.reason || 'PC 没唱出来' }
-        }
-        return { ok: false, reason: rr.reason || 'PC 网关没接下任务' }
-      } else if (remoteCfg()) {
-        return { ok: false, reason: 'PC 算力网关离线，未开始翻唱' }
-      }
 
       // ★ BV 号 / B站链接直接下，不走搜索。
       //   真机踩过：群友发「去唱这个歌：BV1qq6ZYNEj3」，模型提炼成歌名「何者」，
@@ -907,6 +935,38 @@ export default {
       return { ok: true, audio: out, name: path.parse(hit.name).name, ms: r.elapsedMs, fromBili: !!hit.fromBili }
     }
 
+    const voiceDataDir = String(bot.core?.dataDir || '').trim()
+      || path.join(os.homedir(), '.dsh', 'dsh-onebot-qq')
+    const voiceJobs = createVoiceJobs({
+      file: path.join(voiceDataDir, 'state', 'voice-jobs.json'),
+      run: async (task, { signal, markSending }) => {
+        const result = await downloadRemoteSong(task.remoteJobId, task.query, { signal })
+        try {
+          const sent = await sendAsVoice(task.chatKey, result.audio, '', {
+            signal, turn: task.turnCtx, free: task.free === true, deferredTask: true, onSending: markSending,
+          })
+          if (!sent.ok) throw new Error(sent.reason || '歌曲未能发送')
+          if (!task.free && !task.masterFree) {
+            const cdMin = Math.max(0, Number(cfg().singCooldownMin ?? 10))
+            if (cdMin > 0) scratchOf(bot, task.chatKey)[`voice:singCd:${task.requesterQq || 'unknown'}`] = Date.now() + cdMin * 60_000
+          }
+          log.info(`[唱歌] 任务 ${task.id}《${result.name}》${sent.seconds}s / ${sent.bytes}B / 转换${result.ms}ms → ${task.chatKey}`)
+        } finally {
+          fsp.unlink(result.audio).catch(() => {})
+        }
+      },
+      onError: (message, task) => {
+        log.warn(`[唱歌] ${message}`)
+        if (!task || task.state !== 'failed' || typeof bot.deliver !== 'function') return
+        try {
+          Promise.resolve(bot.deliver(task.chatKey, `唱歌任务 ${task.id} 失败：${sanitizeTaskReason(task.reason)}`, {
+            turnCtx: task.turnCtx, deferredTask: true, noForward: true,
+          })).catch(error => log.warn(`[唱歌] 失败回执未发送：${error.message}`))
+        } catch (error) { log.warn(`[唱歌] 失败回执未发送：${error.message}`) }
+      },
+    })
+    bot.onDispose?.(() => voiceJobs.close())
+
     // ── 工具 ①：说话 ─────────────────────────────────────────
     bot.registerTool('speak', {
       description: '把一句话念成语音发到当前会话（另发一条，不占正文）。'
@@ -960,6 +1020,8 @@ export default {
       description: '有人点歌（「唱首 X」「来一段 X」）或自由时间里自己想唱时用：从曲库找这首歌，把原唱的人声换成角色音色、'
         + '保留原伴奏，发成语音消息。传歌名即可（可以只说一部分，会自动匹配）。'
         + '**转换要 40~90 秒**，有人等你时可以先说一句准备中；自由时间不要求逐次预告或汇报。'
+        + '配置 PC 算力网关时会立即返回后台任务号并释放本轮；告知用户任务已接单，不要等待或宣称已完成。'
+        + '用户明确要求取消唱歌时调用 cancel_song。'
         + '曲库里没有就如实说没有、并说可以让人把音频丢进曲库，**绝不要谎称唱了，'
         + '也不要用 TTS 念歌词冒充唱歌**。返回 ok:false 时把原因用人话说出来。',
       parameters: {
@@ -973,8 +1035,8 @@ export default {
         const scratch = scratchOf(bot, target)
         const free = bot.shared?.freeTime?.active(turn) === true
         if (exec?.signal?.aborted || turn._finished || (turn.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次唱歌已取消' }
-        const who = Number(turn.senderQq ?? turn.voiceRequesterQq) || 0
-        const masterFree = !free && turn.isMaster === true && cfg().singMasterFree !== false
+        const who = requesterOf(turn)
+        const masterFree = !free && isMasterQq(who) && cfg().singMasterFree !== false
         const cap = Math.max(0, Number(cfg().singPerTurn))
         if (free && cap <= 0) return { ok: false, reason: '配置不允许主动唱歌' }
         const sang = Number(turn.voiceSang) || 0
@@ -993,6 +1055,60 @@ export default {
             return { ok: false, reason: `刚唱过啦，本鱼歇会儿…再等 ${left} 分钟` }
           }
         }
+        if (remoteCfg()) {
+          const query = String(args?.song ?? '')
+          const turnSnapshot = {
+            chatKey: target, sessionId: String(turn.sessionId || ''), senderQq: who,
+            isMaster: isMasterQq(who), isGroup: turn.isGroup === true,
+            groupId: Number(turn.groupId) || (target.startsWith('group:') ? Number(target.slice(6)) : null),
+            subType: String(turn.subType || (target.startsWith('group:') ? 'normal' : 'friend')),
+            wakeKind: String(turn.wakeKind || ''),
+            ...(turn.awakeEpoch ? { awakeEpoch: turn.awakeEpoch } : {}),
+          }
+          const reservation = voiceJobs.reserve({
+            chatKey: target, requesterQq: who, query, turnCtx: turnSnapshot,
+            free, masterFree,
+          })
+          if (!reservation.ok) return reservation
+          if (free) {
+            const budget = bot.shared.freeTime.claim(turn, 'sing')
+            if (!budget.ok) {
+              voiceJobs.failSubmission(reservation.taskId, budget.reason)
+              return budget
+            }
+          }
+          turn.voiceSang = sang + 1
+          const releaseTurnSlot = () => {
+            turn.voiceSang = Math.max(0, (Number(turn.voiceSang) || 0) - 1)
+          }
+          try {
+            const remote = await enqueueRemoteSong(query, { signal: reservation.signal })
+            if (!remote.ok || !remote.job) {
+              if (remote.cancelled) {
+                releaseTurnSlot()
+                return { ok: false, cancelled: true, reason: remote.reason || '远端任务提交已取消' }
+              }
+              const reason = sanitizeTaskReason(remote.reason || 'PC 网关没有返回任务号')
+              const uncertain = remote.uncertain === true || (remote.ok !== false && !remote.job)
+              if (uncertain) voiceJobs.markSubmissionUnknown(reservation.taskId,
+                `PC 是否已接单无法确认；为避免重复计算未自动重试（${reason}）`)
+              else voiceJobs.failSubmission(reservation.taskId, reason)
+              releaseTurnSlot()
+              return { ok: false, ...(uncertain ? { unknown: true, taskId: reservation.taskId } : {}), reason }
+            }
+            if (!voiceJobs.activate(reservation.taskId, remote.job)) {
+              releaseTurnSlot()
+              return { ok: false, cancelled: true, reason: '远端提交期间任务已取消，PC 计算可能仍会继续' }
+            }
+            return { ok: true, accepted: true, taskId: reservation.taskId,
+              message: `唱歌任务已接单，任务号 ${reservation.taskId}；后台完成后会发回原聊天` }
+          } catch (error) {
+            voiceJobs.failSubmission(reservation.taskId, sanitizeTaskReason(error.message))
+            releaseTurnSlot()
+            return { ok: false, reason: `PC 网关任务提交失败：${sanitizeTaskReason(error.message)}` }
+          }
+        }
+
         if (free) {
           const budget = bot.shared.freeTime.claim(turn, 'sing')
           if (!budget.ok) return budget
@@ -1017,6 +1133,73 @@ export default {
         }
       },
     })
+
+    bot.registerTool('cancel_song', {
+      description: '取消当前 QQ 会话里的唱歌任务。用户明确说“别唱了 / 不用唱了 / 取消唱歌”时调用；普通用户只能取消自己发起的任务，主人可取消本会话任意人的任务。任务已经开始发送时不能撤回。',
+      parameters: {
+        taskId: { type: 'string', description: '可选任务号；留空时取消当前会话中自己最近的进行中任务' },
+      },
+      async execute(args = {}) {
+        const turn = bot.currentTurn()
+        if (!turn?.chatKey) return { ok: false, reason: '没有可信的当前会话' }
+        return voiceJobs.cancel(args.taskId, {
+          chatKey: turn.chatKey,
+          requesterQq: requesterOf(turn),
+          isMaster: isMasterQq(requesterOf(turn)),
+        })
+      },
+    })
+
+    bot.registerTool('song_jobs', {
+      description: '查看当前 QQ 会话最近的唱歌任务状态。普通用户只看自己的任务，主人可看本会话所有任务。',
+      parameters: {},
+      async execute() {
+        const turn = bot.currentTurn()
+        if (!turn?.chatKey) return { ok: false, reason: '没有可信的当前会话' }
+        return { ok: true, tasks: voiceJobs.list({ chatKey: turn.chatKey,
+          requesterQq: requesterOf(turn), isMaster: isMasterQq(requesterOf(turn)) }) }
+      },
+    })
+
+    bot.registerCommand?.('cancel_song', {
+      permission: 'any', description: '取消自己在本会话发起的唱歌任务；主人可加任务号取消本会话任务',
+      async handler(ev, args = []) {
+        ev.stopped = true
+        ev.stopReason = 'voice:cancel-song'
+        const result = voiceJobs.cancel(args[0], {
+          chatKey: ev.chatKey, requesterQq: Number(ev.sender?.qq) || 0,
+          isMaster: ev.sender?.isMaster === true,
+        })
+        await bot.deliver(ev.chatKey, result.ok
+          ? `已取消唱歌任务 ${result.taskId}。${result.reason}`
+          : result.reason, { noForward: true })
+      },
+    })
+
+    bot.registerCommand?.('song_jobs', {
+      permission: 'any', description: '查看本会话最近的唱歌任务状态',
+      async handler(ev) {
+        ev.stopped = true
+        ev.stopReason = 'voice:song-jobs'
+        const tasks = voiceJobs.list({ chatKey: ev.chatKey, requesterQq: Number(ev.sender?.qq) || 0,
+          isMaster: ev.sender?.isMaster === true })
+        const text = tasks.length ? tasks.map(task => `${task.id}｜${task.song || '唱歌'}｜${task.state}${task.reason ? `：${sanitizeTaskReason(task.reason)}` : ''}`).join('\n')
+          : '这个会话没有可见的唱歌任务'
+        await bot.deliver(ev.chatKey, text, { noForward: true })
+      },
+    })
+
+    bot.on('before-turn', async ev => {
+      if (!ev.wake || !/(?:别唱了|不用唱了|取消唱歌|停止唱歌|别点歌了)/.test(String(ev.text || ''))) return
+      const result = voiceJobs.cancel(null, { chatKey: ev.chatKey,
+        requesterQq: Number(ev.sender?.qq) || 0, isMaster: ev.sender?.isMaster === true })
+      if (!result.ok && !result.tooLate) return
+      ev.stopped = true
+      ev.stopReason = 'voice:cancel-song-natural'
+      await bot.deliver(ev.chatKey, result.ok
+        ? `好，已取消唱歌任务 ${result.taskId}。${result.reason}`
+        : result.reason, { noForward: true })
+    }, { order: 49 })
 
     // 随已消费输入绑定请求者，后来的消息准备不能改写正在运行工具的身份。
     bot.on('before-turn', (ev) => {

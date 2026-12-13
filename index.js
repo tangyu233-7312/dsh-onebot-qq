@@ -108,7 +108,7 @@ class QqBotService extends Service {
     this.kernel = kernel
   }
   deliver(target, text, opts) { return this.kernel.deliver(target, text, opts) }
-  sendMedia(target, cqBody, caption) { return this.kernel.sendMedia(target, cqBody, caption) }
+  sendMedia(target, cqBody, caption, opts) { return this.kernel.sendMedia(target, cqBody, caption, opts) }
   status() { return this.kernel.status() }
 }
 
@@ -571,6 +571,34 @@ export async function apply(ctx, bundleConfig = {}) {
 
   // ── 出站：唯一实现（deliver + deliver.media） ──────────────────
   const outboundHooks = kernel.outboundHooks
+  async function validateDeferredDelivery(turnCtx, target) {
+    const chatKey = String(turnCtx?.chatKey || '')
+    const sid = String(turnCtx?.sessionId || '')
+    const to = String(target || '')
+    if (!chatKey || to !== chatKey) return { ok: false, reason: '任务只能回到原聊天' }
+    if (!sid || dsh.sessions.get(chatKey) !== sid) return { ok: false, reason: '原 DSH 会话已重置或解绑' }
+    if (turnCtx.awakeEpoch && !awake.current(turnCtx)) return { ok: false, reason: '自由时间已结束' }
+    const match = /^(group|private):(\d{1,12})$/.exec(chatKey)
+    const requesterQq = Number(turnCtx.senderQq) || 0
+    if (!match || requesterQq <= 0) return { ok: false, reason: '原聊天或请求者身份无效' }
+    const voice = discovered.find(entry => entry.id === 'voice')
+    if (runtime.plugins?.voice === false || voice?.cfg?.singEnabled !== true) {
+      return { ok: false, reason: '唱歌功能已关闭' }
+    }
+    const isGroup = match[1] === 'group'
+    const ev = createEvent({
+      chatKey, isGroup, groupId: isGroup ? Number(match[2]) : null, messageId: null,
+      sender: { qq: requesterQq, name: '', card: null, isMaster: requesterQq === Number(runtime.adminQq) },
+      text: '', time: Date.now(), subType: isGroup ? 'normal' : String(turnCtx.subType || 'friend'),
+    })
+    for (const guard of pipeline.stages.get('pre-gate') || []) {
+      try { await guard.fn(ev) } catch (error) {
+        return { ok: false, reason: `现行消息门禁校验失败（${guard.pluginId}）` }
+      }
+      if (ev.stopped) return { ok: false, reason: ev.stopReason || '当前消息门禁已拦截' }
+    }
+    return { ok: true }
+  }
   const deliver = createDeliver({
     onebot, log, adminQq: kernel.adminQq,
     longForward: {
@@ -580,7 +608,11 @@ export async function apply(ctx, bundleConfig = {}) {
     },
     replyMaxLength: runtime.outbound?.replyMaxLength ?? 3000,
     outboundHooks,
-    onBeforeSend: rec => {
+    onBeforeSend: async rec => {
+      if (rec.deferredTask) {
+        const result = await validateDeferredDelivery(rec.turnCtx, rec.target)
+        if (!result.ok) throw new Error(`后台任务结果未发送：${result.reason}`)
+      }
       const turn = rec.turnCtx
       if (turn?.awakeEpoch && !awake.current(turn)) throw new Error('自由时间已结束，停止这次发送')
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
@@ -609,7 +641,7 @@ export async function apply(ctx, bundleConfig = {}) {
   })
   kernel.deliver = deliver
   // 媒体发送同样走 deliver.media（强制 caption 脱敏 + toWellFormedText + 留档）
-  kernel.sendMedia = (target, cqBody, caption = '') => deliver.media(target, cqBody, caption)
+  kernel.sendMedia = (target, cqBody, caption = '', opts = {}) => deliver.media(target, cqBody, caption, opts)
   deliver.onDecorate(out => {
     if (out.turnCtx?._alarmConflict) {
       out.blocked = true
@@ -935,14 +967,14 @@ export async function apply(ctx, bundleConfig = {}) {
      */
     prompt: (id, vars = {}) => promptText(id, vars),
     deliver: (target, text, opts = {}) => deliver(target, text, { turnCtx: resolveCurrentTurn(), ...opts }),
-    sendMedia: (target, cqBody, caption = '') => {
-      const turn = resolveCurrentTurn()
+    sendMedia: (target, cqBody, caption = '', opts = {}) => {
+      const turn = opts.turnCtx ?? resolveCurrentTurn()
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮媒体发送')
       if (turn?.alarmId && !kernel.shared.alarms?.valid(turn.alarmId, turn.alarmVersion, target)) throw new Error('闹钟已失效，不能继续发送媒体')
       if (turn?.alarmId && kernel.shared.alarms.settings().mention && target.startsWith('group:') && Number(turn.alarmOwnerQq) > 0) {
         cqBody = '[CQ:at,qq=' + Number(turn.alarmOwnerQq) + '] ' + cqBody
       }
-      return deliver.media(target, cqBody, caption)
+      return deliver.media(target, cqBody, caption, { ...opts, turnCtx: turn })
     },
     currentTurn: () => resolveCurrentTurn(),
     /** 仅调度插件调用；版本/会话由闹钟账本核对，不接受模型任意target。 */
@@ -1441,6 +1473,8 @@ export async function apply(ctx, bundleConfig = {}) {
     // 引用锚：入站事件自带 message_id，记下来；活到这一轮的 DSH turn/end
     turnCtx._hasAnchor = !['proactive', 'welcome', 'alarm'].includes(ev.wake.kind)
     turnCtx.isGroup = ev.isGroup
+    turnCtx.groupId = ev.isGroup ? Number(ev.groupId) || null : null
+    turnCtx.subType = String(ev.subType || '')
     // 本轮参与者（谁说的话进了这一轮）。顺序有意义：**被它回复/被引用的那个人排最前**。
     // 2026-11-25：原来只按合批顺序去重，于是"合批里混进别人"时，conversation-window 可能先给别人开窗。
     // 字段来源与 gate-wake 的 quotedSenderOf 保持一致（同一个事实别读两遍、更别自己发明字段）。

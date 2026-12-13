@@ -290,7 +290,7 @@ async function sendLongAsForward({ onebot, log, target, text, longForward, reply
 /**
  * 构造**唯一出站口** `deliver(target, text, opts)`，并在它身上挂两个东西：
  *   · `deliver.onDecorate(fn)` —— 插件挂出站装饰（契约 bot.onOutbound；引用锚定夺/拆条/自发轮去引用）
- *   · `deliver.media(target, cqBody, caption)` —— 带媒体 CQ 串的出站（契约 bot.sendMedia）
+ *   · `deliver.media(target, cqBody, caption, opts)` —— 带媒体 CQ 串的出站（契约 bot.sendMedia）
  *
  * deliver 内部四步是契约硬编码顺序：① 抽 [AT:] → ② 脱敏+合法化 → ③ decorate → ④ 发送+留档。
  * ⚠️ ①② 顺序反了会出大事（自检逮到过）：先脱敏会把 `[AT:qq=123]` 的号码变成 [已隐去]，
@@ -352,6 +352,7 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
       // 只有"模型通过 send_message 工具发的回复"才允许内核自动挂引用。
       // 命令 / 答应声 / 冷却 / 生图失败提示等出站没有自己的回合上下文，挂引用只会引错人。
       autoQuote: opts.autoQuote === true,
+      ...(opts.deferredTask ? { deferredTask: true } : {}),
       conversationReply: opts.fromTool === true || opts.conversationReply === true,
       fromTool: opts.fromTool === true, // 模型经 send_message 发的正文（拆条等"像真人"的加工只对它做）
       // 不套合并转发卡片。设计时留了这个检查（下面 wantForward 里判 noForward），
@@ -385,7 +386,8 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
         + escapeCq(out.text)
     }
     const sending = { target: to, text: out.text, ats: out.ats, replyTo: out.replyTo,
-      mode: wantForward ? 'forward' : mode, hits: safe.hits, wire, turnCtx: out.turnCtx, conversationReply: out.conversationReply }
+      mode: wantForward ? 'forward' : mode, hits: safe.hits, wire, turnCtx: out.turnCtx,
+      conversationReply: out.conversationReply, ...(out.deferredTask ? { deferredTask: true } : {}) }
     // 前置占用失败属于本地拒绝，必须留在网络发送catch之外。卡片及其降级段共享一次占用。
     if (onBeforeSend) await onBeforeSend(sending)
     try {
@@ -406,7 +408,8 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     }
     const rec = { target: to, text: out.text, ats: out.ats, replyTo: out.replyTo, mode, messageId,
       ...(messageIds ? { messageIds } : {}), deliveryOutcome: 'acknowledged',
-      hits: safe.hits, wire, turnCtx: out.turnCtx, conversationReply: out.conversationReply }
+      hits: safe.hits, wire, turnCtx: out.turnCtx, conversationReply: out.conversationReply,
+      ...(out.deferredTask ? { deferredTask: true } : {}) }
     // 每条成功出站都留一行 —— 外部脚本/控制台靠它统计出站量，别改静默
     if (!partsRecorded) log.info(`[出站] 发送 ${to} (id=${messageId ?? '?'}, ${out.text.length} 字, ${mode}${safe.hits.length ? ', 脱敏 ' + safe.hits.join('/') : ''})`)
     // 留档 + markSent：留档失败绝不反报"发送失败"（话已经发出去了）
@@ -427,7 +430,7 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
    * 与 deliver 共用脱敏 / 长度 / 留档纪律，区别只是正文允许带 CQ 媒体码
    * （deliver 会把正文当纯文本转义，发不了图）。底层 sendMedia 强制零重试。
    */
-  deliver.media = async (target, cqBody, caption = '') => {
+  deliver.media = async (target, cqBody, caption = '', opts = {}) => {
     const m = /^(group|private):(\d{1,12})$/.exec(String(target ?? ''))
     if (!m) throw new Error(`target 格式错误: "${target}"，应为 group:<群号> 或 private:<QQ号>`)
     const to = `${m[1]}:${m[2]}`
@@ -439,8 +442,11 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     // caption 里的 [ ] 会把 CQ 码拆坏，必须转义；cqBody 本身是 CQ 码，不能碰
     const wire = (cap ? escapeCq(cap) + ' ' : '') + cqBody
     // 媒体消息也带上本轮上下文（主动接话统计"已接"、留档排查都要它）；没有上下文时保持 null
-    const sending = { target: to, text: cap, ats: [], replyTo: null, mode: 'media', hits: safe.hits, wire, turnCtx: turnStore.getStore() ?? null, conversationReply: true }
+    const sending = { target: to, text: cap, ats: [], replyTo: null, mode: 'media', hits: safe.hits, wire,
+      turnCtx: opts.turnCtx ?? turnStore.getStore() ?? null, conversationReply: true,
+      ...(opts.deferredTask ? { deferredTask: true } : {}) }
     if (onBeforeSend) await onBeforeSend(sending)
+    if (typeof opts.onSending === 'function') await opts.onSending(sending)
     let messageId
     try { messageId = await confirmedSend(() => onebot.sendMedia(to, wire), 'send_media') }
     catch (error) {
