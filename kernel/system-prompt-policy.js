@@ -93,7 +93,7 @@ function tidyPersona(section) {
   return { ...section, text: kept.join('\n\n') + (body ? '\n' + body : '') }
 }
 
-function selectedTools(tools, { toolPrefix, taskScope, maintenance, personaRevisionEnabled }) {
+function selectedTools(tools, { toolPrefix, taskScope, personaRevisionEnabled }) {
   if (taskScope?.closed) return []
   return tools.filter(tool => {
     if (typeof tool?.name !== 'string' || !tool.name) return false
@@ -101,7 +101,7 @@ function selectedTools(tools, { toolPrefix, taskScope, maintenance, personaRevis
       return !taskScope?.external || taskScope.external.names.has(tool.name.replace(/^.*__/, ''))
     }
     const name = tool.name.slice(toolPrefix.length)
-    if (maintenance || (taskScope && !taskScope.tools.has(name))) return false
+    if (taskScope && !taskScope.tools.has(name)) return false
     if (!taskScope && WATCH_FINALIZERS.has(name)) return false
     return personaRevisionEnabled !== false || !PERSONA_WRITERS.has(name)
   })
@@ -167,10 +167,10 @@ function callPolicy(tools, toolPrefix) {
 }
 
 export function compactQQSystemPrompt(assembly, {
-  toolPrefix = 'mcp__qq__', tools = [], taskScope, maintenance = false, personaRevisionEnabled = true, awakeActive = false,
+  toolPrefix = 'mcp__qq__', tools = [], taskScope, personaRevisionEnabled = true, awakeActive = false,
 } = {}) {
   if (!Array.isArray(assembly?.sections)) return assembly
-  const available = selectedTools(tools, { toolPrefix, taskScope, maintenance, personaRevisionEnabled })
+  const available = selectedTools(tools, { toolPrefix, taskScope, personaRevisionEnabled })
   const sections = assembly.sections.filter(section => !OMITTED_SECTIONS.has(section.name)).map(tidyPersona)
   sections.push({ name: 'qq:tool-catalog', text: toolCatalog(available, toolPrefix), interpolate: false })
   sections.push({ name: 'qq:call-policy', text: callPolicy(available, toolPrefix), interpolate: false })

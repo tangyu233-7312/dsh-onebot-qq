@@ -114,7 +114,7 @@ test('createConfigStore.update：落盘（备份 + 原子写）+ kernel.reloadCo
   assert.equal(fs.readFileSync(h.configPath, 'utf8'), snapshot, '回滚后文件恢复原状')
 })
 
-test('8 端点：schema / status / set / module 正常返回；非法键返回 {ok:false} 不 throw', async (t) => {
+test('控制台 schema / status / set / module 正常返回，非法键返回 {ok:false} 不 throw', async (t) => {
   const h = await boot(t)
   const endpoints = createAdminEndpoints({ kernel: h.kernel, configPath: h.configPath, dataDir: h.dataDir, log: quiet(), ops: null })
   const schema = await endpoints.handle('schema', {})

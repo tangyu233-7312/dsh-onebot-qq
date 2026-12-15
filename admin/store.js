@@ -1,7 +1,7 @@
 /**
  * admin/store.js — 控制台写实例配置的**唯一入口**（备份 → 原子写 → 热重载 → 失败回滚）。
  *
- * 为什么单开一层：八个端点里一半要写配置，写盘纪律必须只有一份 ——
+ * 所有写实例配置的端点共用以下流程：
  *   ① 先在校验副本上 `validateConfig()`，不合法就**一个字节都不动**；
  *   ② `saveConfig()`（kernel/config-store.js）内部：备份 `*.bak-console-<ts>` → 原子写；
  *   ③ 写完 `kernel.reloadConfig()`（读盘 + 同步各插件 cfg + pacing 等热参数）；

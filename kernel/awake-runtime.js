@@ -135,8 +135,9 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     if (minutes != null && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) {
       return { ok: false, reason: 'minutes 应为 1 至 1440 的整数，留空表示不限时' }
     }
-    if (!turn?.chatKey || turn.alarmId || kernel.scopedSessions.has(turn.sessionId)
-      || kernel.maintSessionIds.has(turn.sessionId)) return { ok: false, reason: '只能在普通QQ聊天会话开启' }
+    if (!turn?.chatKey || turn.alarmId || kernel.scopedSessions.has(turn.sessionId)) {
+      return { ok: false, reason: '只能在普通QQ聊天会话开启' }
+    }
     const agent = exec?.agent
     const presets = (() => { try { return ctx.get('agentPresets') } catch { return null } })()
     if (presets?.composedPreset && agent?.ctx && presets.composedPreset(agent.ctx) !== 'qq-chat') {
@@ -295,7 +296,8 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     if (ended.has(sid)) await coordinator.turnEnd(sid)
   }
 
-  return { ...coordinator, start, wait, end, current, observeInput, toolTurn, postExecute, stopping, sessionEvent, stream,
+  return { start, wait, end, current, toolTurn, postExecute, stopping, sessionEvent, stream,
+    isActive: coordinator.isActive, isWaiting: coordinator.isWaiting, snapshot: coordinator.snapshot, state: coordinator.state,
     stopActivity, trackTool: activity.trackTool,
     dashboard: () => activity.dashboard(coordinator.snapshot(), kernel.shared.freeTime.snapshot()),
     cancel, close: () => coordinator.close(),

@@ -10,6 +10,7 @@
  *   memory  旧·群记忆（2026-11-09 已下线，调用只回一句"去用「记忆」页"）
  *   mem     长期记忆 long-memory：status / list / get / forget / restore / boost / purge / export / import / organize / preview / testLlm
  *   persona 人设：list / switch（platform/persona-ref.js，跨平台软链→复制降级）
+ *   preset  QQ 专用预设：读绑定与原文，经宿主配置编辑器调整压缩参数
  *   action  动作：reply-preset / reset-session / welcome-images / welcome-test / clear-qq-sessions
  *           + 新手引导（onebot-check / onebot-reconnect / imagegen-check）
  *           + 生图提示词优化试跑（imagegen-optimize-preview：只调一次文本模型、不画图、不占冷却）
@@ -20,7 +21,7 @@
  * 纪律：
  *   · **不 spawn 任何系统命令**、不读包外私有路径；运维能力全走 ops provider；
  *   · 所有业务失败返回 `{ok:false,error:"人话"}`（不 throw —— RPC host 直接把它塞进 value 信封）；
- *   · 写配置只经 admin/store.js；文件只经 platform 的路径/原子写工具。
+ *   · 实例配置只经 admin/store.js，宿主预设由 admin/qq-preset.js 管理。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -35,7 +36,7 @@ import { previewPersona } from './persona-preview.js'
 import { createConfigStore } from './store.js'
 import { runDiagnostics } from './diagnostics.js'
 import {
-  ACTIONS, GROUP_PATHS, SECRET_MASK, collectModules, collectSchema, findControl,
+  ACTIONS, GROUP_PATHS, collectModules, collectSchema, findControl,
   getPath, pluginDefs, readValue, resetValue, setPath, writeValue,
 } from './schema.js'
 import { hasOps } from '../ops/provider.js'
@@ -261,14 +262,13 @@ function listWelcomeImages(dirRaw, limit = 200) {
 // ============================================================
 
 /**
- * 建 8 端点控制器。
+ * 创建控制台端点。运维能力由宿主在装配时注入。
  * @param {{kernel?:object, configPath?:string, dataDir?:string, log?:object, ops?:object}} opts
- * @returns {{handle:(endpoint:string,payload?:object)=>Promise<object>, setOps:(ops:object)=>void,
+ * @returns {{handle:(endpoint:string,payload?:object)=>Promise<object>,
  *            store:object, configPath:string, endpoints:string[], schema:Function, status:Function}}
  */
 export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null, getConfigEditor } = {}) {
   const store = createConfigStore({ kernel, configPath, dataDir, log })
-  let opsRef = ops || null
 
   const warn = (m) => { try { log?.warn?.(`[控制台] ${m}`) } catch { /* ignore */ } }
 
@@ -586,7 +586,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const welcome = welcomeStatus(raw, rt)
     const dshSessions = Number(dshHealth.sessions ?? dshHealth.follows ?? lines.mapped) || 0
 
-    const services = hasOps(opsRef, 'systemdProbe') ? normalizeServiceProbe(await opsRef.systemdProbe()) : null
+    const services = hasOps(ops, 'systemdProbe') ? normalizeServiceProbe(await ops.systemdProbe()) : null
 
     // 新手引导 / 连接状态（契约 §3.2）：路径、配置完成度、OneBot 连接、生图（key 永不回显）
     const paths = pathsOf()
@@ -972,8 +972,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       if (!preview.body.trim()) throw new Error('人设正文为空，未切换')
     }
     let switched
-    if (hasOps(opsRef, 'personaSwitch')) {
-      const result = await opsRef.personaSwitch(name)
+    if (hasOps(ops, 'personaSwitch')) {
+      const result = await ops.personaSwitch(name)
       if (result == null) throw new Error('本机人设切换能力（ops.personaSwitch）调用失败，详见日志')
       if (isPlainObject(result) && result.ok === false) throw new Error(String(result.error || result.message || '本机人设切换失败'))
       switched = isPlainObject(result) ? result : {}
@@ -1478,10 +1478,10 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
   /** 运维动作统一入口：没配置/调用失败都返回 ok:false + 人话。 */
   async function runOpsAction(name, payload, title) {
-    if (!hasOps(opsRef, name)) {
+    if (!hasOps(ops, name)) {
       return { ok: false, error: `本机未配置运维能力（ops.${name}）：${title}需要站点私有实现，见 docs/运维接口.md` }
     }
-    const result = await opsRef[name](payload)
+    const result = await ops[name](payload)
     if (result == null) return { ok: false, error: `本机运维能力调用失败（ops.${name}，详见日志）` }
     return { ok: true, ...(isPlainObject(result) ? result : {}) }
   }
@@ -1525,7 +1525,6 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
   return {
     handle,
-    setOps(next) { opsRef = next || null },
     store,
     get configPath() { return store.configPath },
     endpoints: ENDPOINTS,
@@ -1538,7 +1537,5 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     mem,
     persona: HANDLERS.persona,
     action: HANDLERS.action,
-    // 给测试/调试用的纯函数
-    helpers: { parseGroupMap, parseKeywordMap, listWelcomeImages, SECRET_MASK },
   }
 }

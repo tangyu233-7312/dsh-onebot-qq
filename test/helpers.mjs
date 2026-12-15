@@ -21,7 +21,7 @@ export function tmpDir(tag = 't') {
 }
 
 /** v2 实例配置：默认值 + 占位 协议端地址 + 关留档。 */
-export function baseConfig(forbiddenOverrides = {}) {
+function baseConfig() {
   return deepMerge(defaultConfig(), {
     adminQq: ADMIN_QQ,
     onebot: {
@@ -35,7 +35,7 @@ export function baseConfig(forbiddenOverrides = {}) {
   })
 }
 
-export function writeInstanceConfig(dataDir, overrides = {}) {
+function writeInstanceConfig(dataDir, overrides = {}) {
   const raw = deepMerge(baseConfig(), overrides)
   fs.mkdirSync(dataDir, { recursive: true })
   const file = path.join(dataDir, 'config.json')

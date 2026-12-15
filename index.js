@@ -313,7 +313,6 @@ export async function apply(ctx, bundleConfig = {}) {
     configReady,
     version: PACKAGE_VERSION,
     paths: kernelPaths,
-    greetedSessions,
     commands: new Map(),
     toolDefs: new Map(),
     outboundHooks: [],
@@ -325,7 +324,6 @@ export async function apply(ctx, bundleConfig = {}) {
     activeTurns: new Map(), // chatKey → TurnContext（**正在跑**的那一轮：turn/start → turn/end）
     turnBySession: new Map(), // sessionId → TurnContext（同上；工具执行时按 DSH 会话认线）
     pendingTurns: new Map(), // sessionId → TurnContext[]（等待 user/message 确认实际读取）
-    maintSessionIds: new Set(), // 后台任务会话（runIsolatedTask 起的）：工具入口不放行任何 QQ 工具
     // 受限会话表：sessionId → { label, tools: Set<toolName> }。
     // 「只做一件事」的系统会话（空间工作区 / 看视频的地方…）都登记在这里，
     // 各有各的一套工具白名单，加新插件不用改内核。
@@ -336,7 +334,6 @@ export async function apply(ctx, bundleConfig = {}) {
     configPath,
     archive,
     replyTrace,
-    discovered,
   }
   let awake
   const freeTimeConfig = () => discovered.find(entry => entry.id === 'free-time')?.cfg || {}
@@ -641,10 +638,8 @@ export async function apply(ctx, bundleConfig = {}) {
     agentPreset: runtime.dsh.agentPreset,
     state,
     onebot,
-    maintSessionIds: kernel.maintSessionIds,
     // 丢图降级、群上文抬头这些文案也从「提示词」页取（见 kernel/prompt-texts.js）
     promptText,
-    ...scopeApi,
   })
   kernel.dsh = dsh
 

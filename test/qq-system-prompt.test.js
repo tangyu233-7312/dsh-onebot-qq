@@ -180,9 +180,6 @@ test('目录排除停用的人设自修及普通聊天不可用的观看收尾�
   assert.doesNotMatch(restricted, /mcp__qq__send_message|mcp__qq__watch_now|weather：/)
 
   h.kernel.scopedSessions.delete(context.agent.session.id)
-  h.kernel.maintSessionIds.add(context.agent.session.id)
-  const maintenance = textOf(await hook({}, context, async () => assembly()))
-  assert.doesNotMatch(maintenance, /mcp__qq__/)
   assert.deepEqual(h.ctx._registeredTools, before, '目录筛选不能修改真实工具注册或参数')
   assert.equal(h.ctx._prompts.length, 0)
   assert.equal(h.sent.length, 0)

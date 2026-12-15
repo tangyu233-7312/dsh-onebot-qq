@@ -12,7 +12,7 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
   const qqWebLookup = createQQWebLookupPolicy({ resolveTurn: resolveToolTurn })
 
   // ── 原生工具注册：必须 inject 后再注册（受限 ctx 的坑，见文件头纪律 3） ──
-  // runIsolatedTask 创建的一次性维护会话只产出文字，所有 QQ 工具在入口统一拒绝。
+  // 受限会话只允许显式登记的 QQ 工具。
   ctx.inject(['tools', 'attachments'], (child) => {
     const tools = child.tools
     child.on('tools/execute', (exec, next) => qqWebLookup.execute(exec, next))
@@ -52,18 +52,13 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
               : [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
           },
           async execute(args, exec) {
-            // 一次性维护任务不允许调用 QQ 工具；观看、空间会话另外按各自白名单限制。
             const sid = String(exec?.agent?.session?.id || '')
-            const isMaint = kernel.maintSessionIds.has(sid)
             // 受限会话（见 coreOf().markScope）：白名单之外一律拒。
             // 空间工作区、看视频的地方都走这一条，各自登记自己的工具集。
             const scope = kernel.scopedSessions.get(sid)
             if (scope?.closed) throw new Error('这个受限任务已结束，不能继续调用工具')
             if (scope && !scope.tools.has(toolName)) {
               throw new Error('「' + scope.label + '」只允许调用 ' + [...scope.tools].join(' / ') + '（这里不能调用 ' + toolName + '）')
-            }
-            if (isMaint) {
-              throw new Error(`后台任务不能调用 QQ 工具（${toolName}）`)
             }
             const turnCtx = kernel.awake?.toolTurn(resolveToolTurn(exec), args, exec) ?? resolveToolTurn(exec)
             if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId)) {
@@ -122,7 +117,6 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
       return compactQQSystemPrompt(assembly, {
         toolPrefix: prefix, tools,
         taskScope: kernel.scopedSessions.get(sessionId),
-        maintenance: kernel.maintSessionIds.has(sessionId),
         personaRevisionEnabled: kernel.plugins.find(plugin => plugin.id === 'persona-version')?.cfg.enabled !== false,
         awakeActive: kernel.awake?.isActive(sessionId) === true,
       })

@@ -136,7 +136,7 @@ export function startCompatServer({ host = '127.0.0.1', port = 3971, kernel, log
         return send(200, { ok: true, op, group_id: gid, runtime: listRt() })
       }
 
-      // ── 控制台：转发给内核的 admin RPC（8 端点）──
+      // ── 控制台：转发给内核的 admin RPC ──
       if (p === '/admin/schema' && isGet) return send(200, await kernel.handleAdminRpc('schema', {}))
       if (p === '/admin/status' && isGet) return send(200, await kernel.handleAdminRpc('status', {}))
       if (isPost && /^\/admin\/(set|module|group|action|memory|persona)$/.test(p)) {
