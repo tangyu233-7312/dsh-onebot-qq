@@ -1367,21 +1367,103 @@ window.__ModuleLoader__.load({
 			return [
 				{ id: 'overview', label: '总览' },
 				...groups.map((g) => ({ id: 'group:' + g, label: g, group: g })),
+				{ id: 'qq-preset', label: 'QQ 专用预设' },
 				{ id: 'plugins', label: '子插件' },
 			]
 		}
 
 		const NAV = [
-			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置'] },
+			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置', 'QQ 专用预设'] },
 			{ title: '人格', groups: ['人设与语气', '记忆', '提示词'] },
 			{ title: '系统', groups: ['运维', '侧车运维', '其他', '子插件'] },
 			{ title: '能力', groups: [] },
 		]
 		const categoryOf = tab => NAV.find(entry => entry.groups.includes(tab.label))?.title || '能力'
 
+		function PresetPanel({ call, status, setConfirmBox }) {
+			const [view, setView] = react.useState(null)
+			const [draft, setDraft] = react.useState({})
+			const [pending, setPending] = react.useState(true)
+			const [error, setError] = react.useState('')
+			const [note, setNote] = react.useState('')
+			const latest = react.useRef(0)
+			const request = async (op, values = {}) => {
+				const epoch = ++latest.current
+				setPending(true); setError(''); setNote('')
+				try {
+					const result = await call('preset', { op, ...values })
+					if (epoch !== latest.current) return
+					if (!result?.ok) throw new Error(result?.error || '未收到预设数据')
+					setView(result); setDraft(result.active || {})
+					if (op !== 'read') setNote(op === 'reset' ? '已恢复默认设置' : '已保存预设')
+				} catch (e) {
+					if (epoch === latest.current) setError(e.message)
+				} finally { if (epoch === latest.current) setPending(false) }
+			}
+			react.useEffect(() => {
+				request('read')
+				return () => { latest.current++ }
+			}, [call])
+			const fields = [
+				['thresholdPercent', '压缩触发比例', '%', 10, 90],
+				['retainTokens', '近期保留量', ' token', 1000, 80000],
+			]
+			const dirty = view?.editable && fields.some(([key]) => Number(draft[key]) !== view.active[key])
+			const custom = view?.editable && fields.some(([key]) => view.active[key] !== view.defaults[key])
+			const invalid = fields.find(([key, , , min, max]) => {
+				const n = Number(draft[key])
+				return !Number.isInteger(n) || n < min || n > max
+			})
+			const confirmReset = () => setConfirmBox({ title: '恢复 QQ 压缩默认值？',
+				lines: fields.map(([key, label, unit]) => `${label}  ${view.active[key]}${unit} → ${view.defaults[key]}${unit}`),
+				okLabel: '确认恢复', onOk: () => request('reset', { revision: view.revision }) })
+			const binding = status?.preset
+			return h('section', { 'aria-label': 'QQ 专用预设', style: { minWidth: 0, overflowWrap: 'anywhere' } }, [
+				h('div', { key: 'head', className: 'qq-heading' }, [
+					h('h3', { key: 'name' }, 'QQ 专用预设 · qq-chat'),
+					h('button', { key: 'refresh', className: 'qq-plain', disabled: pending, title: '重新读取预设', 'aria-label': '重新读取预设',
+						onClick: () => dirty ? setConfirmBox({ title: '放弃未保存的修改？', lines: [], okLabel: '重新读取', onOk: () => request('read') }) : request('read') }, icon('RefreshCw')),
+				]),
+				h('div', { key: 'scope', style: { ...S.row, marginTop: 8 } }, ['group', 'private'].map(k =>
+					h('span', { key: k, style: S.chip }, `${k === 'group' ? '群聊' : '私聊'} · ${binding?.[k] || '默认预设'}`))),
+				view?.editable && h('form', { key: 'form', style: S.card, onSubmit: e => {
+					e.preventDefault()
+					if (!pending && dirty && !invalid) request('save', { revision: view.revision,
+						thresholdPercent: Number(draft.thresholdPercent), retainTokens: Number(draft.retainTokens) })
+				} }, [
+					h('h3', { key: 'title' }, '上下文压缩'),
+					h('div', { key: 'mode', style: { ...S.msg, marginBlock: 6 } }, '模型摘要 · compaction-basic'),
+					...fields.map(([key, label, unit, min, max]) => h('label', { key, style: { ...S.row, paddingBlock: 10, borderBottom: line } }, [
+						h('span', { key: 'label', style: { flex: '1 1 175px' } }, [label,
+							h('span', { key: 'values', style: { ...S.msg, display: 'block', marginTop: 4 } }, `当前 ${view.active[key]}${unit === '%' ? '%' : ''} · 默认 ${view.defaults[key]}${unit === '%' ? '%' : ''}`)]),
+						h('span', { key: 'input', className: 'qq-inline' }, [
+							h('input', { key: 'n', 'aria-label': label, style: S.input, type: 'number', min, max, step: 1, required: true,
+								value: draft[key], disabled: pending, onChange: e => { setDraft({ ...draft, [key]: e.target.value }); setNote('') } }),
+							h('span', { key: 'unit', style: { ...S.msg, minWidth: 40 } }, unit),
+						]),
+					])),
+					invalid && h('div', { key: 'invalid', role: 'alert', style: { color: 'var(--qq-warn)' } }, `${invalid[1]}须为 ${invalid[3]} 到 ${invalid[4]} 之间的整数`),
+					h('p', { key: 'scope', style: S.msg }, '保存后新加载的 qq-chat 会话使用新值。已加载的会话可能沿用旧值，直到重新加载。'),
+					h('div', { key: 'buttons', style: { ...S.row, justifyContent: 'space-between' } }, [
+						h('button', { key: 'reset', type: 'button', className: 'qq-plain', disabled: pending || !custom, onClick: confirmReset }, [icon('RotateCcw', 14), '恢复默认']),
+						h('button', { key: 'save', type: 'submit', style: S.tabOn, disabled: pending || !dirty || !!invalid }, '保存预设'),
+					]),
+				]),
+				view && !view.editable && h('p', { key: 'readonly', style: S.msg }, '当前宿主或预设不支持编辑，已切换为只读。'),
+				error && h('p', { key: 'error', role: 'alert', style: { color: 'var(--qq-warn)' } }, error),
+				(pending || note) && h('p', { key: 'note', role: 'status', style: S.badge(!pending) }, pending ? '处理中…' : note),
+				view && h('details', { key: 'source' }, [
+					h('summary', { key: 's' }, '随包预设原文 · 只读'),
+					h('pre', { key: 'yaml', tabIndex: 0, style: { maxHeight: 420, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+						background: 'var(--qq-hover)', padding: 12, fontSize: 13, lineHeight: 1.6, userSelect: 'text' } }, view.source || '未找到随包预设原文'),
+				]),
+			])
+		}
+
 		function ControlSearch({ query, api, modified }) {
 			const [limit, setLimit] = react.useState(30)
 			const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+			const presetHit = !modified && words.every(word => 'qq 专用预设 qq-chat 上下文压缩触发比例阈值 近期保留量 token thresholdratio retaintokens'.includes(word))
 			const hits = (api.schema?.controls || []).filter(c => {
 				if (c.type === 'info' || (modified && !c.modified)) return false
 				const terms = [c.label, c.group, groupLabel(c.group), c.section, c.key, c.plugin].filter(Boolean).join(' ').toLowerCase()
@@ -1399,7 +1481,8 @@ window.__ModuleLoader__.load({
 				})),
 			})
 			return h('section', { 'aria-label': '设置搜索结果' }, [
-				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length ? `${hits.length} 项匹配` : '未找到匹配的设置'),
+				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length || presetHit ? `${hits.length + Number(presetHit)} 项匹配` : '未找到匹配的设置'),
+				presetHit && h('button', { key: 'preset', className: 'qq-plain', onClick: api.openPreset }, ['QQ 专用预设 · 上下文压缩', icon('ChevronRight')]),
 				...hits.slice(0, limit).map((c, i) => h('div', { key: c.key || i, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6 } }, [
 					h('div', { key: 'in', style: S.group }, [...new Set([groupLabel(c.group), c.section].filter(Boolean))].join(' / ')),
 					ctrlRow(c, api),
@@ -1562,7 +1645,8 @@ window.__ModuleLoader__.load({
 				backTo.current = document.activeElement?.getAttribute?.('aria-label') || ''
 				go(TABS.find(t => t.group === control.group), control)
 			}
-			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError }
+			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError,
+				openPreset: () => go(TABS.find(t => t.id === 'qq-preset')) }
 			const search = String(query || '').trim()
 			const activeNav = nav || (curTab.id === 'overview' ? '' : categoryOf(curTab))
 			const categoryTabs = TABS.filter(t => t.id !== 'overview' && categoryOf(t) === activeNav)
@@ -1571,6 +1655,7 @@ window.__ModuleLoader__.load({
 				? h('div', { style: S.msg, key: 'loading' }, msg || '读取中…')
 				: search || modified ? h(ControlSearch, { key: `search-${search}-${modified}`, query: search, api, modified })
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
+					: curTab.id === 'qq-preset' ? h(PresetPanel, { key: 'preset', ...api })
 					: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
 						// 合并后需要「动作按钮 + 自定义交互」的页走专用组件；其余全是通用折叠渲染
 						: curTab.group === '运维' ? h(GroupTab, { ...api, key: 'op', group: '运维', extraHead: h(OneBotStatus, { ...api, key: 'oh', section: 'OneBot 连接', sectionTitle: '连接状态' }) })

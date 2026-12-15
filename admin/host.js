@@ -1,5 +1,5 @@
 /**
- * admin/host.js — 控制台 **host 半边**：把 8 端点挂到 DSH 原生 RPC 通道 `/qq-console`。
+ * admin/host.js — 控制台 **host 半边**：把管理端点挂到 DSH 原生 RPC 通道 `/qq-console`。
  *
  * 通道契约（2026-10-18 踩过的坑，照抄注释别删）：
  *   · 原生 RPC（`ctx.connection.rpc.handle`）与旧的直挂路由**返回形状不同**：
@@ -158,6 +158,7 @@ export async function createAdminHost({ ctx, kernel, configPath = '', dataDir = 
     dataDir: dataDir || kernel.dataDir || '',
     log,
     ops: opsProvider,
+    getConfigEditor: () => serviceOf(ctx, 'configEditor'),
   })
   const handleRpc = (endpoint, payload = {}) => rpcEnvelope(api, endpoint, payload)
 

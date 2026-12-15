@@ -28,6 +28,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, resolveRuntimePaths, validateConfig } from '../kernel/config-store.js'
 import { atomicWriteFileSync } from '../platform/atomic.js'
+import { qqPreset } from './qq-preset.js'
 import { resolveDataPath } from '../platform/paths.js'
 import { activePersona, listPersonas, personaSources, switchPersona } from '../platform/persona-ref.js'
 import { previewPersona } from './persona-preview.js'
@@ -43,7 +44,7 @@ import { createMemoryEndpoints } from './memory.js'
 import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
 /** 端点名（host 的未知端点报错信息也用它）。 */
-export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'action']
+export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'action']
 
 /** 包版本兜底（优先 kernel.version；内核没给时读自身 package.json）。 */
 const requirePkg = createRequire(import.meta.url)
@@ -265,7 +266,7 @@ function listWelcomeImages(dirRaw, limit = 200) {
  * @returns {{handle:(endpoint:string,payload?:object)=>Promise<object>, setOps:(ops:object)=>void,
  *            store:object, configPath:string, endpoints:string[], schema:Function, status:Function}}
  */
-export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null } = {}) {
+export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null, getConfigEditor } = {}) {
   const store = createConfigStore({ kernel, configPath, dataDir, log })
   let opsRef = ops || null
 
@@ -1499,6 +1500,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     schema, status, memory, mem,
     set: configMutation(set), module: configMutation(module), group: configMutation(group),
     persona: configMutation(persona),
+    preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload)),
     action: payload => toStr(payload?.id) === 'reply-preset' ? queuedAction(payload) : action(payload),
   }
 
