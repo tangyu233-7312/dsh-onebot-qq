@@ -113,6 +113,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     const rows = entries.map(entry => ({
       chatKey: entry.chatKey, sessionId: entry.sessionId, epoch: entry.epoch,
       active: entry.active, waiting: entry.waiters.size > 0, startedAt: entry.startedAt, expiresAt: entry.expiresAt,
+      idleWakeAt: entry.waiters.size ? entry.context.idleWakeAt ?? null : null,
       remainingMinutes: entry.expiresAt == null ? null : Math.max(0, Math.ceil((entry.expiresAt - at) / 60000)),
       queued: entry.queued, admitted: entry.admitted, consumed: entry.consumed,
       pendingRequestIds: [...entry.inflight.keys()],
@@ -227,7 +228,7 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
     while (entry.head <= entry.tail && !fs.existsSync(itemFile(entry, entry.head))) entry.head += 1
   }
 
-  function flush(sessionId, { step, signal } = {}) {
+  function flush(sessionId, { step, signal, idle = false } = {}) {
     const entry = find(sessionId)
     if (!active(entry)) return Promise.resolve({ ok: false, reason: 'inactive', count: 0 })
     return serial(entry, async () => {
@@ -235,7 +236,8 @@ export function createAwakeCoordinator({ dataDir, now = Date.now, log = console,
       if (signal?.aborted || entry.abort.signal.aborted) throw abortError()
       const stepKey = step == null ? null : String(step)
       if (stepKey != null && entry.lastStep === stepKey) return { ok: true, reason: 'step-delivered', count: 0 }
-      const batch = takeBatch(entry)
+      // 空闲计时与新消息同到时，优先交付真实输入。空批次也走同一准入和撤销流程。
+      const batch = takeBatch(entry) ?? (idle ? { records: [], requestId: crypto.randomUUID() } : null)
       if (!batch) return { ok: true, reason: 'empty', count: 0 }
       const meta = { epoch: entry.epoch, sessionId: entry.sessionId, chatKey: entry.chatKey,
         requestId: batch.requestId, batchId: batch.requestId, count: batch.records.length,

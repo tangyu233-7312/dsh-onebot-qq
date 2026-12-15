@@ -3,8 +3,10 @@ import { beginAwakeInputState, buildAwakePrompt } from './awake-input.js'
 import { createAwakeActivity } from './awake-activity.js'
 
 const FREE_TIME = '自由时间已开启。可以随兴趣观察、翻群、阅读、观看、唱歌、创作或发话，没有必须完成的任务或汇报。'
-  + 'QQ发送工具不会结束自由时间；想歇一会用wait_for_events等待消息或自己指定的时间。环境消息不必逐条回应。'
-  + '只有决定结束自由时间才写最终正文。执行具体人类请求时，工具request_id可填写已看到的消息ID；不填按自主行动处理。'
+  + '发完QQ可以继续做自己的事。只写内部正文或留空会进入休息，想安排下次醒来的时间可用wait_for_events，不填时间就只等新消息。'
+  + '决定结束整段自由时间才单独调用end_awake。环境消息不必逐条回应。执行具体人类请求时，工具request_id可填写已看到的消息ID，不填按自主行动处理。'
+
+const IDLE_EVENT = '[自由时间内部计时] 休息了一会儿，没有新的QQ请求。可以按兴趣做自己的事、继续休息或结束。无需回复或汇报。'
 
 /** The host keeps running one turn; this layer controls only QQ message admission. */
 export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabled,
@@ -14,6 +16,7 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   const liveAgents = new Map()
   const ended = new Set()
   const activity = createAwakeActivity()
+  const idleLimit = () => Math.min(6, Math.max(0, Math.trunc(config().idleWakeLimit ?? 3)))
   const coordinator = createAwakeCoordinator({ dataDir: kernel.dataDir, log,
     onCapture(context, ev, wake) {
       // 查询只在当前活动的待处理队列中暂存，不随消息缓冲写盘。
@@ -36,6 +39,14 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     submitBatch: async (events, meta) => {
       const context = coordinator.state(meta.sessionId)
       if (!context) throw new Error('自由时间状态已失效')
+      if (!events.length) {
+        meta.signal.throwIfAborted()
+        if (!enabled(meta.chatKey) || !(context.idleWakes < idleLimit())) return { ok: true, skipped: true }
+        await admit([], meta, IDLE_EVENT)
+        context.idleWakes++
+        log.info?.(`[自由时间] 空闲自动唤醒 ${meta.chatKey}（第 ${context.idleWakes} 次）`)
+        return { ok: true }
+      }
       const tx = beginAwakeInputState(context.inputState || (context.inputState = {}))
       for (const event of events) {
         const key = String(event.replyToId || '')
@@ -81,6 +92,7 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
   function observeInput(turn, events) {
     const context = coordinator.state(turn.sessionId)
     if (!context) return
+    if (events.length) context.idleWakes = 0
     const requests = context.requests || (context.requests = new Map())
     for (const event of events) {
       if (event.messageId == null) continue
@@ -139,6 +151,7 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     coordinator.bindTurn(kernel.turnBySession.get(turn.sessionId))
     const context = coordinator.state(turn.sessionId)
     if (!context.inputState) {
+      context.idleWakes = 0
       const sources = turn._awakeSourceEvents || []
       context.inputState = {
         shown: new Map([...(turn.awakeRecallShown || []), ...sources.flatMap(event => event._scratch?.turnExtras?.awakeRecallShown || [])]),
@@ -149,6 +162,14 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     if (turn._awakeSourceEvents) { observeInput(turn, turn._awakeSourceEvents); delete turn._awakeSourceEvents }
     retain(turn.sessionId)
     return { ok: true, epoch: snapshot.epoch, expiresAt: snapshot.expiresAt, note: FREE_TIME }
+  }
+
+  async function end(turn, exec) {
+    if (!current(turn)) return { ok: false, reason: '当前没有进行中的自由时间' }
+    // 只收回本活动尚未消费的插话。模型正常收工由宿主完成，不取消正在执行的工具。
+    await cancel(turn.sessionId, 'final')
+    exec?.concludeTurn?.()
+    return { ok: true, note: '自由时间已结束，恢复普通唤醒。无需再次汇报。' }
   }
 
   async function stopActivity(chatKey, epoch) {
@@ -192,25 +213,47 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     const sid = String(agent?.session?.id || '')
     if (!coordinator.isActive(sid)) return
     const last = steps.get(sid)
-    if (last?.failed || (last?.text && !last.hasTools) || last?.concluded) {
-      await coordinator.finish(sid, { reason: last.failed ? 'error' : 'final' })
+    if (last?.failed || last?.concluded) {
+      await coordinator.finish(sid, { reason: last.failed ? 'error' : 'turn-end' })
       return
     }
-    await coordinator.wait(sid, { signal, step: last?.key })
+    const context = coordinator.state(sid)
+    const { epoch, expiresAt } = coordinator.snapshot(sid)
+    const options = { signal, step: last?.key }
+    const next = Date.now() + Math.min(context.idleWakes + 1, 3) * 5 * 60000
+    if (context.idleWakes < idleLimit() && (expiresAt == null || next < expiresAt)) {
+      context.idleWakeAt = next
+    }
+    try {
+      while (coordinator.epoch(sid) === epoch && coordinator.isActive(sid)) {
+        const result = await coordinator.wait(sid, { ...options, until: context.idleWakeAt })
+        if (!result.ok || result.count || result.reason === 'step-delivered') return
+        // 被门禁过滤的消息不应放行宿主停轮，也不重置原来的等待期限。
+        if (result.reason !== 'timeout') continue
+        delete context.idleWakeAt
+        if (coordinator.epoch(sid) !== epoch) return
+        try {
+          const wake = await coordinator.flush(sid, { ...options, idle: true })
+          if (wake.reason !== 'skipped') return
+        } catch (error) {
+          if (error.name === 'AbortError') throw error
+          log.warn?.('[自由时间] 自动唤醒提交失败，改为等待新消息：' + error.message)
+        }
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') throw error
+    } finally { delete context.idleWakeAt }
   }
 
   function sessionEvent(session, event) {
     const sid = String(session?.id || '')
     if (!kernel.turnBySession.has(sid) && !coordinator.snapshot(sid)) return
     if (event.type === 'step/start') {
-      steps.set(sid, { key: `${event.data?.turn}:${event.data?.step}`, text: '', hasTools: false })
+      steps.set(sid, { key: `${event.data?.turn}:${event.data?.step}` })
     } else if (event.type === 'assistant/message') {
       const previous = steps.get(sid) || { key: `${event.data?.turn}:${event.data?.step}` }
-      const blocks = event.data?.message?.content || []
       const finish = finishes.get(sid)
       steps.set(sid, { ...previous,
-        text: blocks.filter(block => block.type === 'text').map(block => block.text || '').join('').trim(),
-        hasTools: blocks.some(block => block.type === 'tool-call'),
         failed: Boolean(event.data?.interrupted || ['max-tokens', 'error', 'aborted'].includes(finish)),
       })
     } else if (event.type === 'tool/result' && event.data?.concludesTurn) {
@@ -252,7 +295,7 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
     if (ended.has(sid)) await coordinator.turnEnd(sid)
   }
 
-  return { ...coordinator, start, wait, current, observeInput, toolTurn, postExecute, stopping, sessionEvent, stream,
+  return { ...coordinator, start, wait, end, current, observeInput, toolTurn, postExecute, stopping, sessionEvent, stream,
     stopActivity, trackTool: activity.trackTool,
     dashboard: () => activity.dashboard(coordinator.snapshot(), kernel.shared.freeTime.snapshot()),
     cancel, close: () => coordinator.close(),

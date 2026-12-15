@@ -346,6 +346,7 @@ export async function apply(ctx, bundleConfig = {}) {
     config: freeTimeConfig, active: turn => awake?.current(turn) === true })
   kernel.shared.awake = {
     start: (...args) => awake.start(...args), wait: (...args) => awake.wait(...args),
+    end: (...args) => awake.end(...args),
     isActive: key => awake?.isActive(key) === true,
     status: chatKey => awake.snapshot(chatKey),
     stop: (chatKey, epoch) => awake.stopActivity(chatKey, epoch),
@@ -1188,7 +1189,7 @@ export async function apply(ctx, bundleConfig = {}) {
       if (input) { input._finished = true; removePendingTurn(sid, input) }
     },
     admit: async (events, meta, text) => {
-      const base = events.at(-1)
+      const base = events.at(-1) ?? { chatKey: meta.chatKey }
       const input = createTurnContext(base)
       const traceIds = events.map(event => event._scratch?.traceId)
         .filter(traceId => Number.isSafeInteger(traceId) && traceId > 0)
@@ -1251,6 +1252,12 @@ export async function apply(ctx, bundleConfig = {}) {
   })
   ctx.on('agent/pre-step', async (payload, next) => {
     const sid = String(payload.agent?.session?.id || '')
+    // 部分宿主没有工具收工接口，阻止收工后多跑一次空推理，保留刚到的真实输入。
+    const turn = turnOfSession(sid)
+    if (turn?.awakeEpoch && payload.messages?.length === 0) {
+      const row = awake.snapshot(sid)
+      if (row?.epoch === turn.awakeEpoch && row.reason === 'final') return { kind: 'reject' }
+    }
     if (awake.isActive(sid) && !freeTimeEnabled(awake.snapshot(sid).chatKey)) await dsh.cancel(sid, 'disabled')
     return next()
   })

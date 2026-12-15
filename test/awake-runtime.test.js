@@ -335,12 +335,17 @@ test('控制台活动只显示正在执行的动作和有限历史，宿主拒�
   assert.equal((await dashboard(h)).active.length, 0)
 })
 
-test('最终正文立即关持续接收；末批普通观察不续醒，明确请求按正常下一轮转交', async t => {
+test('主动收工只结束当前活动，末批普通观察不续醒，明确请求按正常下一轮转交', async t => {
   const h = await boot(t)
+  const concludeTurn = t.mock.fn()
+  assert.equal((await h.call('end_awake', {}, { concludeTurn })).ok, false)
+  assert.equal(concludeTurn.mock.callCount(), 0)
   await h.call('start_awake'); step(h, 2)
   await emitRaw(h.kernel, groupAtEvent({ at: false, text: '普通旁观', messageId: 906, userId: MEMBER_QQ }))
   await emitRaw(h.kernel, groupAtEvent({ text: '请回答下一件事', messageId: 907 }))
-  await stop(h, '这段自由时间结束了。')
+  assert.equal((await h.call('end_awake', {}, { concludeTurn })).ok, true)
+  assert.equal(concludeTurn.mock.callCount(), 1)
+  assert.equal((await dashboard(h)).history[0].result, 'final')
   assert.equal(h.kernel.awake.isActive(h.req.sessionId), false)
   assert.equal(h.ctx._prompts.length, 1)
   h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
@@ -351,15 +356,138 @@ test('最终正文立即关持续接收；末批普通观察不续醒，明确�
   assert.doesNotMatch(next.content[0].text, /普通旁观/)
 })
 
-test('空正文停轮兜底等待，不另开模型回合', async t => {
+test('开两小时、发 QQ 再写总结，内部正文和空正文均可被新消息提前唤回', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const h = await boot(t)
+  const opened = await h.call('start_awake', { minutes: 120 })
+  assert.match(opened.note, /end_awake/)
+  step(h, 1)
+  await h.call('send_message', { target: `group:${GROUP_ID}`, text: '好，开两小时' })
+  for (const [i, text] of ['我已经跟他说过了，到时自动结束。', ''].entries()) {
+    step(h, 2 + i)
+    const stopped = stop(h, text)
+    const active = (await dashboard(h)).active[0]
+    assert.equal(active.epoch, opened.epoch)
+    assert.equal(active.idleWakeAt, Date.now() + 300000)
+    t.mock.timers.tick(299999)
+    assert.equal(h.ctx._prompts.length, i + 1)
+    await emitRaw(h.kernel, groupAtEvent({ at: false, text: '继续观察这一条', messageId: 908 + i }))
+    await stopped
+    const next = h.ctx._prompts.at(-1)
+    assert.equal(next.mode, 'steer')
+    assert.match(next.content[0].text, /继续观察这一条/)
+    consume(h, next)
+  }
+  t.mock.timers.tick(600000)
+  assert.equal(h.ctx._prompts.length, 3)
+  assert.equal(h.sent.length, 1)
+})
+
+test('缺少宿主收工接口时仅阻止收工后的空推理，保留新输入和普通回合', async t => {
+  const h = await boot(t)
+  const before = messages => h.ctx._listeners.get('agent/pre-step')[0]({ agent: h.agent, messages }, () => ({ kind: 'enter' }))
+  assert.equal((await before([])).kind, 'enter')
+  await h.call('start_awake')
+  assert.equal((await before([])).kind, 'enter')
+  assert.equal((await h.call('end_awake')).ok, true)
+  assert.equal((await before([])).kind, 'reject')
+  assert.equal((await before([{ id: 'new' }])).kind, 'enter')
+  h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
+  assert.equal((await before([])).kind, 'enter')
+})
+
+test('无人发言时按 5、10、15 分钟自动醒来，耗尽只等消息，实际读到新消息再恢复', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const h = await boot(t)
+  await h.call('start_awake')
+  for (const minutes of [5, 10, 15]) {
+    step(h, minutes)
+    const before = h.ctx._prompts.length
+    const stopped = stop(h, '休息一下')
+    t.mock.timers.tick(minutes * 60000 - 1)
+    assert.equal(h.ctx._prompts.length, before)
+    t.mock.timers.tick(1)
+    await stopped
+    assert.equal(h.ctx._prompts.length, before + 1)
+    const next = h.ctx._prompts.at(-1)
+    assert.equal(next.mode, 'steer')
+    assert.equal(next.sessionId, h.req.sessionId)
+    assert.match(next.content[0].text, /自由时间内部计时/)
+    consume(h, next)
+    const turn = h.kernel.turnBySession.get(h.req.sessionId)
+    assert.equal(turn.isMaster, false)
+    assert.deepEqual(turn.participants, [])
+    await assert.rejects(h.call('send_message', { text: '测试', target: `group:${GROUP_ID}`, request_id: next.requestId }), /已消费/)
+  }
+  step(h, 16)
+  await h.call('start_awake')
+  const held = stop(h)
+  t.mock.timers.tick(3600000)
+  const row = (await dashboard(h)).active[0]
+  assert.equal(row.activity, '等待消息')
+  assert.equal(row.admitted + row.consumed + row.queued, 0)
+  assert.equal(h.ctx._prompts.length, 4)
+  assert.equal(h.sent.length, 0)
+  await emitRaw(h.kernel, groupAtEvent({ text: '有人回来啦', messageId: 960 }))
+  await held
+  consume(h, h.ctx._prompts.at(-1))
+  step(h, 17)
+  const again = stop(h)
+  assert.equal((await dashboard(h)).active[0].idleWakeAt, Date.now() + 300000)
+  await h.kernel.dsh.cancel(h.req.sessionId, 'owner')
+  await again
+  t.mock.timers.tick(3600000)
+  assert.equal(h.ctx._prompts.length, 5)
+})
+
+test('模型自己安排等待时不被自动唤醒，短活动到期后也不会补唤醒', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const h = await boot(t)
+  await h.call('start_awake', { minutes: 15 }); step(h, 1)
+  const waiting = h.call('wait_for_events', { seconds: 600 })
+  assert.equal((await dashboard(h)).active[0].idleWakeAt, null)
+  t.mock.timers.tick(600000)
+  assert.equal((await waiting).reason, 'timeout')
+  step(h, 2)
+  const stopped = stop(h, '还剩五分钟')
+  assert.equal((await dashboard(h)).active[0].idleWakeAt, null)
+  t.mock.timers.tick(300000)
+  await stopped
+  assert.equal((await dashboard(h)).history[0].result, 'expired')
+  assert.equal(h.ctx._prompts.length, 1)
+})
+
+test('关闭空闲唤醒或内部计时提交失败后仍可收消息，不自动重试', async t => {
+  for (const limit of [0, 1]) await t.test(`上限 ${limit}`, async st => {
+    st.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+    const h = await boot(st, { config: { pluginConfig: { 'free-time': { idleWakeLimit: limit } } } })
+    await h.call('start_awake'); step(h, 2)
+    const fail = st.mock.method(h.ctx.sessionController, 'prompt', async () => { throw new Error('拒绝准入') })
+    const stopped = stop(h, '发会儿呆')
+    st.mock.timers.tick(300000)
+    await new Promise(resolve => setImmediate(resolve))
+    st.mock.timers.tick(3600000)
+    assert.equal(fail.mock.callCount(), limit)
+    assert.equal((await dashboard(h)).active[0].activity, '等待消息')
+    fail.mock.restore()
+    await emitRaw(h.kernel, groupAtEvent({ text: '继续聊天', messageId: 961 }))
+    await stopped
+    assert.equal(h.ctx._prompts.length, 2)
+    assert.match(h.ctx._prompts.at(-1).content[0].text, /继续聊天/)
+  })
+})
+
+test('计时器到点与新消息重合，只交付真实消息一次', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   const h = await boot(t)
   await h.call('start_awake'); step(h, 2)
   const stopped = stop(h)
-  await waitFor(() => h.kernel.awake.isWaiting(h.req.sessionId))
-  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '继续观察这一条', messageId: 908 }))
+  t.mock.timers.tick(300000)
+  h.kernel.awake.capture({ chatKey: `group:${GROUP_ID}`, messageId: 962, sender: { qq: MEMBER_QQ }, text: '恰好到点', isGroup: true, groupId: GROUP_ID })
   await stopped
   assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
-  assert.equal(h.ctx._prompts.at(-1).mode, 'steer')
+  assert.equal(h.ctx._prompts.length, 2)
+  assert.match(h.ctx._prompts.at(-1).content[0].text, /恰好到点/)
 })
 
 test('开启会等待已在途的普通准入完成，后来消息进入持续缓冲', async t => {
@@ -467,7 +595,7 @@ test('自由等待超过普通五分钟TTL仍能继续调用工具，收工后�
   assert.equal(h.kernel.turnBySession.get(h.req.sessionId)._finished, undefined)
   const sent = await h.call('send_message', { target: 'group:' + GROUP_ID, text: '六分钟后仍能活动' })
   assert.equal(sent.ok, true)
-  await stop(h, '休息了')
+  await h.call('end_awake')
   h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
   await assert.rejects(h.call('send_message', { target: 'group:' + GROUP_ID, text: '已结束的旧调用' }), /可信当前会话/)
 })

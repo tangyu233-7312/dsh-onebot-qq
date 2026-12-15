@@ -6,6 +6,8 @@ export default {
   configSchema: {
     enabled: { type: 'bool', default: true, group: '自由时间', label: '允许模型开启自由时间',
       hint: '模型调用工具后才启用当前会话；普通唤醒不自动开启。关闭会结束当前自由时间。' },
+    idleWakeLimit: { type: 'int', default: 3, min: 0, max: 6, step: 1, unit: '次', group: '自由时间',
+      label: '连续空闲时最多自动唤醒', hint: '仅写内部正文或留空后，依次等待 5、10、15 分钟，此后每次等 15 分钟。读到新消息后重新计数。每次唤醒会调用模型，0 只等消息。模型自己指定的等待不受影响。' },
     stickerPerMinute: amount('每分钟最多表情', 8, '条'),
     ttsPerMinute: amount('每分钟最多语音', 6, '条'),
     imagePerHour: amount('每小时最多生图', 12, '次'), imagePerDay: amount('24小时最多生图', 40, '次'),
@@ -21,11 +23,16 @@ export default {
       return budget?.ok === false ? budget : null
     }
     bot.registerTool('start_awake', {
-      description: '开启当前会话的自由时间：持续接收本群或本私聊的合规新消息，可随兴趣翻群、阅读、观看、唱歌、创作、发话或等待。没有必须完成的任务或汇报。QQ发送工具不结束自由时间，只有正常最终正文才结束；需要安静观察时用wait_for_events。',
+      description: '开启当前会话的自由时间，持续接收本群或本私聊的合规新消息。可随兴趣行动、发话或发呆，无须汇报。QQ发送和内部正文都不结束活动。想等用wait_for_events，决定收工才用end_awake。',
       parameters: {
         minutes: { type: 'number', description: '可选，活动时长 1 至 1440 分钟的整数。例如半小时填 30，两小时填 120。留空不限时，同一活动重复开启不续期。' },
       },
       execute: (args, exec) => ready() || bot.shared.awake.start(bot.currentTurn(), exec, args),
+    })
+    bot.registerTool('end_awake', {
+      description: '主动结束当前聊天的整段自由时间，恢复普通唤醒。只在确实决定收工时单独调用。回复完一条消息、暂时无事或想休息都可以继续留在自由时间。',
+      parameters: {},
+      execute: (_args, exec) => bot.shared.awake?.end(bot.currentTurn(), exec) ?? { ok: false, reason: '自由时间服务暂不可用' },
     })
     bot.registerCommand('awake', {
       permission: 'master', description: '查看当前聊天的自由时间，/awake stop 结束本次活动',
@@ -42,7 +49,9 @@ export default {
           return reply(result.ok ? result.message : result.error)
         }
         const limit = row.remainingMinutes == null ? '不限时' : `剩余 ${row.remainingMinutes} 分钟`
-        return reply(`自由时间${row.waiting ? '正在等待消息' : '进行中'}，${limit}，缓冲 ${row.queued} 条`)
+        const status = row.idleWakeAt ? `休息中，约 ${Math.max(1, Math.ceil((row.idleWakeAt - Date.now()) / 60000))} 分钟后自动醒来`
+          : row.waiting ? '正在等待消息' : '进行中'
+        return reply(`自由时间${status}，${limit}，缓冲 ${row.queued} 条`)
       },
     })
     bot.registerTool('wait_for_events', {

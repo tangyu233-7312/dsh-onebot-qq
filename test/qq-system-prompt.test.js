@@ -90,13 +90,16 @@ test('没有联网段时不凭空增加搜索说明，投递工具名跟随实�
 })
 
 test('自由时间状态每次装配均可恢复，退出后清除旧状态且普通预设不受影响', () => {
-  const options = { tools: [...toolsFor(), { name: 'mcp__qq__start_awake' }, { name: 'mcp__qq__wait_for_events' }] }
+  const options = { tools: [...toolsFor(), { name: 'mcp__qq__start_awake' }, { name: 'mcp__qq__wait_for_events' }, { name: 'mcp__qq__end_awake' }] }
   const source = assembly()
   const active = compactQQSystemPrompt(source, { ...options, awakeActive: true })
   const restored = compactQQSystemPrompt(assembly(), { ...options, awakeActive: true })
   const state = result => result.sections.filter(section => section.name === 'qq:free-time-state')
   assert.equal(state(active).length, 1)
   assert.match(state(restored)[0].text, /无强制任务|等待/)
+  assert.match(state(restored)[0].text, /end_awake/)
+  assert.match(textOf(active), /mcp__qq__end_awake/)
+  assert.doesNotMatch(textOf(active), /才写最终正文/)
   assert.equal(state(compactQQSystemPrompt(active, { ...options, awakeActive: true })).length, 1)
   assert.equal(state(compactQQSystemPrompt(active, options)).length, 0)
   assert.equal(state(source).length, 0)

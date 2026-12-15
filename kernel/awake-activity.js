@@ -18,7 +18,7 @@ export function createAwakeActivity() {
     record(entry.chatKey, '自由时间', reason)
   }
   async function trackTool(turn, name, execute) {
-    if (!turn?.awakeEpoch || name === 'start_awake' || name === 'wait_for_events') return execute()
+    if (!turn?.awakeEpoch || ['start_awake', 'wait_for_events', 'end_awake'].includes(name)) return execute()
     const { awakeEpoch: epoch, chatKey } = turn
     const tools = running.get(epoch) || new Set()
     const item = { label: ACTIVITIES.get(name) || '使用工具' }
@@ -43,7 +43,7 @@ export function createAwakeActivity() {
       const { chatKey, epoch, startedAt, expiresAt, queued, admitted, consumed, waiting } = row
       const labels = [...new Set(Array.from(running.get(epoch) || [], tool => tool.label))]
       return { chatKey, epoch, startedAt, expiresAt, remainingMinutes: row.remainingMinutes, queued, admitted, consumed,
-        activity: labels.join('、') || (waiting ? '等待消息' : '活动中') }
+        idleWakeAt: row.idleWakeAt, activity: labels.join('、') || (row.idleWakeAt ? '休息中' : waiting ? '等待消息' : '活动中') }
     })
     return { active, budget, history: history.map(row => ({ ...row })) }
   }

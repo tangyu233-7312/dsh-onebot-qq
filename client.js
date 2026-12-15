@@ -628,7 +628,7 @@ window.__ModuleLoader__.load({
 			if (!dashboard) return h('p', { style: S.msg }, '自由时间状态暂不可用')
 			const { active, history, budget } = dashboard
 			const resources = { sticker: '表情', tts: '语音', image: '生图', video: '视频', sing: '唱歌', qzone: '空间' }
-			const results = { final: '正常结束', error: '异常中止', expired: '到期', owner: '主人结束', cancelled: '已取消',
+			const results = { final: '自主结束', error: '异常中止', expired: '到期', owner: '主人结束', cancelled: '已取消',
 				disabled: '已停用', reset: '会话已重置', 'turn-end': '回合结束', accepted: '已接单', completed: '工具完成', failed: '工具失败' }
 			const clock = at => new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 			const chat = key => {
@@ -647,6 +647,7 @@ window.__ModuleLoader__.load({
 						h('strong', { key: 'name' }, chat(row.chatKey)),
 						h('span', { key: 'state', style: { ...S.chip, marginLeft: 8 } }, row.activity),
 						h('div', { key: 'time', style: S.msg }, `${clock(row.startedAt)} 开始 · ${row.expiresAt == null ? '不限时' : `${clock(row.expiresAt)} 到期 · 剩余 ${row.remainingMinutes} 分钟`}`),
+						row.idleWakeAt && h('div', { key: 'idle', style: S.msg }, `预计 ${clock(row.idleWakeAt)} 自动醒来`),
 						h('div', { key: 'queue', style: S.msg }, `缓冲 ${row.queued} · 宿主接收 ${row.admitted} · 已读取 ${row.consumed}`),
 					]),
 					h('button', { key: 'stop', style: S.btn, disabled: busy, onClick: () => stop(row) }, '结束活动'),

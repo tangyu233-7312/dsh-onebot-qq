@@ -125,7 +125,7 @@ test('取消及卸载均释放等待，旧代次不会自动重新启用', async
   }
 })
 
-test('最终正文关闸，未交付的明确请求在turn/end后转交，普通观察不续醒', async t => {
+test('自主结束后，未交付的明确请求在turn/end后转交，普通观察不续醒', async t => {
   const h = setup(t, { maxBatch: 2 })
   h.coordinator.capture(message(1))
   h.coordinator.capture(message(2, '请回答', { wake: { kind: 'at' } }))
