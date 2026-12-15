@@ -134,7 +134,7 @@
               fetch: true
               searchTimeoutMs: 60000
 
-          # ── 上下文压缩：QQ 会话长，阈值调低、保留量调小 ──
+          # ── 上下文压缩：按模型窗口比例触发，保留近期对话 ──
           - id: compaction
             name: cordis:group
             group: true
@@ -145,7 +145,7 @@
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
                 config:
-                  thresholdRatio: 0.1
+                  thresholdRatio: 0.4
                   retainTokens: 20000
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
