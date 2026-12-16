@@ -2,7 +2,7 @@
  * plugins/long-memory/store.js — 长期记忆的持久化层。
  *
  * 两种形态各管一件事：
- *   · `memories.jsonl`：**append-only 事件流**（add / recall / forget / restore / boost）。
+ *   · `memories.jsonl`：**append-only 事件流**（add / recall / forget / restore / lifecycle / boost / purge）。
  *     它是唯一真相：谁在什么时候记了什么、被想起过几次、为什么忘掉，都留在历史里。
  *   · `memories.json`：**压缩快照**（当前视图 + 水位），启动时先读快照，再回放快照之后的 JSONL 尾部。
  *
@@ -28,6 +28,7 @@ const PENDING = '.organize-pending'
 const KEEP_REVISIONS = 10
 const MEMORY_TYPES = new Set(['commitment', 'plan', 'preference', 'event', 'emotion', 'fact'])
 const MEMORY_STATES = new Set(['active', 'completed', 'cancelled', 'superseded', 'expired', 'stale'])
+const MEMORY_VIEW_STATES = new Set(['current', 'history'])
 
 const rid = () => Math.random().toString(36).slice(2, 6)
 
@@ -58,6 +59,7 @@ function storedMemory(m, fallbackId = '') {
     ...(Number(m.dueAt) > 0 && Number.isFinite(new Date(Number(m.dueAt)).getTime()) ? { dueAt: Number(m.dueAt) } : {}),
     createdAt: at, lastRecalledAt: 0, lastReinforcedAt: Number(m.lastReinforcedAt) || 0,
     recallCount: 0, forgottenAt: 0, forgetReason: '', origin: String(m.origin || 'organize'),
+    ...(MEMORY_VIEW_STATES.has(String(m.viewState || '')) ? { viewState: String(m.viewState) } : {}),
   }
   if (['plan', 'commitment'].includes(memory.memoryType)) {
     if (m.alarmId) memory.alarmId = String(m.alarmId)
@@ -150,6 +152,10 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       })
       return
     }
+    if (ev.op === 'purgeMany' && Array.isArray(ev.ids)) {
+      for (const id of ev.ids) view.delete(String(id))
+      return
+    }
       const id = String(ev.id || '')
       if (!id) return
       if (ev.op === 'purge') { view.delete(id); return }
@@ -192,6 +198,25 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       row.memory.stateUpdatedAt = at
       if (Number.isFinite(Number(ev.dueAt))) row.memory.dueAt = Number(ev.dueAt)
       if (Array.isArray(ev.relatedIds)) row.memory.relatedIds = [...new Set(ev.relatedIds.map(String))].slice(0, 12)
+    } else if (ev.op === 'lifecycle') {
+      if (!['current', 'history', 'forgotten'].includes(String(ev.state || ''))) return
+      if (ev.state === 'forgotten') {
+        row.forgottenAt = at || Date.now()
+        row.forgetReason = String(ev.reason || '控制台手动忘掉')
+        row.memory.forgottenAt = row.forgottenAt
+        row.memory.forgetReason = row.forgetReason
+      } else {
+        row.forgottenAt = 0
+        row.forgetReason = ''
+        row.memory.forgottenAt = 0
+        row.memory.forgetReason = ''
+        row.memory.viewState = ev.state
+        row.memory.restoredAt = at
+        if (ev.state === 'current' && ['plan', 'commitment'].includes(String(row.memory.memoryType || '')) && row.memory.state !== 'active') {
+          row.memory.state = 'active'
+          row.memory.stateUpdatedAt = at
+        }
+      }
     }
   }
 
@@ -497,6 +522,24 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
     }
   }
 
+  function backupPurgedMemories(memories) {
+    try {
+      if (appendUncertain) { syncFile(eventFile); replayFrom(replayOffset); appendUncertain = false }
+      ensureDir(revDir)
+      const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17)
+      const name = `purge-${ts}-${randomUUID()}.json`
+      writeJsonFileSync(path.join(revDir, name), { tag: 'purge', savedAt: Date.now(), memories }, { mode: 0o600 })
+      const files = fs.readdirSync(revDir).filter(n => /^purge-\d{17}-[a-f0-9-]{36}\.json$/.test(n)).sort()
+      while (files.length > KEEP_REVISIONS) {
+        const file = files.shift()
+        try { fs.unlinkSync(path.join(revDir, file)) } catch { /* ignore */ }
+      }
+    } catch (e) {
+      log.warn?.(`[long-memory] 删除记录快照失败: ${e.message}`)
+      throw new Error('无法保存本次删除记录快照，已停止操作。请检查记忆目录的写入权限和剩余空间。')
+    }
+  }
+
   const api = {
     dir: root,
     /** 当前全部条目（含已遗忘；含内部 recall 状态）。返回浅拷贝，别改内部对象。 */
@@ -724,13 +767,40 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
       return true
     },
 
-    /** 硬删一条（控制台 purge）：先备份库，再追加 purge 事件。 */
+    /** 硬删一条：只留本条的删除快照，再追加 purge 事件。 */
     purge(id) {
-      if (!view.has(String(id))) return false
-      backupBook('purge')
+      const row = view.get(String(id))
+      if (!row) return false
+      backupPurgedMemories([row.memory])
       const ev = { op: 'purge', id: String(id), at: Date.now() }
-      append(ev); applyEvent(ev)
-      try { saveNow() } catch { /* 快照失败不影响事件流 */ }
+      append(ev, { durable: true }); applyEvent(ev)
+      return true
+    },
+
+    /** 硬删多条：只留本批被删记录的快照，再追加一个原子批次事件。 */
+    purgeMany(ids) {
+      const unique = [...new Set((Array.isArray(ids) ? ids : []).map(id => String(id || '').trim()).filter(Boolean))]
+      if (!unique.length) return 0
+      if (unique.length > 100) throw new Error('一次最多彻底删除 100 条记忆')
+      const existing = unique.filter(id => view.has(id))
+      if (!existing.length) return 0
+      backupPurgedMemories(existing.map(id => view.get(id).memory))
+      const ev = { op: 'purgeMany', ids: existing, at: Date.now() }
+      append(ev, { durable: true }); applyEvent(ev)
+      return existing.length
+    },
+
+    /** 设置控制台记忆视图状态；forgottenAt 仍是遗忘状态的唯一标记。 */
+    setLifecycle(id, state, reason = '控制台手动忘掉') {
+      const key = String(id)
+      const row = view.get(key)
+      if (!row) return false
+      if (!['current', 'history', 'forgotten'].includes(String(state || ''))) throw new Error('记忆状态无效')
+      if (state === 'forgotten' && row.forgottenAt) return true
+      if (state === 'current' && !row.forgottenAt && row.memory.viewState === 'current') return true
+      if (state === 'history' && !row.forgottenAt && row.memory.viewState === 'history') return true
+      const ev = { op: 'lifecycle', id: key, state, at: Date.now(), ...(state === 'forgotten' ? { reason } : {}) }
+      append(ev, { durable: true }); applyEvent(ev)
       return true
     },
 

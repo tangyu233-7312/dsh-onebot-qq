@@ -21,11 +21,26 @@ window.__ModuleLoader__.load({
 			RefreshCw: [["path",{"d":"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"}],["path",{"d":"M21 3v5h-5"}],["path",{"d":"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"}],["path",{"d":"M8 16H3v5"}]],
 			ArrowLeft: [["path",{"d":"m12 19-7-7 7-7"}],["path",{"d":"M19 12H5"}]],
 			X: [["path",{"d":"M18 6 6 18"}],["path",{"d":"m6 6 12 12"}]],
+			MessageCircle: [["path",{"d":"M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"}]],
 		}
 		const icon = (name, size = 16) => h('svg', { key: name, 'aria-hidden': true, width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
 			stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
 			iconNodes[name].map(([tag, attrs], key) => h(tag, { key, ...attrs })))
 		const actionLabel = label => String(label).replace(/^[^\p{L}\p{N}]+/u, '')
+		const SIDEBAR_PREF_KEY = 'dsh-onebot-qq.sidebar-entry'
+		const SIDEBAR_CHANGE_EVENT = 'dsh-onebot-qq:sidebar-entry-change'
+		let sidebarEntryFallback
+		const readSidebarEntry = () => {
+			try {
+				const value = localStorage.getItem(SIDEBAR_PREF_KEY)
+				return value == null ? true : value !== 'false'
+			} catch { return sidebarEntryFallback !== false }
+		}
+		const writeSidebarEntry = shown => {
+			sidebarEntryFallback = Boolean(shown)
+			try { localStorage.setItem(SIDEBAR_PREF_KEY, shown ? 'true' : 'false') } catch { /* 仍更新当前界面 */ }
+			try { window.dispatchEvent(new Event(SIDEBAR_CHANGE_EVENT)) } catch { /* 旧宿主无自定义事件时，下次挂载读取存储 */ }
+		}
 		const line = '1px solid var(--qq-line)'
 		const S = {
 			card: { borderBottom: line, paddingBlock: 14, marginBottom: 8 },
@@ -71,8 +86,10 @@ window.__ModuleLoader__.load({
 		.qq-console h3{font-size:15px;line-height:1.5;font-weight:600}
 		.qq-console :is(.qq-top,.qq-filters,.qq-main,.qq-sub,.qq-inline,.qq-heading,.qq-online,.qq-links){display:flex;align-items:center;gap:8px}
 		.qq-console .qq-top{justify-content:space-between;border-bottom:1px solid var(--qq-line);margin-bottom:12px;gap:18px}
-		.qq-console .qq-filters{gap:14px;font-size:13px;padding-block:6px;min-width:0;flex:1;justify-content:flex-end}
-		.qq-console .qq-search{position:relative;flex:1;min-width:0;max-width:270px}
+		.qq-console .qq-filters{gap:14px;font-size:13px;padding-block:6px;min-width:0;flex:1;flex-wrap:wrap;justify-content:flex-end}
+		.qq-console .qq-search{position:relative;flex:1 1 180px;min-width:0;max-width:270px}
+		.qq-console .qq-workspace-title{border-bottom:1px solid var(--qq-line);margin-bottom:10px;padding-bottom:8px}
+		.qq-console .qq-workspace-title h1{font-size:20px;line-height:1.4;font-weight:600;margin:0}
 		.qq-console .qq-search svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--qq-muted)}
 		.qq-console .qq-filters label{white-space:nowrap;cursor:pointer}
 		.qq-console .qq-main{gap:22px;align-self:stretch}
@@ -1499,7 +1516,7 @@ window.__ModuleLoader__.load({
 
 		// ═══════════ 外壳：页内标签页（设置导航只占一格）+ 共享状态 ═══════════
 		function ConsoleShell(props) {
-			const { ctx } = props
+			const { ctx, standalone = false } = props
 			const { useState, useEffect, useCallback } = react
 			const [schema, setSchema] = useState(null)
 			const [status, setStatus] = useState(null)
@@ -1513,12 +1530,26 @@ window.__ModuleLoader__.load({
 			const [query, setQuery] = useState('')
 			const [nav, setNav] = useState('')
 			const [modified, setModified] = useState(false)
+			const [sidebarEntryVisible, setSidebarEntryVisible] = useState(readSidebarEntry)
 			const schemaVersion = react.useRef(null)
 			const refreshEpoch = react.useRef(0)
 			const [destination, setDestination] = useState(null)
 			const [fieldError, setFieldError] = useState(null)
 			const root = react.useRef(null)
 			const backTo = react.useRef('')
+			useEffect(() => {
+				const sync = () => setSidebarEntryVisible(readSidebarEntry())
+				window.addEventListener(SIDEBAR_CHANGE_EVENT, sync)
+				window.addEventListener('storage', sync)
+				return () => {
+					window.removeEventListener(SIDEBAR_CHANGE_EVENT, sync)
+					window.removeEventListener('storage', sync)
+				}
+			}, [])
+			const changeSidebarEntry = shown => {
+				setSidebarEntryVisible(shown)
+				writeSidebarEntry(shown)
+			}
 			useEffect(() => {
 				if (!root.current) return
 				const target = destination ? root.current.querySelector(`[data-setting="${CSS.escape(destination.key)}"]`)
@@ -1666,8 +1697,11 @@ window.__ModuleLoader__.load({
 									: curTab.group ? h(GroupTab, Object.assign({}, api, { key: curTab.group, group: curTab.group }))
 										: h(TabOverview, { key: 'o2', ...api })
 
-			return h('div', { className: 'qq-console', ref: root }, [
+			return h('div', { className: 'qq-console', ref: root, style: standalone ? { maxWidth: 1240, padding: '12px 24px' } : undefined }, [
 				h('style', { key: 'style' }, styles),
+				standalone && h('header', { key: 'workspace-title', className: 'qq-workspace-title' }, [
+					h('h1', { key: 'title' }, 'QQ 控制台'),
+				]),
 				h('div', { key: 'top', className: 'qq-top' }, [
 				h('nav', { className: 'qq-main', key: 'tabs', 'aria-label': '控制台页面' }, ['总览', '聊天', '人格', '能力', '系统'].map(label => {
 					const first = label === '总览' ? TABS[0] : TABS.find(t => t.id !== 'overview' && categoryOf(t) === label)
@@ -1680,6 +1714,9 @@ window.__ModuleLoader__.load({
 							onChange: e => setQuery(e.target.value), style: { ...S.input, width: '100%', paddingLeft: 32 } })]),
 					h('label', { key: 'modified', className: 'qq-inline' }, [
 						h('input', { key: 'check', type: 'checkbox', checked: modified, onChange: e => setModified(e.target.checked) }), '仅看已修改',
+					]),
+					!standalone && h('label', { key: 'sidebar-entry', className: 'qq-inline', title: '控制 DSH 主侧边栏是否显示 QQ 控制台入口' }, [
+						h('input', { key: 'check', type: 'checkbox', checked: sidebarEntryVisible, onChange: e => changeSidebarEntry(e.target.checked) }), '显示在侧边栏',
 					]),
 				]),
 				]),
@@ -1786,7 +1823,7 @@ window.__ModuleLoader__.load({
 		 * 三类数据分开取，别混：
 		 *   · 配置（存储范围 / 整理模型 / 参数）→ schema 里的控件，用 ctrlRow 直接渲染并热写 config.json；
 		 *   · 状态（条数/水位/接口是否通）→ RPC `mem` 的 `status`；
-		 *   · 记忆库（列表/搜索/编辑/删除/导出/导入）→ RPC `mem` 的 `list|get|edit|forget|restore|purge|export|import`。
+		 *   · 记忆库（列表/搜索/编辑/删除/导出/导入）→ RPC `mem` 的 `list|get|edit|forget|restore|purge|purgeMany|export|import`。
 		 *
 		 * 为什么单独一个组件：旧页是「每群一篇 md」的形态，新库是「一条条带分数的记忆」，
 		 * 渲染逻辑完全不同；硬塞进旧组件只会让两边都变难读。旧页在新插件跑通后整体移除。
@@ -1803,19 +1840,28 @@ window.__ModuleLoader__.load({
 		  const [detail, setDetail] = useState(null)
 		  const [local, setLocal] = useState('')    // 本页自己的消息（装卸数据/操作的反馈）
 		  const [busy2, setBusy2] = useState(false)
+		  const [selectedIdsState, setSelectedIds] = useState([])
+		  const selectedIds = Array.isArray(selectedIdsState) ? selectedIdsState : []
 		  const [memoryView, setMemoryView] = useState('current')
 		  const [exportText, setExportText] = useState('')
 		  const [previewScope, setPreviewScope] = useState('')
 		  const [previewOut, setPreviewOut] = useState(null)
 		  const [cfgOpen, setCfgOpen] = useState(!!props.destination)
 		  const [editDraft, setEditDraft] = useState(null)
+	  const editorRef = react.useRef(null)
 		  const requestId = react.useRef(0)
 		  const [listPending, setListPending] = useState(false)
+
+	  useEffect(() => {
+	    if (editDraft?.id) editorRef.current?.scrollIntoView?.({ block: 'nearest' })
+	  }, [editDraft?.id])
 
 		  const say = (t) => setLocal(String(t || ''))
 		  const splitList = (value) => String(value || '').split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean)
 		  const openEditor = (m) => setEditDraft({
 		    id: String(m.id || ''),
+	    viewState: String(Number(m.forgottenAt) > 0 ? 'forgotten' : m.viewState || m.view || (m.history ? 'history' : 'current')),
+		    viewStateChanged: false,
 		    originalScope: String(m.scope || ''),
 		    text: String(m.text || ''),
 		    tags: Array.isArray(m.tags) ? m.tags.join(', ') : '',
@@ -1838,10 +1884,17 @@ window.__ModuleLoader__.load({
 		      tags: splitList(editDraft.tags), entities: editDraft.entities,
 		      scope: editDraft.scope, importance: Number(editDraft.importance), memoryType: editDraft.memoryType,
 		    }
+		    if (editDraft.viewStateChanged) patch.viewState = editDraft.viewState
 		    if (['plan', 'commitment'].includes(editDraft.memoryType)) patch.state = editDraft.state
 		    if (!editDraft.alarmStatus) patch.dueAt = editDraft.dueAt ? Date.parse(editDraft.dueAt) : ''
 		    if (editDraft.scope === editDraft.originalScope) patch.relatedIds = splitList(editDraft.relatedIds)
-		    return act('保存记忆', patch, async () => { setEditDraft(null); setDetail(null); await loadList(); await loadStatus() })
+		    return act('保存记忆', patch, async () => {
+		      const targetView = editDraft.viewStateChanged ? editDraft.viewState : memoryView
+		      setEditDraft(null); setDetail(null)
+		      if (editDraft.viewStateChanged) setMemoryView(targetView)
+		      await loadList(q, scopeFilter, targetView, editDraft.viewStateChanged ? 0 : list?.page || 0)
+		      await loadStatus()
+		    })
 		  }
 
 		  // 兼容宿主直接返回结果和包装为 { ok, value } 两种形式。
@@ -1864,6 +1917,7 @@ window.__ModuleLoader__.load({
 
 		  const loadList = useCallback(async (kw = q, scope = scopeFilter, view = memoryView, page = 0) => {
 		    const id = ++requestId.current
+		    setSelectedIds([])
 		    setListPending(true)
 		    try {
 		      const r = unwrap(await call({ op: 'list', q: kw, scope, view, page, limit: 50 }))
@@ -1967,7 +2021,7 @@ window.__ModuleLoader__.load({
 
 		  // ── 记忆库 ──────────────────────────────────────────────────────────
 		  const items = (list && list.items) || []
-		  const editBox = editDraft ? h('div', { style: S.card, key: 'edit-memory' }, [
+  const editBox = editDraft ? h('div', { style: { ...S.card, border: '1px solid var(--qq-field)', padding: 12, background: 'var(--qq-hover)' }, key: 'edit-memory', ref: editorRef }, [
 		    h('div', { style: S.title, key: 'title' }, '编辑记忆'),
 		    h('label', { key: 'text-label', style: { display: 'block', fontSize: 12, marginTop: 8 } }, '正文'),
 		    h('textarea', { key: 'text', value: editDraft.text, rows: 3, disabled: busy2,
@@ -1978,16 +2032,28 @@ window.__ModuleLoader__.load({
 		      h('input', { key: 'tags', style: Object.assign({}, S.input, { width: 240 }), value: editDraft.tags, disabled: busy2, placeholder: '逗号分隔', onChange: (e) => updateDraft('tags', e.target.value) }),
 		      h('label', { key: 'scope-label', style: { fontSize: 12 } }, '会话'),
 		      h('input', { key: 'scope', style: Object.assign({}, S.input, { width: 190 }), value: editDraft.scope, disabled: busy2, onChange: (e) => updateDraft('scope', e.target.value) }),
-		      h('label', { key: 'importance-label', style: { fontSize: 12 } }, '重要性'),
-		      h('input', { key: 'importance', type: 'number', min: 0, max: 1, step: 0.05, style: S.input, value: editDraft.importance, disabled: busy2, onChange: (e) => updateDraft('importance', e.target.value) }),
 		    ]),
 		    h('div', { style: S.row, key: 'meta2' }, [
+		      h('label', { key: 'importance-field', style: { ...S.row, padding: 0, fontSize: 12 } }, [
+		        '重要性',
+		        h('input', { key: 'importance', type: 'number', min: 0, max: 1, step: 0.05, style: S.input, value: editDraft.importance, disabled: busy2, onChange: (e) => updateDraft('importance', e.target.value) }),
+		      ]),
+		      h('label', { key: 'view-state-field', style: { ...S.row, padding: 0, fontSize: 12 } }, [
+		        '记忆状态',
+		        h('select', { key: 'view-state', style: Object.assign({}, S.input, { width: 150 }), value: editDraft.viewState, disabled: busy2, onChange: (e) => {
+		          updateDraft('viewState', e.target.value)
+		          updateDraft('viewStateChanged', true)
+		          if (e.target.value === 'current' && ['plan', 'commitment'].includes(editDraft.memoryType)) updateDraft('state', 'active')
+		        } }, [
+		          ...[['current', '进行中'], ['history', '仅历史'], ['forgotten', '已遗忘']].map(([v, label]) => h('option', { key: v, value: v }, label)),
+		        ]),
+		      ]),
 		      h('label', { key: 'type-label', style: { fontSize: 12 } }, '类型'),
 		      h('select', { key: 'type', style: Object.assign({}, S.input, { width: 150 }), value: editDraft.memoryType, disabled: busy2, onChange: (e) => updateDraft('memoryType', e.target.value) }, [
 		        ...[['fact', '事实'], ['preference', '偏好'], ['event', '经历'], ['emotion', '情绪'], ['plan', '计划'], ['commitment', '承诺']].map(([v, label]) => h('option', { key: v, value: v }, label)),
 		      ]),
 		      ['plan', 'commitment'].includes(editDraft.memoryType) ? h('span', { key: 'plan-fields', style: { display: 'contents' } }, [
-		        h('label', { key: 'state-label', style: { fontSize: 12 } }, '状态'),
+		        h('label', { key: 'state-label', style: { fontSize: 12 } }, '计划状态'),
 		        h('select', { key: 'state', style: Object.assign({}, S.input, { width: 150 }), value: editDraft.state, disabled: busy2, onChange: (e) => updateDraft('state', e.target.value) }, [
 		          ...[['active', '进行中'], ['completed', '已完成'], ['cancelled', '已取消'], ['superseded', '已替代'], ['expired', '已过期'], ['stale', '待确认']].map(([v, label]) => h('option', { key: v, value: v }, label)),
 		        ]),
@@ -2009,6 +2075,17 @@ window.__ModuleLoader__.load({
 		    ]),
 		  ]) : null
 		  const scopes = list?.scopes || (st.scopes || []).map((s) => s.scope)
+		  const pageSelected = items.length > 0 && items.every((m) => selectedIds.includes(String(m.id)))
+		  const togglePageSelection = checked => setSelectedIds(checked ? items.map((m) => String(m.id)) : [])
+		  const bulkDelete = () => props.setConfirmBox({
+		    title: `彻底删除所选 ${selectedIds.length} 条记忆？`,
+	    lines: ['只保留本次所选记录的快照，不备份整个记忆库。', '这些记录将从记忆库和导出结果中移除。'],
+		    okLabel: '彻底删除',
+		    onOk: () => act('批量彻底删除', { op: 'purgeMany', ids: [...selectedIds] }, async () => {
+		      setSelectedIds([])
+		      await refreshAll()
+		    }),
+		  })
 		  const switchView = view => {
 		    setMemoryView(view); setDetail(null); setExportText('')
 		    loadList(q, scopeFilter, view)
@@ -2040,6 +2117,14 @@ window.__ModuleLoader__.load({
 		            onClick: () => switchView(view) }, `${label} ${list?.counts?.[view] ?? '—'}`))),
 		      pager,
 		    ]),
+			    items.length > 0 && h('div', { key: 'bulk-actions', style: { ...S.row, justifyContent: 'space-between', borderBottom: line, paddingBlock: 6 } }, [
+			      h('label', { key: 'select-page', className: 'qq-inline' }, [
+			        h('input', { key: 'check', type: 'checkbox', checked: pageSelected, disabled: busy2 || listPending, onChange: e => togglePageSelection(e.target.checked) }),
+			        '全选本页',
+			      ]),
+			      h('span', { key: 'count', style: S.msg }, `已选 ${selectedIds.length} 条`),
+			      selectedIds.length > 0 && h('button', { key: 'delete', type: 'button', style: { ...S.btn, color: 'var(--qq-warn)' }, disabled: busy2 || listPending, onClick: bulkDelete }, '批量彻底删除'),
+			    ]),
 		    h('details', { key: 'io', style: { order: 1 } }, [
 		      h('summary', { key: 'open', style: S.msg }, '整库导入与导出'),
 		      h('div', { key: 'tools', style: S.row }, [
@@ -2065,7 +2150,12 @@ window.__ModuleLoader__.load({
 		          padding: '9px 0', borderBottom: line, fontSize: 14,
 		        },
 		      }, [
+	        editDraft?.id === String(m.id) ? editBox : null,
 		        h('div', { key: 'a', style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } }, [
+		      h('input', { key: 'select', type: 'checkbox', checked: selectedIds.includes(String(m.id)), 'aria-label': `选择记忆 ${m.id}`, title: '选择记忆', disabled: busy2, onChange: e => setSelectedIds(ids => {
+		        const current = Array.isArray(ids) ? ids : []
+		        return e.target.checked ? [...new Set([...current, String(m.id)])] : current.filter(id => id !== String(m.id))
+		      }) }),
 		          h('span', { key: 'w', style: S.msg }, m.forgottenAt ? `遗忘于 ${fmtTime(m.forgottenAt)}` : `${m.sourceAt ? '提及' : '记录'}于 ${fmtTime(m.sourceAt || m.createdAt)}`),
 		          h('span', { key: 's', style: S.msg }, String(m.scope || '')),
 		          h('span', { key: 'i', style: S.chip }, `重要 ${Number(m.importance || 0).toFixed(2)}`),
@@ -2095,7 +2185,7 @@ window.__ModuleLoader__.load({
 		          h('button', {
 		            key: 'p', style: Object.assign({}, S.btn, { color: 'var(--qq-warn)' }), disabled: busy2,
 		            onClick: () => {
-		              const ok = window.confirm('彻底删除这一条？会先整库备份到 .revisions/，然后从库和导出里都去掉。')
+	              const ok = window.confirm('彻底删除这一条？只保留本条记录快照，然后从库和导出里移除。')
 		              if (ok) act('彻底删除', { op: 'purge', id: m.id }, refreshAll)
 		            },
 		          }, '彻底删除'),
@@ -2151,9 +2241,13 @@ window.__ModuleLoader__.load({
 		        : `失败：${previewOut.code || ''} ${previewOut.reason || ''}`) : null,
 		  ])
 
-		  return h('div', { style: { overflowWrap: 'anywhere' } }, [top, cfgOpen ? cfgBlock : null, editBox, recalls, detailBox, lib, previewBox])
+	  return h('div', { style: { overflowWrap: 'anywhere' } }, [top, cfgOpen ? cfgBlock : null, recalls, detailBox, lib, previewBox])
 		}
 
+
+		function SidebarIcon({ size }) {
+			return icon('MessageCircle', Number(size) > 0 ? Number(size) : 18)
+		}
 
 		function apply(ctx) {
 			ctx.slots.inject('settings.section', () => {
@@ -2163,6 +2257,44 @@ window.__ModuleLoader__.load({
 				)
 				return typeof dispose === 'function' ? dispose : () => {}
 			})
+			try {
+				ctx.slots.inject('sidebar.panellist', () => {
+					let disposeRow
+					const sync = () => {
+						const wanted = readSidebarEntry()
+						if (wanted && !disposeRow) {
+							const dispose = ctx.slots.register({
+								name: 'sidebar.panellist', id: 'dsh-onebot-qq', order: 30, label: () => 'QQ 控制台',
+							}, SidebarIcon)
+							disposeRow = typeof dispose === 'function' ? dispose : () => {}
+						} else if (!wanted && disposeRow) {
+							disposeRow()
+							disposeRow = undefined
+						}
+					}
+					const onChange = () => sync()
+					sync()
+					window.addEventListener(SIDEBAR_CHANGE_EVENT, onChange)
+					window.addEventListener('storage', onChange)
+					return () => {
+						window.removeEventListener(SIDEBAR_CHANGE_EVENT, onChange)
+						window.removeEventListener('storage', onChange)
+						disposeRow?.()
+					}
+				})
+			} catch (error) {
+				console.warn('[dsh-onebot-qq] DSH 侧边栏入口不可用，设置页仍可打开：', error)
+			}
+			try {
+				ctx.slots.inject('main', () => {
+					const dispose = ctx.slots.register({ name: 'main', key: 'dsh-onebot-qq', inject: () => ({ ctx }) }, () =>
+						h('div', { style: { height: '100%', minHeight: 0, overflow: 'auto' } }, h(ConsoleShell, { ctx, standalone: true })),
+					)
+					return typeof dispose === 'function' ? dispose : () => {}
+				})
+			} catch (error) {
+				console.warn('[dsh-onebot-qq] DSH 主工作区页面不可用，设置页仍可打开：', error)
+			}
 		}
 
 		const inject = ['slots', 'connection']

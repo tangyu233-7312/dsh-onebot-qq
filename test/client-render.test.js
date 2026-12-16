@@ -5,16 +5,38 @@ import { makeShellReact, loadClient, renderClientPage, findElement, textOfNode, 
 test('控制台能注册到设置入口，数据未到时能显示加载状态', () => {
   const react = makeShellReact({ shell: [] })
   const client = loadClient(react)
-  let registration
+  const registrations = []
   const ctx = {
-    slots: { inject: (_, fn) => fn(), register: (options, component) => { registration = { options, component } } },
+    slots: { inject: (_, fn) => fn(), register: (options, component) => {
+      const registration = { options, component, active: true }
+      registrations.push(registration)
+      return () => { registration.active = false }
+    } },
     connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
   }
   client.apply(ctx)
+  const registration = registrations.find(item => item.options.name === 'settings.section')
+  const sidebar = registrations.find(item => item.options.name === 'sidebar.panellist')
+  const main = registrations.find(item => item.options.name === 'main')
   assert.equal(registration.options.label(), 'QQ 控制台')
+  assert.equal(sidebar.options.label(), 'QQ 控制台', '侧边栏入口默认注册')
+  assert.equal(main.options.key, 'dsh-onebot-qq', '侧边栏入口对应独立主页面')
+  const workspace = main.component({ ctx })
+  assert.equal(workspace.props.children.type.name, 'ConsoleShell')
+  assert.equal(workspace.props.children.props.standalone, true)
   const element = registration.component({ ctx })
   react.__shell()
   const tree = element.type(element.props)
+  const sidebarSetting = findElement(tree, n => n.type === 'label' && textOfNode(n).includes('显示在侧边栏'))
+  assert.ok(findElement(sidebarSetting, n => n.type === 'input').props.checked, '侧边栏开关默认开启')
+  findElement(sidebarSetting, n => n.type === 'input').props.onChange({ target: { checked: false } })
+  assert.equal(sidebar.active, false, '关闭开关后移除侧栏入口')
+  react.__shell()
+  const updated = element.type(element.props)
+  const updatedToggle = findElement(findElement(updated, n => n.type === 'label' && textOfNode(n).includes('显示在侧边栏')), n => n.type === 'input')
+  assert.equal(updatedToggle.props.checked, false)
+  updatedToggle.props.onChange({ target: { checked: true } })
+  assert.equal(registrations.filter(item => item.options.name === 'sidebar.panellist').at(-1).active, true, '重新开启后重新注册入口')
   react.__other()
   assert.match(textOfNode(tree), /读取中|加载中/)
 })
@@ -165,13 +187,50 @@ test('记忆库每条记录都有编辑入口，打开后可改正文、标签�
   assert.match(textOfNode(opened.tree), /关联人物/)
   assert.ok(findElement(opened.tree, n => n.type === 'textarea' && n.props.value === '旧正文'))
   assert.ok(findElement(opened.tree, n => n.type === 'select' && n.props.value === 'fact'))
-  const save = findElement(opened.tree, n => n.type === 'button' && textOfNode(n) === '保存')
+  const itemRow = findElement(opened.tree, n => n.type === 'div' && n.props.key === 'm_test')
+  assert.equal(itemRow.props.children[0].props.key, 'edit-memory', '编辑表单应紧贴所编辑记忆显示')
+  assert.equal(typeof itemRow.props.children[0].props.ref, 'object', '编辑表单应能滚入当前可视区域')
+  const meta1 = findElement(opened.tree, n => n.type === 'div' && n.props.key === 'meta1')
+  const meta2 = findElement(opened.tree, n => n.type === 'div' && n.props.key === 'meta2')
+  assert.doesNotMatch(textOfNode(meta1), /重要性/, '重要性整组应从第一行移走')
+  assert.match(textOfNode(meta2), /重要性.*记忆状态.*进行中.*仅历史.*已遗忘/)
+  const viewState = findElement(opened.tree, n => n.type === 'select' && n.props.value === 'current')
+  viewState.props.onChange({ target: { value: 'history' } })
+  const updated = opened.rerender()
+  const save = findElement(updated, n => n.type === 'button' && textOfNode(n) === '保存')
   await save.props.onClick()
   const editCall = opened.requests.find(([, endpoint, payload]) => endpoint === 'mem' && payload.op === 'edit')
   assert.ok(editCall, '保存应调用 mem.edit')
+  assert.equal(editCall[2].viewState, 'history')
   assert.deepEqual(editCall[2].tags, ['旧标签'])
   assert.equal(editCall[2].text, '旧正文')
   assert.match(editCall[2].entities, /10001: 主人/)
+})
+
+test('记忆库本页多选后只发起一次带所选 ID 的批量彻底删除', async t => {
+  const schema = await bootSchema(t)
+  const items = ['m_select_a', 'm_select_b'].map((id, index) => ({
+    id, scope: 'private:10001', text: `可选择记忆 ${index + 1}`, importance: 0.6,
+    tags: [], entities: [], memoryType: 'fact', createdAt: Date.now() + index, relatedIds: [],
+  }))
+  const page = Array(18).fill(undefined)
+  page[2] = { ok: true, total: 2, filtered: 2, items }
+  page[3] = ''
+  const rendered = renderClientPage({ tab: 'group:记忆', schema, page })
+  const selectAll = findElement(rendered.tree, n => n.type === 'label' && /全选本页/.test(textOfNode(n)))
+  assert.ok(selectAll)
+  findElement(selectAll, n => n.type === 'input').props.onChange({ target: { checked: true } })
+  let tree = rendered.rerender()
+  assert.match(textOfNode(tree), /已选 2 条/)
+  findElement(tree, n => n.type === 'button' && textOfNode(n) === '批量彻底删除').props.onClick()
+  const confirmTree = rendered.renderShell()
+  assert.match(textOfNode(confirmTree), /只保留本次所选记录的快照，不备份整个记忆库/)
+  const confirm = findElement(confirmTree, n => n.type === 'button' && textOfNode(n) === '彻底删除' && n.props.style?.background === '#b3261e')
+  assert.ok(confirm, '批量删除前必须二次确认')
+  await confirm.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const request = rendered.requests.find(([, endpoint, payload]) => endpoint === 'mem' && payload.op === 'purgeMany')
+  assert.deepEqual(request[2].ids, ['m_select_a', 'm_select_b'])
 })
 
 test('记忆页ⓘ悬停时显示深色说明，点击固定后可关闭', async t => {

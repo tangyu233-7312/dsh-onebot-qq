@@ -128,7 +128,63 @@ test('mem.edit：控制台能改正文、标签和类型字段，并拒绝越界
   assert.equal(sameScope.ok, true)
 })
 
-test('记忆导入和彻底删除前保存原记录，备份失败时两种操作都停止', async t => {
+test('mem.edit：控制台状态可在进行中、仅历史、已遗忘间切换并回放', async t => {
+  const { api, lm } = await boot(t)
+  const scope = `private:${ADMIN_QQ}`
+  const add = lm.store.add({ scope, text: '可编辑状态的记忆', dueAt: Date.now() - 1000 })
+  const edit = viewState => api.handle('mem', { op: 'edit', id: add.id, viewState })
+  const list = view => api.handle('mem', { op: 'list', view, scope })
+
+  assert.equal((await list('current')).total, 0, '过期记忆默认仅历史')
+  assert.equal((await edit('current')).ok, true)
+  assert.equal((await list('current')).items[0].id, add.id, '手动进行中覆盖自动过期分类')
+  assert.equal(lm.recall(scope, { text: '可编辑状态的记忆', currentOnly: true }).hits[0]?.memory.id, add.id, '进行中记忆允许进入当前召回')
+
+  assert.equal((await edit('history')).ok, true)
+  const history = await list('history')
+  assert.equal(history.items[0].viewState, 'history')
+  assert.equal(history.items[0].reason, '手动设为仅历史')
+  assert.equal(lm.recall(scope, { text: '可编辑状态的记忆', currentOnly: true }).hits.length, 0, '仅历史记忆不进入当前召回')
+
+  assert.equal((await edit('forgotten')).ok, true)
+  assert.equal((await list('forgotten')).items[0].id, add.id)
+  assert.equal((await api.handle('mem', { op: 'restore', id: add.id })).ok, true)
+  assert.equal((await list('history')).items[0].id, add.id, '恢复后保留上次的仅历史状态')
+  assert.equal((await edit('current')).ok, true)
+  assert.equal((await list('current')).items[0].id, add.id, '编辑可将历史记录重新设为进行中')
+
+  const reopened = createStore({ dir: lm.store.dir, log: { warn() {} } })
+  assert.equal(reopened.get(add.id).viewState, 'current', '重启回放保留手动状态')
+  assert.equal((await edit('invalid')).ok, false)
+})
+
+test('mem.purgeMany：批量删除去重、一次备份并在备份失败时完整停止', async t => {
+  const { api, lm } = await boot(t)
+  const scope = `private:${ADMIN_QQ}`
+  const a = lm.store.add({ scope, text: '批量删除甲' })
+  const b = lm.store.add({ scope, text: '批量删除乙' })
+  const removed = await api.handle('mem', { op: 'purgeMany', ids: [a.id, a.id, 'missing', b.id] })
+  assert.equal(removed.ok, true)
+  assert.equal(removed.deleted, 2)
+  assert.equal(lm.store.size(), 0)
+  const revisions = path.join(lm.store.dir, '.revisions')
+  const files = fs.readdirSync(revisions).filter(file => file.endsWith('.json'))
+  assert.equal(files.length, 1, '整批只生成一份删前快照')
+  assert.match(files[0], /^purge-/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(revisions, files[0]), 'utf8')).memories.map(m => m.text), ['批量删除甲', '批量删除乙'])
+  assert.equal(files.some(file => file.startsWith('book-')), false, '批量删除不能备份整个记忆库')
+  assert.equal(createStore({ dir: lm.store.dir }).size(), 0, '批次事件重启后仍完整生效')
+
+  const second = await boot(t)
+  const c = second.lm.store.add({ scope, text: '备份失败时保留' })
+  fs.writeFileSync(path.join(second.lm.store.dir, '.revisions'), '阻止创建备份目录')
+  const failed = await second.api.handle('mem', { op: 'purgeMany', ids: [c.id] })
+  assert.equal(failed.ok, false)
+  assert.ok(second.lm.store.get(c.id), '备份失败不能删除任何记忆')
+  assert.equal((await second.api.handle('mem', { op: 'purgeMany', ids: Array(101).fill(c.id) })).ok, false)
+})
+
+test('记忆导入保留整库恢复点，彻底删除只保存被删记录；快照失败时操作停止', async t => {
   const { api, lm } = await boot(t)
   const scope = `private:${ADMIN_QQ}`
   const { dir } = lm.store
@@ -140,14 +196,15 @@ test('记忆导入和彻底删除前保存原记录，备份失败时两种操�
   for (const payload of payloads) {
     const result = await api.handle('mem', payload)
     assert.equal(result.ok, false)
-    assert.match(result.error, /备份/)
+    assert.match(result.error, /备份|快照/)
     assert.deepEqual(createStore({ dir }).all().map(m => m.text), ['原记录'])
   }
   fs.unlinkSync(revisions)
   for (const payload of payloads) assert.equal((await api.handle('mem', payload)).ok, true)
   const copies = fs.readdirSync(revisions).map(file => JSON.parse(fs.readFileSync(path.join(revisions, file), 'utf8')))
   assert.deepEqual(copies.find(b => b.tag === 'import').memories.map(m => m.text), ['原记录'])
-  assert.deepEqual(copies.find(b => b.tag === 'purge').memories.map(m => m.text), ['原记录', '新增记录'])
+  assert.deepEqual(copies.find(b => b.tag === 'purge').memories.map(m => m.text), ['原记录'])
+  assert.equal(copies.find(b => b.tag === 'purge').memories.some(m => m.text === '新增记录'), false)
   assert.deepEqual(createStore({ dir }).all().map(m => m.text), ['新增记录'])
 })
 

@@ -50,6 +50,7 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
           id: m.id, scope: m.scope, text: m.text, importance: m.importance, tags: m.tags,
           needsConfirmation: conflicts.has(m.id),
           memoryType: m.memoryType, state: m.state, dueAt: m.dueAt, alarmStatus: m.alarmStatus, relatedIds: m.relatedIds, entities: m.entities,
+          viewState: m.viewState, view: m.view,
           createdAt: m.createdAt, forgottenAt: m.forgottenAt, recallCount: m.recallCount,
           sourceAt: m.sourceAt, forgetReason: m.forgetReason, ...m.status,
           effective: Math.round(effectiveImportance(m, options) * 100) / 100,
@@ -71,6 +72,8 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
     if (op === 'edit') {
       const current = safe(() => api.store.get(id), null)
       if (!current) return { ok: false, error: `没有这条记忆：${id}` }
+      const viewState = Object.prototype.hasOwnProperty.call(payload, 'viewState') ? toStr(payload.viewState) : ''
+      if (viewState && !['current', 'history', 'forgotten'].includes(viewState)) throw new Error('记忆状态无效')
       const nextScope = toStr(payload.scope) || String(current.scope || '')
       // 已存在的旧作用域可以原地修正文案；只有迁移作用域时，才要求目标仍在当前存储范围内
       if (nextScope !== String(current.scope || '') && !api.scopeAllowed(nextScope)) {
@@ -102,7 +105,15 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
         }).filter(Boolean)
       }
       const ok = api.store.edit(id, patch)
+      if (ok && viewState) api.store.setLifecycle(id, viewState)
       return ok ? { ok: true, item: api.store.get(id), message: `记忆已更新` } : { ok: false, error: `没有这条记忆：${id}` }
+    }
+    if (op === 'purgeMany') {
+      if (!Array.isArray(payload.ids) || payload.ids.length < 1 || payload.ids.length > 100) {
+        throw new Error('请选择 1~100 条记忆后再删除')
+      }
+      const deleted = api.store.purgeMany(payload.ids)
+      return { ok: true, deleted, message: `已彻底删除 ${deleted} 条记忆（仅保留本次删除记录快照）` }
     }
     if (op === 'forget') {
       const ok = api.store.forget(id, toStr(payload.reason) || '控制台手动忘掉')
@@ -119,9 +130,8 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
       return ok ? { ok: true, message: `重要性改成 ${v}` } : { ok: false, error: `没有这条记忆：${id}` }
     }
     if (op === 'purge') {
-      // 彻底删除是破坏性操作：必须先整库备份（插件里做），再追加 purge 事件
       const ok = api.store.purge(id)
-      return ok ? { ok: true, message: '已彻底删除（删前整库备份在 .revisions/）' } : { ok: false, error: `没有这条记忆：${id}` }
+      return ok ? { ok: true, message: '已彻底删除（仅保留本条删除记录快照）' } : { ok: false, error: `没有这条记忆：${id}` }
     }
     if (op === 'export') {
       const format = toStr(payload.format) === 'json' ? 'json' : 'md'
@@ -146,7 +156,7 @@ export function createMemoryEndpoints({ kernel, safe, toStr }) {
       const r = await api.testLlm()
       return { ...r, message: r.ok ? `接口通了（${r.ms}ms）` : `接口不通：${r.reason}` }
     }
-    throw new Error(`未知操作：${op}（可用：status / list / get / edit / forget / restore / boost / purge / export / import / organize / preview / testLlm）`)
+    throw new Error(`未知操作：${op}（可用：status / list / get / edit / forget / restore / boost / purge / purgeMany / export / import / organize / preview / testLlm）`)
   }
 
   return { memory, mem }

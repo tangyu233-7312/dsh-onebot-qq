@@ -130,7 +130,7 @@ test('注入：带保护前缀与时间，空列表返回空块', () => {
 })
 
 // ── 存储层 ────────────────────────────────────────────────────────────────
-test('存储：写→重开一致；重复文本合并；软删/恢复；purge 留备份', () => {
+test('存储：写→重开一致；重复文本合并；软删/恢复；purge 只留删除记录快照', () => {
   const dir = tmp('store')
   const s1 = createStore({ dir, log: { warn() {} } })
   const a = s1.add({ scope: 'private:1', text: '爱吃火锅，不放香菜', importance: 0.6, tags: ['火锅'] })
@@ -162,7 +162,27 @@ test('存储：写→重开一致；重复文本合并；软删/恢复；purge �
   s3.purge(a.id)
   assert.equal(s3.get(a.id), null)
   const revDir = path.join(dir, '.revisions')
-  assert.ok(fs.readdirSync(revDir).some((n) => n.startsWith('book-')), 'purge 前要整库备份')
+  const files = fs.readdirSync(revDir)
+  assert.equal(files.length, 1)
+  assert.match(files[0], /^purge-/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(revDir, files[0]), 'utf8')).memories.map(m => m.id), [a.id])
+  assert.ok(!files.some((n) => n.startsWith('book-')), 'purge 不得创建整库备份')
+})
+
+test('存储：连续硬删只留最近 10 份小快照，不因压缩阈值备份整库', () => {
+  const dir = tmp('purge-revisions')
+  const store = createStore({ dir, log: { warn() {} }, maxEventsBeforeCompact: 1 })
+  for (let i = 0; i < 11; i += 1) {
+    const { id } = store.add({ scope: 'private:1', text: `待删记录 ${i}` })
+    assert.equal(store.purge(id), true)
+  }
+
+  const revisions = fs.readdirSync(path.join(dir, '.revisions'))
+  assert.equal(revisions.length, 10)
+  assert.ok(revisions.every(name => name.startsWith('purge-')))
+  assert.ok(revisions.every(name => JSON.parse(fs.readFileSync(path.join(dir, '.revisions', name), 'utf8')).memories.length === 1))
+  assert.equal(store.size(), 0)
+  assert.equal(createStore({ dir, log: { warn() {} } }).size(), 0, '不压缩时重启也会重放删除事件')
 })
 
 test('存储：半行 / 坏行不炸整个库', () => {

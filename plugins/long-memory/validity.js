@@ -76,6 +76,8 @@ function autoWindow(m, options) {
 
 export function validity(m, options = {}) {
   const now = options.now ?? Date.now()
+  if (m.viewState === 'current') return { history: false }
+  if (m.viewState === 'history') return { history: true, reason: '手动设为仅历史' }
   const closed = { completed: '已完成', cancelled: '已取消', superseded: '已被替代', expired: '已过期', stale: '状态待确认' }[m.state]
   if (closed) return { history: true, reason: closed }
   const window = Number(m.dueAt) > 0 ? [Number(m.dueAt), '已过截止时间'] : autoWindow(m, options)
