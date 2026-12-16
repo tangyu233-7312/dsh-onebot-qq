@@ -566,8 +566,8 @@ test('everyMinutes=20：19 分钟没到点不动，20 分钟后才看 —— 分
     // 装配和重载都使用同一组假时钟，避免留下装配时创建的真实 interval。
     s.bot.shared.videoWanderReload()
 
-    // ① 上次是 19 分钟前 → 还差 1 分钟，不该自己看
-    writeStateFile(T - 19 * 60000)
+    // ① 快进后定时器才执行检查，因此写成 18 分钟前，检查点才是 19 分钟。
+    writeStateFile(T - 18 * 60000)
     t.mock.timers.tick(60000)
     await new Promise((res) => setTimeout(res, 300))
     assert.equal(s.delivered.length, 0, '19 分钟未到 20 分钟，不该自己看')
@@ -575,7 +575,14 @@ test('everyMinutes=20：19 分钟没到点不动，20 分钟后才看 —— 分
     // ② 上次是 20 分 1 秒前 → 到点，应触发一次
     writeStateFile(T - 20 * 60000 - 1000)
     t.mock.timers.tick(60000)
-    await new Promise((res) => setTimeout(res, 1800))
+    for (let i = 0; i < 500 && !s.shared.__concluded; i++) {
+      await new Promise((res) => setTimeout(res, 10))
+    }
+    assert.equal(s.shared.__concluded, 1, '到点后应启动观看并完成模拟提交')
+    t.mock.timers.tick(300)
+    for (let i = 0; i < 500 && s.shared.videoWanderStatus().running; i++) {
+      await new Promise((res) => setTimeout(res, 10))
+    }
     assert.equal(s.delivered.length, 1, '过了 20 分钟应触发一次（整小时口径下这里要等满 1 小时）')
   } finally {
     s.restore()
