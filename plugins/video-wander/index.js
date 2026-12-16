@@ -594,7 +594,7 @@ export default {
     // 侧车 frames/ 的 TTL 只有 10 分钟（sidecar.config.json 的 frameTtlMs），主人几小时后追问
     // 「那天那个视频画面是什么」时早就没了。所以看完顺手把抽到的帧**复制一份**到
     //   <dataDir>/state/video-wander/frames/<YYYY-MM-DD>/<bvid>/<观看 id>/00.jpg、01.jpg…
-    // 观看档案和留帧共用控制台保留期；原始 DSH 会话由宿主管理。
+    // 观看档案、留帧和本插件会话共用保留期；DSH 原始会话只归档，不物理删除。
     function framesRoot() {
       return path.join(dataDir, 'state', 'video-wander', 'frames')
     }
@@ -621,10 +621,38 @@ export default {
         return null
       }
     }
+    /** 归档本插件名下超过保留期的空闲会话；宿主会拒绝仍有活动的会话。 */
+    async function archiveExpiredSessions(cutoff) {
+      if (typeof dsh.listSessions !== 'function' || typeof dsh.archive !== 'function') {
+        throw new Error('宿主未提供会话列表或归档接口')
+      }
+      const keys = (dsh.listChatKeys?.() || [...(dsh.sessions?.keys?.() || [])])
+        .filter((key) => key === SESSION_KEY || key.startsWith(SESSION_KEY + ':'))
+      if (!keys.length) return 0
+      const summaries = new Map((await dsh.listSessions()).map((item) => [item.sessionId, item]))
+      let archived = 0
+      for (const key of keys) {
+        const sessionId = dsh.sessionOf?.(key) || dsh.sessions?.get?.(key)
+        const session = summaries.get(sessionId)
+        if (!session || session.running !== false || !Number.isFinite(Number(session.updatedAt))
+          || Number(session.updatedAt) <= 0 || Number(session.updatedAt) >= cutoff) continue
+        try {
+          await dsh.archive(sessionId)
+          archived += 1
+        } catch (e) {
+          log.warn('[看视频的地方] 原始会话归档失败，保留并等待下次清理重试 (' + sessionId + '): ' + e.message)
+        }
+      }
+      if (archived) log.info('[看视频的地方] 已归档过期原始会话 ' + archived + ' 个')
+      return archived
+    }
+
     /** 每天北京时间 23:00 清一次；按帧保存时间判断，不整天误删未过期画面。 */
-    function pruneFrames() {
+    async function pruneFrames() {
       const t = now()
       const cutoff = t - keepDays() * 86400000
+      try { await archiveExpiredSessions(cutoff) }
+      catch (e) { log.warn('[看视频的地方] 原始会话定时归档失败，后续清理会重试: ' + e.message) }
       try {
         history.prune(cutoff)
         const root = framesRoot()
@@ -656,8 +684,8 @@ export default {
       const date = new Date(stamp + offset)
       nextCleanupAt = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 23) - offset
       if (nextCleanupAt <= stamp) nextCleanupAt += 86400000
-      cleanupTimer = setTimeout(() => {
-        try { if (pluginOn()) pruneFrames() } finally { scheduleCleanup() }
+      cleanupTimer = setTimeout(async () => {
+        try { if (pluginOn()) await pruneFrames() } finally { scheduleCleanup() }
       }, nextCleanupAt - stamp)
       cleanupTimer.unref?.()
     }

@@ -98,7 +98,7 @@ export function createMockCtx(opts = {}) {
   const sessionController = {
     async create(req) {
       const sessionId = `mock-session-${++sessionSeq}`
-      sessions.set(sessionId, { ...req, id: sessionId, title: '' })
+      sessions.set(sessionId, { ...req, id: sessionId, sessionId, updatedAt: Date.now(), running: false, title: '' })
       return { sessionId }
     },
     async prompt(req) {

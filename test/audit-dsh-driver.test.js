@@ -35,6 +35,15 @@ test('1. 同 chatKey 10 路并发 ensureSession 只建 1 个会话（防重复�
   assert.equal(h.ctx._sessions.size, before + 1)
 })
 
+test('会话列表只读宿主摘要，不额外创建或唤醒会话', async (t) => {
+  const h = await boot(t)
+  const sid = await h.kernel.dsh.ensureSession(`group:${GROUP_ID}`)
+  const rows = await h.kernel.dsh.listSessions()
+  assert.ok(rows.some((row) => row.sessionId === sid))
+  assert.equal(h.ctx._sessions.size, 1)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
 test('历史被动翻页固定截点；分页失败不返回不完整成功，不创建或唤醒会话', async (t) => {
   const h = await boot(t)
   const requests = []

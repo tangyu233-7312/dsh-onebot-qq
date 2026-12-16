@@ -55,6 +55,7 @@ function setup(over = {}) {
   const shared = { ...(over.shared || {}) }
   const prompts = []
   const sessions = new Map([['desk:video-wander', 'old-wander']])
+  const archivedSessions = new Set()
   const scopes = new Map()
   /** 侧车 /read 的请求体（断言长视频分档真的传下去了） */
   const readBodies = []
@@ -100,7 +101,14 @@ function setup(over = {}) {
     shared,
     dsh: {
       sessions,
-      sessionOf: (key) => over.legacyEvents ? sessions.get(key) : '',
+      sessionOf: (key) => sessions.get(key) || '',
+      listChatKeys: () => [...sessions.keys()],
+      async listSessions() { return (over.sessionSummaries || []).filter((row) => !archivedSessions.has(row.sessionId)) },
+      async archive(sessionId) {
+        if (over.archiveFailures?.has(sessionId)) throw new Error('会话仍有活动')
+        archivedSessions.add(sessionId)
+        over.archivedSessions?.push(sessionId)
+      },
       async readSessionEvents() { return over.legacyEvents || [] },
       async ensureSession(key, title) {
         shared.__session = { key, title }
@@ -153,7 +161,7 @@ function setup(over = {}) {
 
   plugin.setup(bot)
   const restore = () => { shared.__dispose?.(); globalThis.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }) }
-  return { bot, tools, delivered, pluginDelivered, selfLogRows, shared, prompts, cfg, restore, dir, readBodies, triggerTurnEnd: () => turnEndCb?.() }
+  return { bot, tools, delivered, pluginDelivered, selfLogRows, shared, prompts, cfg, over, restore, dir, readBodies, triggerTurnEnd: () => turnEndCb?.() }
 }
 
 test('跑一次：挑视频 → 抽帧 → 交感想 → 发给主人私聊', async () => {
@@ -806,6 +814,19 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
   try {
     const expiredAt = begin - 3 * 86400000 - 60000
     const liveAt = begin - 3 * 86400000 + 120000
+    const archivedSessions = []
+    const archiveFailures = new Set(['retry-session'])
+    for (const [key, sid] of [['desk:video-wander:old', 'old-session'],
+      ['desk:video-wander:live', 'live-session'], ['desk:video-wander:busy', 'busy-session'],
+      ['desk:video-wander:retry', 'retry-session']]) s.bot.dsh.sessions.set(key, sid)
+    s.over.sessionSummaries = [
+      { sessionId: 'old-session', updatedAt: expiredAt, running: false },
+      { sessionId: 'live-session', updatedAt: liveAt, running: false },
+      { sessionId: 'busy-session', updatedAt: expiredAt, running: true },
+      { sessionId: 'retry-session', updatedAt: expiredAt, running: false },
+    ]
+    s.over.archiveFailures = archiveFailures
+    s.over.archivedSessions = archivedSessions
     const oldFrame = stale('BVold', expiredAt)
     const liveFrame = stale('BVlive', liveAt, true)
     s.selfLogRows.push({ kind: 'watch', ts: expiredAt, bvid: 'BVold', what: '看完了「旧视频」', thought: '旧感想' },
@@ -824,7 +845,13 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
     t.mock.timers.tick(59000)
     assert.ok(fs.existsSync(oldFrame), '到点前不清理')
     t.mock.timers.tick(1000)
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(fs.existsSync(oldFrame), false, '23:00删除超过保留期的旧版帧')
+    assert.deepEqual(archivedSessions, ['old-session'], '只归档到期且空闲的视频会话')
+    assert.equal(s.bot.dsh.sessions.get('desk:video-wander:old'), 'old-session', '归档不清除会话映射')
+    assert.equal(archivedSessions.includes('live-session'), false, '未满保留期的会话保留')
+    assert.equal(archivedSessions.includes('busy-session'), false, '宿主报告仍运行的会话保留')
+    assert.equal(archivedSessions.includes('retry-session'), false, '归档失败的会话保留')
     assert.ok(fs.existsSync(liveFrame), '同一天未满3天的新目录帧必须保留')
     assert.equal(fs.readdirSync(recordsDir).length, 2, '旧档案删除，新观看和边界内档案保留')
     assert.equal((await s.tools.watch_read.execute({ bvid: 'BVlive' })).items[0].thought, '边界内感想')
@@ -833,13 +860,18 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
 
     const lateFrame = stale('BVlate', expiredAt, true)
     s.cfg.historyKeepDays = 1
+    archiveFailures.delete('retry-session')
     s.shared.videoWanderReload()
     await s.tools.watch_read.execute({})
     assert.ok(fs.existsSync(lateFrame), '改天数、重载、查询不立即清理')
     t.mock.timers.tick(86400000 - 1000)
     assert.ok(fs.existsSync(lateFrame), '一整天内不重复清理')
     t.mock.timers.tick(1000)
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(fs.existsSync(lateFrame), false, '下一次23:00按新天数清理')
+    assert.ok(archivedSessions.includes('live-session'), '延长一天后已到期的原始会话归档')
+    assert.ok(archivedSessions.includes('retry-session'), '上次归档失败的会话在下一次清理重试')
+    assert.equal(archivedSessions.includes('busy-session'), false, '仍在运行的会话始终交给宿主保护')
     assert.equal(fs.existsSync(liveFrame), false)
     assert.equal(fs.readdirSync(recordsDir).length, 0)
     assert.equal(s.selfLogRows.length, 3, '原始self-log不被档案清理改写')

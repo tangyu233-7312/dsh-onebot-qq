@@ -170,7 +170,7 @@ export function createTurnContext(ev) {
  * | `bot.allowedInGroup(target, field)` | 检查目标群是否限制该能力。全局权限及额度仍由插件校验 |
  * | `bot.groupBehavior(groupId)` | 读取本群当前档位，未单独设置的项为 inherit |
  * | `bot.credentials` | 实例配置的凭据段（如 `credentials.gptImage`）；也能从 `bot.core.credentials` 取 |
- * | `bot.dsh` | 会话驱动：`{ ensureSession(chatKey), rename(sessionId,title), cancel(sessionId), readSessionEvents(sessionId) }`；历史读取固定截点、只读、不激活模型 |
+ * | `bot.dsh` | 会话驱动：`{ ensureSession(chatKey), rename(sessionId,title), cancel(sessionId), archive(sessionId), listSessions(), readSessionEvents(sessionId) }`；列表与历史读取只读、不激活模型 |
  */
 
 /**

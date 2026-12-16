@@ -342,6 +342,14 @@ export function createDshDriver(opts) {
     return [...events.values()].sort((a, b) => a.seq - b.seq)
   }
 
+  /** Read host-owned Session summaries without resuming their Agents. */
+  async function listSessions() {
+    const controller = ctx.sessionController
+    if (typeof controller?.list !== 'function') throw new Error('宿主未提供会话列表接口')
+    const result = await controller.list({}, AbortSignal.timeout(30000))
+    return Array.isArray(result?.items) ? result.items : []
+  }
+
   // ── 群上文增量注入 ──────────────────────────────────────────
   /**
    * 取群聊上文（给 before-turn 拼 `ev.historyBlock`）。
@@ -633,6 +641,7 @@ export function createDshDriver(opts) {
     cancel,
     rename,
     archive,
+    listSessions,
     readSessionEvents,
     findChatKeyBySession,
     forgetSession,
