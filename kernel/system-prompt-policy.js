@@ -7,6 +7,11 @@ const OMITTED_SECTIONS = new Set([
   'qq:free-time-state',
 ])
 
+// DSH 0.3 起 section.order 会写入 system/message 事件并被严格 JSON 校验；
+// 省略它会得到 undefined，直接导致整轮失败。QQ 追加段统一放在已有数值序之后，
+// 并保持旧版追加顺序：工具清单 → 调用原则 → 自由时间状态。
+const QQ_SECTION_BASE_ORDER = 1_000_000
+
 const TOOL_GUIDE = [
   ['qq:send_message', '向获准的 QQ 群或私聊发送文字'],
   ['qq:start_awake', '开启当前会话的自由时间，自主行动并持续接收消息'],
@@ -172,9 +177,12 @@ export function compactQQSystemPrompt(assembly, {
   if (!Array.isArray(assembly?.sections)) return assembly
   const available = selectedTools(tools, { toolPrefix, taskScope, personaRevisionEnabled })
   const sections = assembly.sections.filter(section => !OMITTED_SECTIONS.has(section.name)).map(tidyPersona)
-  sections.push({ name: 'qq:tool-catalog', text: toolCatalog(available, toolPrefix), interpolate: false })
-  sections.push({ name: 'qq:call-policy', text: callPolicy(available, toolPrefix), interpolate: false })
-  if (awakeActive) sections.push({ name: 'qq:free-time-state', interpolate: false,
+  const lastOrder = sections.reduce((max, section) => (
+    Number.isFinite(section.order) ? Math.max(max, section.order) : max
+  ), QQ_SECTION_BASE_ORDER - 1)
+  sections.push({ name: 'qq:tool-catalog', order: lastOrder + 1, text: toolCatalog(available, toolPrefix), interpolate: false })
+  sections.push({ name: 'qq:call-policy', order: lastOrder + 2, text: callPolicy(available, toolPrefix), interpolate: false })
+  if (awakeActive) sections.push({ name: 'qq:free-time-state', order: lastOrder + 3, interpolate: false,
     text: '当前处于自由时间。可按兴趣探索、创作、发话或安静观察，无须汇报或逐条回应。QQ回复后可以接着做自己的事。只写内部正文会进入休息，想指定等待时间可用wait_for_events。决定结束整段自由时间才单独调用end_awake。新消息在后续步骤读取，消息身份与权限由实际请求决定。' })
   return { ...assembly, sections }
 }

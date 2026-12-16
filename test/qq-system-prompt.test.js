@@ -105,6 +105,33 @@ test('自由时间状态每次装配均可恢复，退出后清除旧状态且�
   assert.equal(state(source).length, 0)
 })
 
+test('QQ 追加提示段带有限数字 order，排在已有数值序之后且 JSON 往返保留（DSH 0.3 事件序列化）', () => {
+  const source = {
+    sections: [
+      { name: 'harness:identity', order: -1000, text: 'identity' },
+      { name: 'deployment:persona-prefix', order: 0, text: 'persona' },
+    ],
+    contexts: [],
+    variables: {},
+  }
+  const options = {
+    tools: [...toolsFor(), { name: 'mcp__qq__start_awake' }, { name: 'mcp__qq__wait_for_events' }, { name: 'mcp__qq__end_awake' }],
+    awakeActive: true,
+  }
+  const result = compactQQSystemPrompt(source, options)
+  const added = result.sections.filter(section => section.name.startsWith('qq:'))
+  assert.deepEqual(added.map(section => section.name), ['qq:tool-catalog', 'qq:call-policy', 'qq:free-time-state'])
+  for (const section of added) {
+    assert.equal(typeof section.order, 'number', section.name + ' 必须有数字 order')
+    assert.ok(Number.isFinite(section.order), section.name + ' 的 order 必须有限')
+  }
+  const originalOrder = Math.max(...source.sections.map(section => section.order))
+  assert.ok(added.every(section => section.order > originalOrder), 'QQ 追加段应排在已有数值序之后')
+  assert.deepEqual(added.map(section => section.order), [...added].map(section => section.order).sort((a, b) => a - b), '目录 → 原则 → 自由时间 的旧版追加顺序不变')
+  const persisted = JSON.parse(JSON.stringify(result.sections.map(section => ({ name: section.name, order: section.order, text: section.text }))))
+  assert.deepEqual(persisted.map(section => section.order), result.sections.map(section => section.order), 'JSON 往返不能丢失 order')
+})
+
 test('清单跟随实际工具增减，未知工具复用自身说明，缺集合时不猜测工具', () => {
   const source = assembly()
   const tools = [{ name: 'web_fetch' }, { name: 'third_party_tool', description: '查看第三方业务记录。后续参数细节\n不能进入摘要' }]
