@@ -41,11 +41,11 @@ QQ 协议端负责登录和收发消息，DSH 负责运行模型与工具，本�
 
 ### 1. 准备 DSH 和聊天模型
 
-需要 Node.js **22 或更高版本**、pnpm，以及符合 `>=0.2.1-rc.2 <0.3.0` 的 DSH。可在终端用 `node --version`、`pnpm --version` 和 `dsh --version` 检查。已有兼容环境可跳到下一步。
+需要 Node.js（本插件要求 `>=22`；DSH 0.3.0-rc.2 自身要求 `^24.22.3 || >=26.13.1`）、pnpm，以及符合 `>=0.2.1-rc.2 <0.4.0` 的 DSH。可在终端用 `node --version`、`pnpm --version` 和 `dsh --version` 检查。已有兼容环境可跳到下一步。
 
 ```sh
 npm install -g pnpm
-npm install -g "@deepseek-ai/dsh@>=0.2.1-rc.2 <0.3.0"
+npm install -g "@deepseek-ai/dsh@>=0.2.1-rc.2 <0.4.0"
 dsh web
 ```
 
@@ -170,6 +170,7 @@ node bin/dsh-onebot-qq.mjs init
 
 - 默认实例数据目录是 `~/.dsh/dsh-onebot-qq`，Windows 下为 `%USERPROFILE%\.dsh\dsh-onebot-qq`。指定 `--data-dir` 时，也要让插件通过 `DSH_QQ_DATA_DIR` 或 `dataDir` 读取同一目录。
 - 升级前备份配置、人设、记忆、会话和任务账本。重启会结束自由时间。从 2.1.0 升到 3.0.0 时保留 `config.json` 的 `version: 2`。回退前先核实旧版本能否读取现有数据。见[升级、卸载与回滚](docs/安装与卸载.md#六升级卸载回滚)。
+- **DSH 0.3.0-rc.2 适配**：本插件声明支持 DSH `>=0.2.1-rc.2 <0.4.0`。DSH 0.3 对会话事件做严格 JSON 校验，QQ 提示段已补齐数字 `order`；使用 DSH 0.3 时请同时满足它的 Node 要求。升级 DSH 后先重启并确认插件加载，再用一条普通消息验证。
 - 聊天留档默认开启。配置、登录态、记忆和备份可能包含个人信息，请留在实例目录。公开使用前，检查该 profile 中哪些 DSH 工具允许 QQ 会话调用，并按需限制权限。见[权限与门禁](docs/使用说明书.md#511-权限与门禁)。
 
 ## 子插件一览
