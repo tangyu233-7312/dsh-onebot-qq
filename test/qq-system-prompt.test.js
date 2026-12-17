@@ -10,16 +10,13 @@ const toolsFor = (prefix = 'mcp__qq__', search = true) => [
   ...['send_message', 'send_image', 'read_file', 'read_persona', 'watch_now'].map(name => ({ name: prefix + name })),
   ...(search ? ['web_search', 'web_fetch', 'platform_search', 'research'].map(name => ({ name })) : []),
 ]
+// DSH 0.3 的真实装配上下文：没有 toolSet，工具声明在 toolStep.declarations 里。
 const stepContext = (h, agent = { ctx: {}, session: { id: 'qq-chat-session' } }) => ({
   agent,
   scope: agent,
-  toolSet: {
-    view(scope) {
-      assert.equal(scope, agent, '只查看本轮 Agent 的已解析工具集合')
-      return h.ctx._registeredTools
-    },
-    resolve() { assert.fail('提示装配不得重新解析工具') },
-    dispose() { assert.fail('宿主借用的工具集合不能由提示装配释放') },
+  toolStep: {
+    agent,
+    get declarations() { return [...h.ctx._registeredTools.values()] },
   },
 })
 
@@ -181,6 +178,53 @@ test('投递说明使用已注册工具的前缀，覆盖空配置及热配置�
       }
       assert.doesNotMatch(text, /later__|nullsend_/)
     })
+  }
+})
+
+test('DSH 0.3 装配上下文没有 toolSet 时，目录与投递规则仍按本轮真实工具生成', async (t) => {
+  const h = await bootKernel()
+  t.after(() => h.dispose())
+  h.ctx._agentPresets.composedPreset = () => 'qq-chat'
+  const hook = h.ctx._listeners.get('system-prompt/assemble')[0]
+  const agent = { ctx: {}, session: { id: 'qq-chat-session' } }
+  const context = stepContext(h, agent)
+  assert.equal('toolSet' in context, false, '不能依赖 0.3 已移除的 toolSet')
+  const text = textOf(await hook({}, context, async () => assembly()))
+  assert.doesNotMatch(text, /本轮未取得可用工具目录/)
+  const catalog = text.split('\n\n').find(section => section.startsWith('## 当前工具清单'))
+  assert.match(catalog, /\d+\. mcp__qq__send_message：/)
+  assert.match(catalog, /\d+\. mcp__qq__read_persona：/)
+  assert.match(text, /向 QQ 投递时，文字用 mcp__qq__send_message/)
+  assert.match(text, /内部正文、Markdown 图片和本地路径不能代替发送/)
+  // 只列本轮步骤声明的工具：宿主没准入的工具不能进目录
+  const limited = { ...context, toolStep: { agent, declarations: [{ name: 'mcp__qq__send_message', description: '发送' }] } }
+  const limitedText = textOf(await hook({}, limited, async () => assembly()))
+  assert.match(limitedText, /mcp__qq__send_message：向获准的 QQ 群或私聊发送文字/)
+  assert.doesNotMatch(limitedText, /mcp__qq__read_persona|web_fetch/)
+})
+
+test('没有步骤的诊断装配退回作用域工具表；旧版 toolSet 形状仍兼容', async (t) => {
+  const h = await bootKernel()
+  t.after(() => h.dispose())
+  h.ctx._agentPresets.composedPreset = () => 'qq-chat'
+  const hook = h.ctx._listeners.get('system-prompt/assemble')[0]
+  const agent = { ctx: {}, session: { id: 'qq-chat-session' } }
+  const diagnostic = textOf(await hook({}, { agent, scope: agent }, async () => assembly()))
+  assert.match(diagnostic, /\d+\. mcp__qq__send_message：/)
+  assert.match(diagnostic, /向 QQ 投递时，文字用 mcp__qq__send_message/)
+  const legacyContext = {
+    agent, scope: agent,
+    toolSet: { view: () => new Map([['legacy_probe', { name: 'legacy_probe', description: '旧形状目录探针' }]]) },
+  }
+  // 旧版作用域注册表没有 getAll：退回 toolSet 形状
+  const savedGetAll = h.ctx.tools.getAll
+  h.ctx.tools.getAll = undefined
+  try {
+    const legacy = textOf(await hook({}, legacyContext, async () => assembly()))
+    assert.match(legacy, /legacy_probe：旧形状目录探针/)
+    assert.doesNotMatch(legacy, /mcp__qq__send_message/)
+  } finally {
+    h.ctx.tools.getAll = savedGetAll
   }
 })
 

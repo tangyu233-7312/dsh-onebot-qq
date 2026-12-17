@@ -62,6 +62,17 @@ test('完整query、当前轮、会话和工具注册身份分别隔离，不借
   scoped.toolSet = { view: () => new Map([['web_fetch', definition]]) }
   await run(scoped); definition = {}; await run(scoped)
   assert.equal(calls, 7, '工具定义热换后不复用旧定义的结果')
+  // DSH 0.3 不再提供 toolSet：执行记录上的 definition 即本轮解析到的定义，热换后仍要隔离
+  let directDefinition = {}
+  const direct = execution('https://example.invalid/direct-definition')
+  direct.definition = directDefinition
+  await run(direct)
+  await run(direct)
+  assert.equal(calls, 8, '同一轮相同 definition 复用')
+  directDefinition = {}
+  direct.definition = directDefinition
+  await run(direct)
+  assert.equal(calls, 9, 'definition 更换后不复用旧结果')
 })
 
 for (const [status, expectedCalls] of [[200, 1], [404, 1], [410, 1], [401, 2], [403, 2], [429, 2], [500, 2]]) {

@@ -111,8 +111,27 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
       const assembly = await next()
       const agent = context?.agent
       if (!agent?.ctx || presets?.composedPreset?.(agent.ctx) !== 'qq-chat') return assembly
-      // 借用本轮已解析的集合；宿主负责 resolve/dispose，waterfall 此时尚无 assembly.tools。
-      const tools = [...(context.toolSet?.view(context.scope ?? agent)?.values() ?? [])]
+      // DSH 0.3 的装配上下文不再携带 toolSet：本轮真正声明的工具只在 toolStep.declarations 里
+      // （根注册表条目，已按 preset / 权限准入）。没有步骤的诊断装配退回作用域注册表，
+      // 最后才兼容旧版 toolSet。目录必须反映真实可用工具，不能静默为空。
+      const scope = context.scope ?? agent
+      let registry
+      try { registry = typeof ctx.get === 'function' ? ctx.get('tools') : undefined } catch { registry = undefined }
+      if (!registry) { try { registry = ctx.tools } catch { registry = undefined } }
+      const step = context.toolStep
+      let tools = []
+      if (step && step.agent === scope && Array.isArray(step.declarations)) {
+        tools = [...step.declarations]
+      } else if (typeof registry?.getAll === 'function') {
+        try { tools = [...registry.getAll(scope)] } catch { tools = [] }
+      } else if (typeof registry?.view === 'function') {
+        // 0.2.x 的注册表只有 view(scope).visible；同样只读当前作用域。
+        try { tools = [...(registry.view(scope)?.visible?.values() ?? [])] } catch { tools = [] }
+      }
+      if (!tools.length) {
+        const view = context.toolSet?.view?.(scope)
+        if (view) tools = [...view.values()]
+      }
       const sessionId = String(agent.session?.id || '')
       return compactQQSystemPrompt(assembly, {
         toolPrefix: prefix, tools,

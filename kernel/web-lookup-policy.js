@@ -85,8 +85,11 @@ export function createQQWebLookupPolicy({ resolveTurn, now = Date.now, ttlMs = 6
     if (exec.signal?.aborted) throw abortReason(exec.signal)
     let entries = turns.get(turn)
     if (!entries) { entries = new Map(); turns.set(turn, entries) }
-    let definition
-    try { definition = exec.toolSet?.view?.(exec.agent)?.get?.(name) } catch { return next() }
+    // DSH 0.3 的执行记录直接带本轮解析到的 definition，不再有 toolSet；旧形状留作兼容。
+    let definition = exec.definition
+    if (!definition) {
+      try { definition = exec.toolSet?.view?.(exec.agent)?.get?.(name) } catch { return next() }
+    }
     const old = entries.get(key)
     if (old && old.definition === definition) {
       if (old.promise) {
