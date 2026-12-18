@@ -216,16 +216,22 @@ test('没有步骤的诊断装配退回作用域工具表；旧版 toolSet 形�
     agent, scope: agent,
     toolSet: { view: () => new Map([['legacy_probe', { name: 'legacy_probe', description: '旧形状目录探针' }]]) },
   }
-  // 旧版作用域注册表没有 getAll：退回 toolSet 形状
-  const savedGetAll = h.ctx.tools.getAll
-  h.ctx.tools.getAll = undefined
-  try {
-    const legacy = textOf(await hook({}, legacyContext, async () => assembly()))
-    assert.match(legacy, /legacy_probe：旧形状目录探针/)
-    assert.doesNotMatch(legacy, /mcp__qq__send_message/)
-  } finally {
-    h.ctx.tools.getAll = savedGetAll
+  for (const toolStep of [
+    { agent, declarations: [] },
+    { agent: {}, declarations: [{ name: 'foreign_tool' }] },
+  ]) {
+    const empty = textOf(await hook({}, { ...legacyContext, toolStep }, async () => assembly()))
+    assert.match(empty, /未取得可用工具目录/)
+    assert.doesNotMatch(empty, /legacy_probe|foreign_tool|mcp__qq__send_message/)
   }
+  const legacy = textOf(await hook({}, legacyContext, async () => assembly()))
+  assert.match(legacy, /legacy_probe：旧形状目录探针/)
+  assert.doesNotMatch(legacy, /mcp__qq__send_message/)
+
+  h.ctx.tools.getAll = undefined
+  h.ctx.tools.view = scope => ({ visible: new Map([['probe', { name: scope === agent ? 'scoped_probe' : 'foreign_tool' }]]) })
+  const scoped = textOf(await hook({}, { agent }, async () => assembly()))
+  assert.match(scoped, /scoped_probe/)
 })
 
 test('目录排除停用的人设自修及普通聊天不可用的观看收尾，受限会话只列获准工具', async (t) => {

@@ -5,13 +5,32 @@ import { createQQWebLookupPolicy } from './web-lookup-policy.js'
 import { compactQQSystemPrompt } from './system-prompt-policy.js'
 import { admitVideoToolImages, renderVideoToolOutput } from './video-tool-output.js'
 
+function promptTools(ctx, context) {
+  const { agent, toolStep } = context
+  const scope = context.scope ?? agent
+  // DSH 0.3 根据本轮准入结果生成目录。空声明或作用域不符时不能扩大到注册表。
+  if (toolStep) {
+    if (toolStep.agent !== scope) return []
+    const { declarations } = toolStep
+    return Array.isArray(declarations) ? declarations : []
+  }
+  try {
+    // 旧宿主可直接提供本轮视图。仅在无步骤、无视图的诊断装配时查询作用域注册表。
+    if (context.toolSet?.view) return [...context.toolSet.view(scope).values()]
+    const registry = ctx.get?.('tools') ?? ctx.tools
+    if (registry?.getAll) return [...registry.getAll(scope)]
+    return [...(registry?.view?.(scope)?.visible?.values() ?? [])]
+  } catch {
+    return []
+  }
+}
+
 export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRuntime }) {
   const { log, replyTrace } = kernel
   // 工具只认宿主给出的会话，不继承其它调用的上下文。
   const resolveToolTurn = (exec) => turnOfSession(exec?.agent?.session?.id)
   const qqWebLookup = createQQWebLookupPolicy({ resolveTurn: resolveToolTurn })
 
-  // ── 原生工具注册：必须 inject 后再注册（受限 ctx 的坑，见文件头纪律 3） ──
   // 受限会话只允许显式登记的 QQ 工具。
   ctx.inject(['tools', 'attachments'], (child) => {
     const tools = child.tools
@@ -60,7 +79,8 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
             if (scope && !scope.tools.has(toolName)) {
               throw new Error('「' + scope.label + '」只允许调用 ' + [...scope.tools].join(' / ') + '（这里不能调用 ' + toolName + '）')
             }
-            const turnCtx = kernel.awake?.toolTurn(resolveToolTurn(exec), args, exec) ?? resolveToolTurn(exec)
+            const turn = resolveToolTurn(exec)
+            const turnCtx = kernel.awake?.toolTurn(turn, args, exec) ?? turn
             if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId)) {
               if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
               throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
@@ -111,30 +131,9 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
       const assembly = await next()
       const agent = context?.agent
       if (!agent?.ctx || presets?.composedPreset?.(agent.ctx) !== 'qq-chat') return assembly
-      // DSH 0.3 的装配上下文不再携带 toolSet：本轮真正声明的工具只在 toolStep.declarations 里
-      // （根注册表条目，已按 preset / 权限准入）。没有步骤的诊断装配退回作用域注册表，
-      // 最后才兼容旧版 toolSet。目录必须反映真实可用工具，不能静默为空。
-      const scope = context.scope ?? agent
-      let registry
-      try { registry = typeof ctx.get === 'function' ? ctx.get('tools') : undefined } catch { registry = undefined }
-      if (!registry) { try { registry = ctx.tools } catch { registry = undefined } }
-      const step = context.toolStep
-      let tools = []
-      if (step && step.agent === scope && Array.isArray(step.declarations)) {
-        tools = [...step.declarations]
-      } else if (typeof registry?.getAll === 'function') {
-        try { tools = [...registry.getAll(scope)] } catch { tools = [] }
-      } else if (typeof registry?.view === 'function') {
-        // 0.2.x 的注册表只有 view(scope).visible；同样只读当前作用域。
-        try { tools = [...(registry.view(scope)?.visible?.values() ?? [])] } catch { tools = [] }
-      }
-      if (!tools.length) {
-        const view = context.toolSet?.view?.(scope)
-        if (view) tools = [...view.values()]
-      }
       const sessionId = String(agent.session?.id || '')
       return compactQQSystemPrompt(assembly, {
-        toolPrefix: prefix, tools,
+        toolPrefix: prefix, tools: promptTools(ctx, context),
         taskScope: kernel.scopedSessions.get(sessionId),
         personaRevisionEnabled: kernel.plugins.find(plugin => plugin.id === 'persona-version')?.cfg.enabled !== false,
         awakeActive: kernel.awake?.isActive(sessionId) === true,

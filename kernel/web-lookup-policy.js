@@ -72,7 +72,6 @@ async function waitForShared(promise, signal) {
 export function createQQWebLookupPolicy({ resolveTurn, now = Date.now, ttlMs = 60_000,
   maxEntries = 16, maxBytes = 512 * 1024 } = {}) {
   const turns = new WeakMap()
-  const counts = { shared: 0, reused: 0, executed: 0 }
   async function execute(exec, next) {
     const name = String(exec?.name || '')
     if (!LOOKUP_TOOLS.has(name)) return next()
@@ -94,8 +93,8 @@ export function createQQWebLookupPolicy({ resolveTurn, now = Date.now, ttlMs = 6
     if (old && old.definition === definition) {
       if (old.promise) {
         const result = await waitForShared(old.promise, exec.signal)
-        if (shareable(name, result)) { counts.shared++; return replay(result) }
-      } else if (old.expiresAt > now()) { counts.reused++; return replay(old.result) }
+        if (shareable(name, result)) return replay(result)
+      } else if (old.expiresAt > now()) return replay(old.result)
       if (entries.get(key) === old) entries.delete(key)
     } else if (old) entries.delete(key)
     // 只逐出本轮已完成项；并发超出容量则照常执行，不攒无界在途记录。
@@ -106,7 +105,6 @@ export function createQQWebLookupPolicy({ resolveTurn, now = Date.now, ttlMs = 6
     const row = { promise: null, result: null, expiresAt: 0, definition }
     row.promise = Promise.resolve().then(next)
     entries.set(key, row)
-    counts.executed++
     try {
       // leader必须等已启动body收束，不以Promise.race遗弃宿主拥有的请求。
       const result = await row.promise
@@ -126,5 +124,5 @@ export function createQQWebLookupPolicy({ resolveTurn, now = Date.now, ttlMs = 6
       if (!row.result && entries.get(key) === row) entries.delete(key)
     }
   }
-  return { execute, stats: () => ({ ...counts }) }
+  return { execute }
 }

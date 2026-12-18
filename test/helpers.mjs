@@ -129,12 +129,7 @@ export function createMockCtx(opts = {}) {
       registeredTools.set(name, toolDef)
       return () => registeredTools.delete(name)
     },
-    // DSH 0.3：作用域注册表通过 getAll(scope)/get(name, scope) 查询（提示装配用 toolStep.declarations）。
     getAll() { return [...registeredTools.values()] },
-    get(name) { return registeredTools.get(name) },
-    restrict() {
-      return () => {}
-    },
   }
 
   const services = new Map() // 模拟 Cordis 服务表（ctx.plugin 注册、ctx.get 取用）

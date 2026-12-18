@@ -5,15 +5,13 @@
  * 脱敏 / [AT:] / 引用 / 长度在两条发送路径上各有一份，改一处忘一处。
  * 内核把这类逻辑收进这里，谁要就 import，不许再复制第二份。
  *
- * 平台边界：`escapeCq` 的唯一实现在 `platform/cq-file.js`（要一起转义 `,`，否则路径里的
- * 逗号会把 CQ 参数拆坏）；本文件只再导出，**不要**在这里写第二份。
+ * CQ 转义统一由 platform/cq-file.js 实现。正文保留逗号，只有参数需要转义逗号。
  */
 
 import { createEvent } from '../contracts.js'
-import { escapeCq, escapeCqText, escapeCqParam } from '../platform/cq-file.js'
 import { renderPromptText } from './prompt-texts.js'
 
-export { escapeCq, escapeCqText, escapeCqParam }
+export { escapeCq, escapeCqText, escapeCqParam } from '../platform/cq-file.js'
 
 // ============================================================
 // 六项出口脱敏（设计定稿：只拦 QQ 号 / 服务器 IP / 端口 / root 凭据 / 密码 / API key）

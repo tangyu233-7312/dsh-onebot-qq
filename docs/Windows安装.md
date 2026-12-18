@@ -11,8 +11,8 @@
 | 组件 | 要求 | 确认命令 |
 |---|---|---|
 | Windows | 10 / 11 x64 | `winver` |
-| Node.js | **>= 22**；DSH 0.3.0-rc.2 要求 `^24.22.3 \|\| >=26.13.1`（CI 只跑插件测试，基线 22） | `node --version` |
-| DSH | **>= 0.2.1-rc.2 < 0.4.0**（已适配 0.3.0-rc.2） | `dsh --version` |
+| Node.js | 插件要求 **>= 22**，DSH 0.3.0-rc.3 要求 `^24.22.3 \|\| >=26.13.1` | `node --version` |
+| DSH | **>= 0.2.1-rc.2 < 0.4.0** | `dsh --version` |
 | OneBot v11 协议端 | 任意近期版本（如 SnowLuma 等实现） | 协议端 WebUI 能打开、QQ 已登录、WS `3001` / HTTP `3000` 可访问 |
 | SnowLuma（可选） | OneBot v11 实现；完整版与 lite 的运行时要求以所选发行包说明为准 | 见 §三末「用 SnowLuma（可选）」 |
 | QQ 账号 | 建议小号 | — |
@@ -22,7 +22,7 @@
 
 ## 一、安装 Node.js
 
-1. 打开 <https://nodejs.org/>，选择与 DSH 及协议端兼容的受支持 LTS，下载 Windows Installer（`.msi`，x64）。本插件要求 Node >=22；DSH 0.3.0-rc.2 自身要求 `^24.22.3 || >=26.13.1`，按所用 DSH 的 `engines.node` 选择对应版本（CI 只跑插件测试，基线 22）。官网的 LTS 按钮不固定指向某一版本；不要为照本文而升级已稳定运行的生产环境。
+1. 打开 <https://nodejs.org/>，按所用 DSH 的 `engines.node` 和协议端要求选择兼容的受支持 LTS，下载 Windows Installer（`.msi`，x64）。插件 CI 使用的 Node 22 仅用于插件测试。
 2. **重开一个 PowerShell**（让 PATH 生效），确认：
    ```powershell
    node --version    # 本插件 >=22；DSH 0.3 见上表，记录实际版本
