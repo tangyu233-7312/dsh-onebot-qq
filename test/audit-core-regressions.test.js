@@ -105,6 +105,28 @@ test('群上传标准通知：附件保留且维持 notice，不主动变成模�
   assert.equal(ev.files[0].size, 42)
 })
 
+test('首屏不等外部服务，保留连接状态和群设置；完整状态补齐群名与自检', async t => {
+  const store = configFixture(t)
+  const calls = []
+  const api = createAdminEndpoints({ configPath: store.configPath, log: quiet, kernel: {
+    dsh: { listChatKeys: () => ['group:20001'] },
+    onebot: {
+      health: () => ({ linked: true, qqLoggedIn: true }),
+      groupList: async () => { calls.push('groups'); return [{ id: 20001, name: '测试群' }] },
+    },
+    shared: { sidecarStatus: async () => { calls.push('sidecar'); return { up: true } } },
+  } })
+  const initial = await api.handle('status', { initial: true })
+  assert.equal(initial.health.qqLoggedIn, true)
+  assert.equal(initial.groupList[0].id, '20001')
+  assert.equal(initial.checksPending, true)
+  assert.equal(initial.features, null)
+  assert.deepEqual(calls, [])
+  const full = await api.handle('status')
+  assert.deepEqual(full.groupList, [{ ...initial.groupList[0], name: '测试群' }])
+  assert.equal(full.features.find(f => f.id === 'videoRead').state, 'on')
+})
+
 test('功能自检：共享侧车槽不可用时用控制器状态，探针缺失给出原因', async t => {
   const store = configFixture(t)
   for (const shared of [{}, { sidecarStatus: async () => { throw new Error('旧共享槽失效') } }]) {

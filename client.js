@@ -141,7 +141,7 @@ window.__ModuleLoader__.load({
 		.qq-console .qq-skeleton::after{content:'';position:absolute;inset:0;pointer-events:none;
 			background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,#528bf0 6%,transparent),transparent 72%);
 			animation:qq-sweep 1.85s ease-in-out infinite}
-		.qq-console .qq-skeleton section:first-child .qq-heading{margin-top:0}
+		.qq-console .qq-skeleton:first-child .qq-heading{margin-top:0}
 		@keyframes qq-reveal{from{opacity:0}}
 		@keyframes qq-typing{0%,55%,100%{opacity:.65}25%{opacity:1;transform:translateY(-3px)}}
 		@keyframes qq-sweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
@@ -850,7 +850,11 @@ window.__ModuleLoader__.load({
 				]),
 				h(PersonaPanel, { key: 'versions', ...props }),
 				h(Checklist, { key: 'setup', ...props, setup: true, title: '初始配置', items: onboarding }),
-				h(Checklist, { key: 'checks', ...props, title: '功能自检', items: features }),
+				status.checksFailed
+					? h('p', { key: 'checks', className: 'qq-notice', role: 'status' }, '功能自检暂时不可用，将自动重试。')
+					: status.checksPending
+					? h(LoadingSection, { key: 'checks', title: '功能自检', checking: true })
+					: h(Checklist, { key: 'checks', ...props, title: '功能自检', items: features }),
 				h('div', { key: 'runtime', className: 'qq-heading', style: { border: 0, paddingBottom: 0 } }, h('h3', null, '运行记录')),
 				h(ActivitySummary, { key: 'summary', status }),
 				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive }),
@@ -1539,9 +1543,22 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		function ConsoleLoading({ hasSchema, overview }) {
+		function LoadingSection({ title, checking = false }) {
 			const bar = (key, width) => h('span', { key, className: 'qq-placeholder', style: { width } })
 			const setup = ['配置文件', '主人 QQ', 'OneBot 连接', '人设', '生图']
+			return h('section', { className: 'qq-skeleton' }, [
+				h('div', { key: 'label', className: 'qq-heading' }, [
+					h('h3', { key: 'text' }, title),
+					checking ? h('span', { key: 'note', role: 'status' }, '正在检查服务状态…') : bar('summary', 84),
+				]),
+				h('ul', { key: 'list', className: 'qq-checks', 'aria-hidden': true }, [62, 44, 76, 52, 68].map((width, i) => h('li', { key: i }, [
+					title === '初始配置' ? h('span', { key: 'name' }, setup[i]) : bar('name', width),
+					bar('hint', `${[62, 42, 78, 54, 72][i]}%`), bar('link', 58),
+				]))),
+			])
+		}
+
+		function ConsoleLoading({ hasSchema, overview }) {
 			return h('div', { className: 'qq-loading' }, [
 				h('div', { key: 'head', className: 'qq-loading-head', role: 'status' }, [
 					h('svg', { key: 'chat', viewBox: '0 0 68 54', 'aria-hidden': true, fill: 'none' }, [
@@ -1559,14 +1576,8 @@ window.__ModuleLoader__.load({
 						h('small', { key: 'detail' }, hasSchema ? '正在检查连接和服务状态' : '正在获取设置和运行状态'),
 					]),
 				]),
-				h('div', { key: 'rows', className: 'qq-skeleton', 'aria-hidden': true },
-					(overview ? ['初始配置', '功能自检'] : ['设置']).map(title => h('section', { key: title }, [
-						h('div', { key: 'label', className: 'qq-heading' }, [h('h3', { key: 'text' }, title), bar('summary', 84)]),
-						h('ul', { key: 'list', className: 'qq-checks' }, [62, 44, 76, 52, 68].map((width, i) => h('li', { key: i }, [
-							title === '初始配置' ? h('span', { key: 'name' }, setup[i]) : bar('name', width),
-							bar('hint', `${[62, 42, 78, 54, 72][i]}%`), bar('link', 58),
-						]))),
-					]))),
+				h('div', { key: 'rows', 'aria-hidden': true },
+					(overview ? ['初始配置', '功能自检'] : ['设置']).map(title => h(LoadingSection, { key: title, title }))),
 			])
 		}
 
@@ -1634,11 +1645,11 @@ window.__ModuleLoader__.load({
 				return r ? r.value : undefined
 			}, [ctx])
 
-			const readPanel = useCallback(async endpoint => {
+			const readPanel = useCallback(async (endpoint, initial = false) => {
 				let timeout
 				try {
 					const result = await Promise.race([
-						call(endpoint, endpoint === 'schema' ? { backgroundVoice: true } : {}),
+						call(endpoint, endpoint === 'schema' ? { backgroundVoice: true } : initial ? { initial: true } : {}),
 						new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('连接超时，请检查 DSH 连接')), 12000) }),
 					])
 					if (result?.ok !== true || (endpoint === 'schema' && !Array.isArray(result.controls))) {
@@ -1656,7 +1667,7 @@ window.__ModuleLoader__.load({
 				try {
 					// 首屏单独交付先到的部分，保存后的刷新仍成对替换。
 					const load = async (name, show) => {
-						const value = await readPanel(name)
+						const value = await readPanel(name, initial)
 						if (initial && epoch === refreshEpoch.current && refreshing.current) show(value)
 						return value
 					}
@@ -1664,6 +1675,15 @@ window.__ModuleLoader__.load({
 					if (epoch !== refreshEpoch.current) return
 					schemaVersion.current = { config: s.revision ?? st.meta?.configRevision, voice: s.voiceRevision }
 					if (!initial) { setSchema(s); setStatus(st) }
+					if (st.checksPending) {
+						try {
+							const full = await readPanel('status')
+							if (epoch === refreshEpoch.current) setStatus(full)
+						} catch {
+							// 保留可用的首屏，下一次轮询会用完整结果替换提示。
+							if (epoch === refreshEpoch.current) setStatus({ ...st, checksPending: false, checksFailed: true })
+						}
+					}
 				} catch (e) {
 					if (epoch !== refreshEpoch.current) return
 					setLoadError(e.message || '无法读取控制台')

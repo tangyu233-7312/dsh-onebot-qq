@@ -520,7 +520,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   }
 
   // ── status ─────────────────────────────────────────────────
-  async function status() {
+  async function status({ initial = false } = {}) {
     const configRevision = configRevisionOf()
     const raw = store.read()
     const rt = runtimeOf()
@@ -545,7 +545,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const welcomeGroups = toStrList(welcomeCfg.groups)
 
     // 三项互不依赖，慢探针不应把各自的超时累加到同一次刷新。
-    const [onebotGroups, sidecar, services] = await Promise.all([
+    // 首屏用内核现有连接与配置。群名只作展示，缺少探测结果时不推断外部服务离线。
+    const [onebotGroups, sidecar, services] = initial === true ? [[], null, null] : await Promise.all([
       fetchGroupList(kernel),
       sidecarState(),
       hasOps(ops, 'systemdProbe') ? Promise.resolve(ops.systemdProbe()).then(normalizeServiceProbe) : null,
@@ -611,7 +612,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
     // 功能自检（2026-11-25）：告诉用户「哪些功能真的用上了、没用的去哪配」。
     // 侧车状态带 15 秒缓存，避免每次刷新都去 HTTP 探测。
-    const features = featuresOf(raw, sidecar, {
+    const features = initial === true ? null : featuresOf(raw, sidecar, {
       stickerStats: safe(() => kernel?.shared?.stickerStats?.(), null),
     })
 
@@ -653,6 +654,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
         },
       },
       services,
+      ...(initial === true ? { checksPending: true } : {}),
       meta,
       onboarding,
       features,
