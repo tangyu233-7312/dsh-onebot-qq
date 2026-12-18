@@ -6,6 +6,33 @@ import { tmpDir } from './helpers.mjs'
 import { createModelCatalog } from '../plugins/voice/models.js'
 import voice from '../plugins/voice/index.js'
 import { collectSchema, writeValue } from '../admin/schema.js'
+import { createAdminEndpoints } from '../admin/endpoints.js'
+
+test('控制台先显示已有音色，网关返回后无需修改配置便可获取新选项', async t => {
+  const dir = tmpDir('voice-console')
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const configPath = path.join(dir, 'config.json')
+  fs.writeFileSync(configPath, '{}')
+  const cfg = { remoteUrl: 'http://example.invalid', singModelId: 'saved' }
+  const catalog = createModelCatalog({ cfg: () => cfg, dataDir: dir, rvcDir: () => dir })
+  const gateway = Promise.withResolvers()
+  const fetch = t.mock.method(globalThis, 'fetch', () => gateway.promise)
+  const kernel = { shared: { voiceModels: catalog }, pluginDefs: [voice] }
+  const api = createAdminEndpoints({ kernel, configPath, dataDir: dir })
+  const options = schema => schema.controls.find(c => c.key === 'voice.singModelId').options.map(o => o.value)
+  const initial = await api.handle('schema', { backgroundVoice: true })
+  assert.ok(options(initial).includes('saved'))
+  assert.equal(fetch.mock.callCount(), 1)
+  const full = api.handle('schema')
+  gateway.resolve({ ok: true, json: async () => ({ ok: true, models: [{ id: 'new', name: '新音色' }] }) })
+  const updated = await full
+  assert.ok(options(updated).includes('new'))
+  assert.equal(fetch.mock.callCount(), 1)
+  const status = await api.handle('status')
+  assert.equal(status.meta.configRevision, initial.revision)
+  assert.notEqual(status.meta.voiceRevision, initial.voiceRevision)
+  assert.equal(status.meta.voiceRevision, updated.voiceRevision)
+})
 
 test('模型目录清单生成菜单，远程列表持久化且离线保留选择，不泄露 token', async t => {
   const dir = tmpDir('voice-models')

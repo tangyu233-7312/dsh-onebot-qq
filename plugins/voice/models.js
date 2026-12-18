@@ -33,10 +33,12 @@ export function createModelCatalog({ cfg, dataDir, rvcDir }) {
   let state = null
   let checked = 0
   let scope = ''
+  let revision = 0
+  let pending = null
   function endpoint() { return String(cfg().remoteUrl || '').trim().replace(/\/+$/, '') }
   function load() {
     const url = endpoint()
-    if (scope !== url) { scope = url; state = null; checked = 0 }
+    if (scope !== url) { scope = url; state = null; checked = 0; pending = null }
     if (!state && file) {
       try {
         const cached = readJsonFile(file)
@@ -62,23 +64,33 @@ export function createModelCatalog({ cfg, dataDir, rvcDir }) {
   }
   async function refresh() {
     load()
-    if (!endpoint() || Date.now() - checked < 30_000) return
+    // 首屏可先用缓存，保存音色或完整读取仍要等同一份远程结果。
+    if (pending) return pending
+    if (!scope || Date.now() - checked < 30_000) return
     checked = Date.now()
+    const task = update(scope)
+    pending = task
+    try { await task } finally { if (pending === task) pending = null }
+  }
+  async function update(url) {
     try {
-      const response = await fetch(endpoint() + '/models', {
+      const response = await fetch(url + '/models', {
         headers: cfg().remoteToken ? { Authorization: `Bearer ${cfg().remoteToken}` } : {},
         signal: AbortSignal.timeout(2500),
       })
       if (!response.ok) return
       const result = await response.json()
-      if (!result.ok || !Array.isArray(result.models)) return
+      if (scope !== url || endpoint() !== url || !result.ok || !Array.isArray(result.models)) return
       const models = result.models.filter(m => validId(m.id) && typeof m.name === 'string').map(m => ({
         id: m.id, name: m.name.slice(0, 100), version: String(m.version || ''), defaults: m.defaults || {},
       }))
-      state = { models, defaultModel: models.some(m => m.id === result.defaultModel) ? result.defaultModel : '' }
-      if (file) writeJsonFileSync(file, { endpoint: endpoint(), catalog: state })
+      const next = { models, defaultModel: models.some(m => m.id === result.defaultModel) ? result.defaultModel : '' }
+      if (JSON.stringify(next) === JSON.stringify(state)) return
+      state = next
+      revision++
+      if (file) writeJsonFileSync(file, { endpoint: url, catalog: state })
     } catch { /* 离线保留上次列表与已保存选择 */ }
   }
-  return { options, refresh, defaultId: () => load().defaultModel,
+  return { options, refresh, get revision() { return revision }, defaultId: () => load().defaultModel,
     local: () => readLocalModels(rvcDir()), selection }
 }

@@ -128,6 +128,27 @@ window.__ModuleLoader__.load({
 		.qq-console .qq-feedback{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;white-space:pre-wrap;font-size:13px;border-bottom:1px solid var(--qq-line)}
 		.qq-console .qq-feedback button{flex:none;color:inherit;padding:4px}
 		.qq-console .qq-feedback[data-error=true]{color:var(--qq-warn)}
+		.qq-console .qq-loading{animation:qq-reveal .18s .1s backwards}
+		.qq-console .qq-loading-head{display:flex;align-items:center;gap:14px;min-height:82px;padding:4px 0}
+		.qq-console .qq-loading-head small{display:block;margin-top:3px;font-size:13px;color:var(--qq-muted)}
+		.qq-console .qq-loading-head svg{width:68px;height:54px}
+		.qq-console .qq-typing circle{animation:qq-typing 1.35s ease-in-out infinite}
+		.qq-console .qq-placeholder{display:block;max-width:100%;height:10px;border-radius:4px;background:color-mix(in srgb,currentColor 9%,transparent)}
+		.qq-console .qq-skeleton{position:relative;overflow:hidden}
+		.qq-console .qq-skeleton .qq-checks li{grid-template-columns:minmax(118px,23%) 1fr minmax(62px,14%);gap:16px;min-height:44px}
+		.qq-console .qq-skeleton .qq-checks li>span:first-child{color:var(--qq-muted);font-size:13px}
+		.qq-console .qq-skeleton .qq-checks li>span:last-child{justify-self:end}
+		.qq-console .qq-skeleton::after{content:'';position:absolute;inset:0;pointer-events:none;
+			background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,#528bf0 6%,transparent),transparent 72%);
+			animation:qq-sweep 1.85s ease-in-out infinite}
+		.qq-console .qq-skeleton section:first-child .qq-heading{margin-top:0}
+		@keyframes qq-reveal{from{opacity:0}}
+		@keyframes qq-typing{0%,55%,100%{opacity:.65}25%{opacity:1;transform:translateY(-3px)}}
+		@keyframes qq-sweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+		@media (prefers-reduced-motion:reduce){
+			.qq-console .qq-loading,.qq-console .qq-typing circle,.qq-console .qq-skeleton::after{animation:none}
+			.qq-console .qq-skeleton::after{content:none}
+		}
 		@container qq (max-width:660px){
 			.qq-console .qq-top{flex-direction:column-reverse;align-items:stretch;gap:2px}
 			.qq-console .qq-main{justify-content:space-between;gap:6px}
@@ -147,6 +168,8 @@ window.__ModuleLoader__.load({
 		@container qq (max-width:300px){
 			.qq-console .qq-checks li{grid-template-columns:1fr auto}
 			.qq-console .qq-links{grid-area:auto;grid-column:1/-1;justify-content:flex-start}
+			.qq-console .qq-skeleton .qq-checks li{grid-template-columns:1fr 1fr;gap:6px}
+			.qq-console .qq-skeleton .qq-checks li>span:last-child{display:none}
 		}`
 
 		// ═══════════ 页内标签页（2026-10-18 起：一项功能一页）═══════════
@@ -819,7 +842,9 @@ window.__ModuleLoader__.load({
 					online('dsh', health.dshLinked ? 'DSH 已连接' : 'DSH 断开', health.dshLinked),
 					online('onebot', connected ? 'OneBot 在线' : 'OneBot 未连接', connected),
 					online('qq', !connected ? 'QQ 状态未知' : health.qqLoggedIn == null ? 'QQ 检查中' : health.qqLoggedIn ? 'QQ 已登录' : 'QQ 未登录', connected ? health.qqLoggedIn : null),
-					h('span', { key: 'lines', style: { ...S.msg, marginRight: 'auto' } }, `${status.lines?.mapped ?? 0} 个会话`),
+					h('span', { key: 'lines', style: { ...S.msg, marginRight: 'auto' } }, props.loadingSettings
+						? h('span', { className: 'qq-loading', role: 'status' }, '正在加载设置…')
+						: `${status.lines?.mapped ?? 0} 个会话`),
 					h('button', { key: 'check', className: 'qq-plain', disabled: busy, title: health.qqLoginCheckedAt ? `最近检查 ${fmtCheck(health.qqLoginCheckedAt)}` : '检查 QQ 登录',
 						onClick: () => run('检查 QQ 登录', () => call('action', { id: 'onebot-check' })) }, [icon('RefreshCw', 14), '检查 QQ 登录']),
 				]),
@@ -1514,6 +1539,37 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		function ConsoleLoading({ hasSchema, overview }) {
+			const bar = (key, width) => h('span', { key, className: 'qq-placeholder', style: { width } })
+			const setup = ['配置文件', '主人 QQ', 'OneBot 连接', '人设', '生图']
+			return h('div', { className: 'qq-loading' }, [
+				h('div', { key: 'head', className: 'qq-loading-head', role: 'status' }, [
+					h('svg', { key: 'chat', viewBox: '0 0 68 54', 'aria-hidden': true, fill: 'none' }, [
+						h('path', { key: 'antenna', d: 'M24 6v8M2 25v8m44-8v8', stroke: '#6494ee', strokeWidth: 3, strokeLinecap: 'round' }),
+						h('circle', { key: 'tip', cx: 24, cy: 5, r: 4, fill: '#51c9e8' }),
+						h('path', { key: 'bot', d: 'M16 12h16a11 11 0 0 1 11 11v8a11 11 0 0 1-11 11H22L11 49l1-8A11 11 0 0 1 5 31v-8A11 11 0 0 1 16 12', fill: '#3766d8' }),
+						h('path', { key: 'eyes', d: 'M17 23v4m14-4v4', stroke: 'white', strokeWidth: 4, strokeLinecap: 'round' }),
+						h('path', { key: 'smile', d: 'M20 33q4 3 8 0', stroke: 'white', strokeWidth: 2, strokeLinecap: 'round' }),
+						h('path', { key: 'bubble', d: 'M44 31h14a9 9 0 0 1 2 18l1 4-8-4h-9a9 9 0 0 1 0-18', fill: '#dbeaff' }),
+						h('g', { key: 'typing', className: 'qq-typing', fill: '#2856b3' },
+							[0, 1, 2].map(i => h('circle', { key: i, cx: 44 + i * 7, cy: 40, r: 2, style: { animationDelay: `${i * .14}s` } }))),
+					]),
+					h('div', { key: 'copy' }, [
+						h('h3', { key: 'title' }, '正在打开 QQ 控制台'),
+						h('small', { key: 'detail' }, hasSchema ? '正在检查连接和服务状态' : '正在获取设置和运行状态'),
+					]),
+				]),
+				h('div', { key: 'rows', className: 'qq-skeleton', 'aria-hidden': true },
+					(overview ? ['初始配置', '功能自检'] : ['设置']).map(title => h('section', { key: title }, [
+						h('div', { key: 'label', className: 'qq-heading' }, [h('h3', { key: 'text' }, title), bar('summary', 84)]),
+						h('ul', { key: 'list', className: 'qq-checks' }, [62, 44, 76, 52, 68].map((width, i) => h('li', { key: i }, [
+							title === '初始配置' ? h('span', { key: 'name' }, setup[i]) : bar('name', width),
+							bar('hint', `${[62, 42, 78, 54, 72][i]}%`), bar('link', 58),
+						]))),
+					]))),
+			])
+		}
+
 		// ═══════════ 外壳：页内标签页（设置导航只占一格）+ 共享状态 ═══════════
 		function ConsoleShell(props) {
 			const { ctx, standalone = false } = props
@@ -1537,6 +1593,8 @@ window.__ModuleLoader__.load({
 			const [fieldError, setFieldError] = useState(null)
 			const root = react.useRef(null)
 			const backTo = react.useRef('')
+			const [loadError, setLoadError] = useState('')
+			const refreshing = react.useRef(false)
 			useEffect(() => {
 				const sync = () => setSidebarEntryVisible(readSidebarEntry())
 				window.addEventListener(SIDEBAR_CHANGE_EVENT, sync)
@@ -1576,42 +1634,68 @@ window.__ModuleLoader__.load({
 				return r ? r.value : undefined
 			}, [ctx])
 
-			const refresh = useCallback(async () => {
-				const epoch = ++refreshEpoch.current
+			const readPanel = useCallback(async endpoint => {
+				let timeout
 				try {
-					const [s, st] = await Promise.all([call('schema'), call('status')])
-					if (epoch !== refreshEpoch.current) return
-					if (s && s.ok === false) throw new Error(s.error)
-					if (st && st.ok === false) throw new Error(st.error)
-					schemaVersion.current = s?.revision ?? st?.meta?.configRevision ?? null
-					setSchema(s)
-					setStatus(st)
-				} catch (e) { setMsg(`读取失败：${e.message}`) }
+					const result = await Promise.race([
+						call(endpoint, endpoint === 'schema' ? { backgroundVoice: true } : {}),
+						new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('连接超时，请检查 DSH 连接')), 12000) }),
+					])
+					if (result?.ok !== true || (endpoint === 'schema' && !Array.isArray(result.controls))) {
+						throw new Error(result?.error || '未收到完整的控制台数据')
+					}
+					return result
+				} finally { clearTimeout(timeout) }
 			}, [call])
 
+			const refresh = useCallback(async (initial = false) => {
+				const epoch = ++refreshEpoch.current
+				refreshing.current = true
+				setLoadError('')
+				if (initial) { schemaVersion.current = null; setSchema(null); setStatus(null) }
+				try {
+					// 首屏单独交付先到的部分，保存后的刷新仍成对替换。
+					const load = async (name, show) => {
+						const value = await readPanel(name)
+						if (initial && epoch === refreshEpoch.current && refreshing.current) show(value)
+						return value
+					}
+					const [st, s] = await Promise.all([load('status', setStatus), load('schema', setSchema)])
+					if (epoch !== refreshEpoch.current) return
+					schemaVersion.current = { config: s.revision ?? st.meta?.configRevision, voice: s.voiceRevision }
+					if (!initial) { setSchema(s); setStatus(st) }
+				} catch (e) {
+					if (epoch !== refreshEpoch.current) return
+					setLoadError(e.message || '无法读取控制台')
+				} finally {
+					if (epoch === refreshEpoch.current) refreshing.current = false
+				}
+			}, [readPanel])
+
 			useEffect(() => {
-				refresh()
+				refresh(true)
 				let inflight = false
 				let disposed = false
 				const t = setInterval(async () => {
-					if (inflight || document.visibilityState === 'hidden') return
+					if (inflight || refreshing.current || !schemaVersion.current || document.visibilityState === 'hidden') return
 					inflight = true
 					const epoch = refreshEpoch.current
 					try {
-						const st = await call('status')
-						if (disposed || epoch !== refreshEpoch.current || !st || st.ok === false) return
+						const st = await readPanel('status')
+						if (disposed || epoch !== refreshEpoch.current) return
 						setStatus(st)
-						if (st.meta?.configRevision != null && st.meta.configRevision !== schemaVersion.current) {
-							const s = await call('schema')
-							if (!disposed && epoch === refreshEpoch.current && s && s.ok !== false) {
+						if ((st.meta?.configRevision != null && st.meta.configRevision !== schemaVersion.current.config)
+							|| st.meta?.voiceRevision !== schemaVersion.current.voice) {
+							const s = await readPanel('schema')
+							if (!disposed && epoch === refreshEpoch.current) {
 								setSchema(s)
-								schemaVersion.current = s.revision ?? st.meta.configRevision
+								schemaVersion.current = { config: s.revision ?? st.meta.configRevision, voice: s.voiceRevision }
 							}
 						}
 					} catch { /* 下一轮再试 */ } finally { inflight = false }
 				}, 5000)
 				return () => { disposed = true; refreshEpoch.current++; clearInterval(t) }
-			}, [refresh, call])
+			}, [refresh, readPanel])
 
 			// 复制到剪贴板：优先 clipboard API；失败降级选中弹窗里的报告 textarea（用户可 Ctrl+C）
 			const copyToClipboard = (text, label) => {
@@ -1683,8 +1767,11 @@ window.__ModuleLoader__.load({
 			const activeNav = nav || (curTab.id === 'overview' ? '' : categoryOf(curTab))
 			const categoryTabs = TABS.filter(t => t.id !== 'overview' && categoryOf(t) === activeNav)
 
-			const body = (!schema || !status)
-				? h('div', { style: S.msg, key: 'loading' }, msg || '读取中…')
+			const overview = !search && !modified && curTab.id === 'overview'
+			const body = overview && status && !schema
+				? h(TabOverview, { key: 'o', ...api, schema: { controls: [] }, busy: true, loadingSettings: !loadError })
+				: (!schema || !status)
+				? !loadError && h(ConsoleLoading, { key: 'loading', hasSchema: Boolean(schema), overview })
 				: search || modified ? h(ControlSearch, { key: `search-${search}-${modified}`, query: search, api, modified })
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
 					: curTab.id === 'qq-preset' ? h(PresetPanel, { key: 'preset', ...api })
@@ -1727,6 +1814,11 @@ window.__ModuleLoader__.load({
 				msg && schema && status && h('div', { role: 'status', className: 'qq-feedback', 'data-error': msg.includes('✗'), key: 'msg' }, [
 					h('span', { key: 'text' }, msg),
 					h('button', { key: 'close', className: 'qq-plain', title: '关闭提示', 'aria-label': '关闭提示', onClick: () => setMsg('') }, icon('X')),
+				]),
+				loadError && h('div', { key: 'failed', className: 'qq-feedback', role: 'alert', 'data-error': true }, [
+					h('span', { key: 'error' }, `读取失败：${loadError}`),
+					h('button', { key: 'retry', type: 'button', className: 'qq-plain', disabled: busy,
+						onClick: () => refresh(!schema || !status) }, [icon('RotateCcw', 14), '重试']),
 				]),
 				body,
 

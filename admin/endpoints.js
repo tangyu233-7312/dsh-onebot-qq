@@ -516,7 +516,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   function schema() {
     const revision = configRevisionOf()
     const raw = store.read()
-    return { ok: true, revision, ...collectSchema(kernel, raw) }
+    return { ok: true, revision, voiceRevision: kernel.shared?.voiceModels?.revision ?? 0, ...collectSchema(kernel, raw) }
   }
 
   // ── status ─────────────────────────────────────────────────
@@ -544,7 +544,12 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const welcomeCfg = pluginCfg(raw, 'group-welcome')
     const welcomeGroups = toStrList(welcomeCfg.groups)
 
-    const onebotGroups = await fetchGroupList(kernel)
+    // 三项互不依赖，慢探针不应把各自的超时累加到同一次刷新。
+    const [onebotGroups, sidecar, services] = await Promise.all([
+      fetchGroupList(kernel),
+      sidecarState(),
+      hasOps(ops, 'systemdProbe') ? Promise.resolve(ops.systemdProbe()).then(normalizeServiceProbe) : null,
+    ])
     const nameByGid = new Map(onebotGroups.map((g) => [g.id, g.name]))
     const lineGids = lines.group.map((k) => String(k).replace(/^group:/, ''))
 
@@ -586,8 +591,6 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const welcome = welcomeStatus(raw, rt)
     const dshSessions = Number(dshHealth.sessions ?? dshHealth.follows ?? lines.mapped) || 0
 
-    const services = hasOps(ops, 'systemdProbe') ? normalizeServiceProbe(await ops.systemdProbe()) : null
-
     // 新手引导 / 连接状态（契约 §3.2）：路径、配置完成度、OneBot 连接、生图（key 永不回显）
     const paths = pathsOf()
     const imagegen = imagegenStateOf(raw)
@@ -595,6 +598,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const meta = {
       version: toStr(kernel?.version) || PKG_VERSION,
       configRevision,
+      voiceRevision: kernel.shared?.voiceModels?.revision ?? 0,
       dataDir: paths.dataDir,
       configPath: toStr(store.configPath || configPath || kernel?.configPath),
       configReady: configReadyOf(raw),
@@ -607,7 +611,6 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
     // 功能自检（2026-11-25）：告诉用户「哪些功能真的用上了、没用的去哪配」。
     // 侧车状态带 15 秒缓存，避免每次刷新都去 HTTP 探测。
-    const sidecar = await sidecarState()
     const features = featuresOf(raw, sidecar, {
       stickerStats: safe(() => kernel?.shared?.stickerStats?.(), null),
     })
@@ -1514,7 +1517,11 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const fn = HANDLERS[name]
     if (!fn) return { ok: false, error: `未知控制台端点：${name || '(空)'}（可用：${ENDPOINTS.join(' / ')}）` }
     try {
-      if (name === 'schema') await safeAsync(() => kernel?.shared?.voiceModels?.refresh?.())
+      if (name === 'schema') {
+        // 控制台用上次可用的音色先渲染。目录变化由 status 的独立版本通知，不影响配置写入校验。
+        const catalog = safeAsync(() => kernel.shared?.voiceModels?.refresh?.())
+        if (payload?.backgroundVoice !== true) await catalog
+      }
       return await fn(isPlainObject(payload) ? payload : {})
     } catch (e) {
       const message = String(e?.message || e)

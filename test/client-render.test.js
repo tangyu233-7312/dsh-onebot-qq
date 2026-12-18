@@ -38,7 +38,19 @@ test('控制台能注册到设置入口，数据未到时能显示加载状态',
   updatedToggle.props.onChange({ target: { checked: true } })
   assert.equal(registrations.filter(item => item.options.name === 'sidebar.panellist').at(-1).active, true, '重新开启后重新注册入口')
   react.__other()
-  assert.match(textOfNode(tree), /读取中|加载中/)
+  const loading = findElement(tree, n => n.props.role === 'status')
+  assert.match(textOfNode(loading), /正在打开 QQ 控制台/)
+  assert.doesNotMatch(textOfNode(loading), /已登录|已连接/)
+})
+
+test('总览先收到状态时可读，设置就绪前不可执行操作', () => {
+  const status = { health: { onebotLinked: true, qqLoggedIn: true }, persona: { current: '甲', personas: [{ name: '乙' }] },
+    onboarding: [{ id: 'onebot', label: 'OneBot 连接', ok: true, hint: '已连接' }] }
+  const view = renderClientPage({ tab: 'overview', schema: null, status })
+  assert.match(textOfNode(view.tree), /QQ 已登录.*当前人格 甲/)
+  for (const label of ['检查 QQ 登录', '切换人格']) {
+    assert.equal(findElement(view.tree, n => n.type === 'button' && textOfNode(n).includes(label)).props.disabled, true)
+  }
 })
 
 test('主动接话高级设置点击后真正显示；入群欢迎页面可展开渲染', async t => {
