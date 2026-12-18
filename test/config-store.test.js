@@ -125,7 +125,7 @@ test('migrateLegacyConfig：旧 bridge 段 → v2（字段名与单位换算）'
   assert.equal(st.dir, 'qq-stickers')
   assert.equal(st.max, 100, 'maxItems → max')
   assert.equal(st.offerCooldownMs, 30, '毫秒 → 秒')
-  assert.equal(st.offerPercent, 80, 'style.stickerProbability 默认 0.8 → 80%')
+  assert.equal(st.offerPercent, 80, '保留旧配置显式指定的 0.8 → 80%')
 
   // 2026-11-09：旧 group-memory 已下线，迁移桥不再写回这一节（老配置里留着也不报错）
   assert.equal(cfg.pluginConfig['group-memory'], undefined)

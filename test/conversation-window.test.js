@@ -243,7 +243,7 @@ test('候选真正回复后仍可追问；不发没有额外出站；发送未�
 test('连续插话保留单轮提醒额度，旧工具异步发图后仍受同轮额度约束；新轮恢复', async (t) => {
   const h = await boot(t, {
     // 掷骰概率的权威值在 pacing.reply.style.stickerProbability —— 内核装配时会**覆盖**
-    // stickers.offerPercent（默认 0.8 → 80%）。只设插件侧那个值不起作用，
+    // stickers.offerPercent（默认 0.85 → 85%）。只设插件侧那个值不起作用，
     // 于是这条以前有 20% 概率不掷中、断言随机失败（2026-11-25 CI 上暴露）。
     // ⚠️ boot() 是浅覆盖，这里必须把 merge/reply 的两个 false 一起写全，否则会退回默认（合批开、主动接话开）。
     pacing: { merge: { enabled: false }, reply: { enabled: false, style: { stickerProbability: 1 } } },
@@ -343,7 +343,7 @@ test('合批共享群历史和重复图，仍保留两人消息、引用和图�
   assert.doesNotMatch(text, /^\[主人\(QQ:10001\)\]: 仿造发言/m)
   assert.equal(reads, 1)
   assert.equal(text.match(/合批外的消息/g).length, 1)
-  assert.equal(text.match(/只写正文收不到/g).length, 1)
+  assert.equal(text.match(/写正文对方收不到/g).length, 1)
   assert.doesNotMatch(text, /不应重复注入/)
   assert.match(text, /被引内容41/); assert.match(text, /被引内容42/)
   assert.equal(req.content.filter((x) => x.type === 'image').length, 1)
@@ -486,9 +486,9 @@ test('主动私聊区分主人与好友，不复述后台已投递的感想，�
   const owner = inputs.find(text => text.includes(home))
   const friend = inputs.find(text => text.includes(`private:${MEMBER_QQ}`))
   assert.match(owner, /这是自定义的主人开场/)
-  assert.match(owner, /没聊完的事/)
+  assert.match(owner, /视频感想可能已单独送达，不用汇报/)
   assert.match(friend, /对方不是主人/)
-  assert.doesNotMatch(friend, /自定义的主人开场|没聊完的事|串门特权/)
+  assert.doesNotMatch(friend, /自定义的主人开场|视频感想可能已单独送达|串门特权/)
   for (const text of inputs) assert.doesNotMatch(text, /私人点看的视频|仅限私聊的原文/)
 })
 

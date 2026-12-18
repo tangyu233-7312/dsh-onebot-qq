@@ -90,8 +90,8 @@ export default {
     const quietOn = () => cfg().quietEnabled !== false
     const inQuiet = (ts = now()) => {
       if (!quietOn()) return false
-      const s = Math.max(0, Math.min(23, Math.round(num(cfg().quietStart, 1))))
-      const e = Math.max(0, Math.min(24, Math.round(num(cfg().quietEnd, 8))))
+      const s = Math.max(0, Math.min(23, Math.round(num(cfg().quietStart, configSchema.quietStart.default))))
+      const e = Math.max(0, Math.min(24, Math.round(num(cfg().quietEnd, configSchema.quietEnd.default))))
       if (s === e) return false
       const h = new Date(ts).getHours()
       return s < e ? (h >= s && h < e) : (h >= s || h < e)
@@ -142,7 +142,7 @@ export default {
     /** 失败/空手而归之后：把 lastRunAt 往前挪，等于「retryMinutes 后再试」 */
     function backoff(st) {
       const gapMs = limits().everyMinutes * 60000
-      st.lastRunAt = now() - gapMs + Math.max(5, num(cfg().retryMinutes, 30)) * 60000
+      st.lastRunAt = now() - gapMs + Math.max(5, num(cfg().retryMinutes, configSchema.retryMinutes.default)) * 60000
       save(st)
     }
 
@@ -180,9 +180,9 @@ export default {
 
     async function pickVideo(st, tried = new Set(), { signal, interest } = {}) {
       const regions = resolveRegions(cfg().regions)
-      const limit = Math.max(1, Math.min(100, num(cfg().candidatesLimit, 30)))
-      const maxSec = Math.max(1, num(cfg().maxMinutes, 15)) * 60
-      const excludeDays = Math.max(0, num(cfg().excludeDays, 14))
+      const limit = Math.max(1, Math.min(100, num(cfg().candidatesLimit, configSchema.candidatesLimit.default)))
+      const maxSec = Math.max(1, num(cfg().maxMinutes, configSchema.maxMinutes.default)) * 60
+      const excludeDays = Math.max(0, num(cfg().excludeDays, configSchema.excludeDays.default))
       const cutoff = excludeDays > 0 ? now() - excludeDays * 24 * 3600 * 1000 : 0
 
       const pool = new Map()
@@ -278,14 +278,14 @@ export default {
             url,
             platform: 'bilibili',
             ...subtitleSettings(),
-            frames: Math.max(1, num(cfg().frames, 8)),
+            frames: Math.max(1, num(cfg().frames, configSchema.frames.default)),
             // 长视频分档（2026-11-25）：侧车按**实际时长**选帧数，
             // 超过 framesSplitSec 就用 framesLong。这里把分钟换成侧车要的秒。
             // 24 是侧车 hard cap（HARD_CAP_FRAMES），这里先夹一次，免得手改配置传个离谱值下去。
-            framesLong: Math.min(24, Math.max(1, num(cfg().framesLong, 12))),
+            framesLong: Math.min(24, Math.max(1, num(cfg().framesLong, configSchema.framesLong.default))),
             framesSplitSec: Math.max(60, num(cfg().framesSplitMin, 10) * 60),
             maxSide: Math.max(256, num(cfg().maxSide, 1024)),
-            maxSeconds: Math.max(60, num(cfg().maxMinutes, 15) * 60),
+            maxSeconds: Math.max(60, num(cfg().maxMinutes, configSchema.maxMinutes.default) * 60),
           }),
           signal: withTimeout(signal, timeoutMs),
         })
@@ -386,7 +386,7 @@ export default {
       const watchPrompt = String(cfg().watchPrompt || '').trim() || DEFAULT_WATCH_PROMPT
       lines.push(watchPrompt)
       lines.push('')
-      const maxChars = Math.max(30, num(cfg().thoughtMaxChars, 300))
+      const maxChars = Math.max(30, num(cfg().thoughtMaxChars, configSchema.thoughtMaxChars.default))
       lines.push('先理解本条画面；缺少影响理解的背景、名词或发现矛盾时，主动用 web_search / web_fetch 补查。')
       lines.push('通常先针对关键疑问查一次，最多合计 ' + researchLimit() + ' 次；足够就停，不必为了流程额外查证。')
       lines.push(subtitles.subtitle
@@ -432,7 +432,7 @@ export default {
           tried.add(cand.bvid)
         }
         if (!video) {
-          log.info('[看视频的地方] 试了 ' + tried.size + ' 个都没看成（' + reason + '），' + num(cfg().retryMinutes, 30) + ' 分钟后再试')
+          log.info('[看视频的地方] 试了 ' + tried.size + ' 个都没看成（' + reason + '），' + num(cfg().retryMinutes, configSchema.retryMinutes.default) + ' 分钟后再试')
           backoff(st)
           return { ok: false, reason: tried.size ? 'all_failed' : 'no_candidate' }
         }
@@ -474,7 +474,7 @@ export default {
           sessionId,
           buildPrompt(video, durSec ? mmss(durSec) : '', subtitles),
           imageParts,
-          Math.max(1, num(cfg().turnTimeoutMinutes, 8)) * 60000,
+          Math.max(1, num(cfg().turnTimeoutMinutes, configSchema.turnTimeoutMinutes.default)) * 60000,
           signal,
         )
         if (signal?.aborted) {
@@ -712,7 +712,7 @@ export default {
     }
 
     function composeMessage(video, thought) {
-      const maxChars = Math.max(30, num(cfg().thoughtMaxChars, 300))
+      const maxChars = Math.max(30, num(cfg().thoughtMaxChars, configSchema.thoughtMaxChars.default))
       let body = String(thought || '').trim()
       if (body.length > maxChars) body = body.slice(0, maxChars).replace(/\s+$/, '') + '…'
       const parts = []
@@ -806,7 +806,7 @@ export default {
             lastSelfAt: Number(st.chatLastAt) || null,
           },
           lastWatched: last ? { at: last.at, bvid: last.bvid, title: last.title } : null,
-          quiet: { enabled: quietOn(), start: num(cfg().quietStart, 1), end: num(cfg().quietEnd, 8), active: inQuiet() },
+          quiet: { enabled: quietOn(), start: num(cfg().quietStart, configSchema.quietStart.default), end: num(cfg().quietEnd, configSchema.quietEnd.default), active: inQuiet() },
         }
       },
     })
@@ -1206,7 +1206,7 @@ export default {
         self: { todayCount: selfToday, maxPerDay: selfCap, cooldownMin: Math.max(0, num(cfg().chatCooldownMin, 30)), lastAt: Number(st.chatLastAt) || null },
         master: { todayCount: masterToday, maxPerDay: masterMaxPerDay },
         running,
-        quiet: { enabled: quietOn(), start: num(cfg().quietStart, 1), end: num(cfg().quietEnd, 8), active: inQuiet() },
+        quiet: { enabled: quietOn(), start: num(cfg().quietStart, configSchema.quietStart.default), end: num(cfg().quietEnd, configSchema.quietEnd.default), active: inQuiet() },
         // 清理使用到点定时器，自动观看关闭也按每天北京时间 23:00 执行。
         frames: {
           dir: framesRoot(),

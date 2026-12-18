@@ -215,7 +215,7 @@ test('5. 插件隔离：plugins[id]=false 完全不加载，其余插件与工�
 // ── 2026-11-25：插件级老配置迁移钩子（buildPluginCfg → plugin.migrateConfig）──
 test('6. 老配置里的 everyHours 在真实装配时折成 everyMinutes（不静默退回默认）', async (t) => {
   // 现网 NAS 的真实形状：video-wander 只存过 everyHours: 1，没有 everyMinutes。
-  // 不接迁移钩子的话，withDefaults 会把新键补成默认 240 → 用户看到「我设的 1 小时变成了 4 小时」。
+  // 不接迁移钩子的话，withDefaults 会把新键补成默认 30 → 用户看到「我设的 1 小时变成了 30 分钟」。
   const h = await bootKernel({
     config: {
       pacing: { merge: { enabled: false } },

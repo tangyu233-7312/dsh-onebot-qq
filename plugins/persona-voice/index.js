@@ -18,6 +18,7 @@
  * 群唤醒词：权威存储在实例配置 `pluginConfig['gate-wake'].keywords`（文本行格式），
  * 内核解析成 `bot.core.keywordTable` 注入；本插件只负责"人设词表优先、群号词叠加"的取值链。
  */
+import { REPLY_DEFAULTS } from '../../kernel/pacing-defaults.js'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { splitBubbles } from '../../kernel/format.js'
@@ -124,7 +125,7 @@ export default {
     },
     splitReplyEnabled: { type: 'bool', default: true, group: '回话', label: '拆条' },
     splitReplyProbability: { type: 'int', unit: '%', scale: 0.01, default: 50, min: 1, max: 100, group: '回话', label: '拆条概率' },
-    splitReplyMinLen: { type: 'int', default: 12, min: 0, max: 200, group: '回话', label: '拆条最小长度' },
+    splitReplyMinLen: { type: 'int', default: REPLY_DEFAULTS.style.splitMinLen, min: 0, max: 200, group: '回话', label: '拆条最小长度' },
     splitReplyDelayMs: { type: 'int', unit: '秒', unitKey: 'splitReplyDelayUnit', default: 1, min: 0, max: 10, group: '回话', label: '拆条间隔' },
     splitReplyMaxParts: {
       type: 'int', default: 3, min: 2, max: 4, group: '回话', label: '最多拆几条',
@@ -323,7 +324,7 @@ export default {
       if (tc?.alarmId) return
       const prob = toRate(cfg.splitReplyProbability)
       if (cfg.splitReplyEnabled === false || prob <= 0) return
-      const minLen = Number(cfg.splitReplyMinLen) > 0 ? Number(cfg.splitReplyMinLen) : 12
+      const minLen = Number(cfg.splitReplyMinLen) > 0 ? Number(cfg.splitReplyMinLen) : REPLY_DEFAULTS.style.splitMinLen
       const delayMs = timeoutMs(cfg.splitReplyDelayMs, 0)
       const maxParts = Math.max(2, Math.min(4, Math.floor(Number(cfg.splitReplyMaxParts) || 3)))
       const text = String(out.text || '')

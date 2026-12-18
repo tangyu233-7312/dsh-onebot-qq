@@ -14,6 +14,7 @@
  *  ③ **挑不到就明说，不硬塞**：点名 `#N` 没找到 → 如实返回"没合适的"；关键词没命中才随便给一张。
  *  ④ **自我降级**：库初始化失败 / 取图失败 / 库满 → 只记日志，聊天一个字都不能受影响。
  */
+import { REPLY_DEFAULTS } from '../../kernel/pacing-defaults.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { cqImage } from '../../platform/cq-file.js'
@@ -82,7 +83,7 @@ export default {
     skipGif: { type: 'bool', default: true, group: '表情包', label: '跳过 GIF（只收静态图）',
       hint: '按内容魔数判（GIF87a/GIF89a），扩展名改成 .jpg 也拦得住；只挡新收的图' },
     collectGroupsOnly: { type: 'bool', default: true, group: '表情包', label: '只在群里收', hint: '开：只收群聊里的表情；关：私聊里的也收。' },
-    offerPercent: { type: 'int', default: 80, min: 0, max: 100, step: 1, unit: '%', group: '表情包', label: '主动想起概率',
+    offerPercent: { type: 'int', default: Math.round(REPLY_DEFAULTS.style.stickerProbability * 100), min: 0, max: 100, step: 1, unit: '%', group: '表情包', label: '主动想起概率',
       hint: '每轮"提醒它可以发一张"的概率（0=关）；它仍可拒绝 → 实际发出率会低于这个数' },
     contextualOffers: { type: 'bool', default: true, group: '表情包', label: '只在有语境标签时提醒',
       hint: '开：聊天内容能匹配具体标签才提醒，不再随机硬塞或在工具回执里催发；模型仍可按需主动挑图。关：恢复旧概率提醒。' },

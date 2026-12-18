@@ -4,15 +4,16 @@
  * 这一层只回答三个问题，别把业务塞进来：
  *   ① 一条记忆现在有多“清晰”（宽限 → 半衰期衰减）；
  *   ② 它跟这一轮的话有多“相关”（标签 / 中文字符二元组，人物只负责作用域）；
- *   ③ 综合三项打分该排第几（0.65 相关 + 0.20 新鲜 + 0.15 重要），必要时沿标签/人物关联扩展。
+ *   ③ 综合三项打分该排第几（0.60 相关 + 0.20 新鲜 + 0.15 重要），必要时沿标签/人物关联扩展。
  *
- * 口径来自《妹居物语》长期记忆那套公示：7 天宽限、重要的事衰减慢、真正想起一次就重置宽限、
+ * 口径来自《妹居物语》长期记忆那套公示：宽限期内不衰减、重要的事衰减慢、真正想起一次就重置宽限、
  * 低于阈值就忘掉。数字全部可配（index.js 的 configSchema），这里是兜底默认值。
  */
 
 import { dayOf, dateOf, referenceAt, validity } from './validity.js'
 import { beijingTime } from '../../platform/device-time.js'
 
+export const DECAY_DEFAULTS = Object.freeze({ graceDays: 5, halfLifeDays: 6, weightRelevance: 0.6 })
 const DAY = 86400 * 1000
 
 /** 夹到 [0,1]（NaN / 非数一律当 0）。 */
@@ -43,10 +44,10 @@ export function effectiveImportance(m, o = {}) {
   // lastRecalledAt 只记录“被送进提示词”的次数，不能让自动注入形成自我续期。
   const base = Math.max(referenceAt(m || {}), Number(m?.lastReinforcedAt) || 0, Number(m?.restoredAt) || 0)
   if (!base) return imp // 没有时间锚（老数据）→ 不衰减，别凭空把它忘掉
-  const graceMs = Math.max(0, Number(o.graceDays ?? 7)) * DAY
+  const graceMs = Math.max(0, Number(o.graceDays ?? DECAY_DEFAULTS.graceDays)) * DAY
   const age = Math.max(0, nowOf(o) - base)
   const over = Math.max(0, age - graceMs)
-  const half = Math.max(1, Number(o.halfLifeDays ?? 18)) * DAY * (0.5 + imp)
+  const half = Math.max(1, Number(o.halfLifeDays ?? DECAY_DEFAULTS.halfLifeDays)) * DAY * (0.5 + imp)
   const factor = Math.pow(0.5, over / half)
   return clamp01(imp * factor)
 }
@@ -159,7 +160,7 @@ export function relevanceOf(m, ctx = {}) {
 }
 
 /**
- * 综合打分。权重可配，默认照公示 0.65 / 0.20 / 0.15。
+ * 综合打分。权重可配，默认 0.60 / 0.20 / 0.15。
  * @returns {{score:number, relevance:number, fresh:number, importance:number, why:string[]}}
  */
 export function scoreMemory(m, ctx = {}, o = {}) {
@@ -167,7 +168,7 @@ export function scoreMemory(m, ctx = {}, o = {}) {
   const fresh = freshness(m, o)
   const importance = clamp01(m?.importance)
   const w = {
-    relevance: Number(o.weightRelevance ?? 0.65),
+    relevance: Number(o.weightRelevance ?? DECAY_DEFAULTS.weightRelevance),
     fresh: Number(o.weightFresh ?? 0.2),
     importance: Number(o.weightImportance ?? 0.15),
   }

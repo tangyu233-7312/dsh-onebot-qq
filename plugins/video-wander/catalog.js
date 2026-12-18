@@ -63,9 +63,9 @@ export const BRIEF_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
  * 「自己找视频看 → 看到画面后让它怎么想」整段重写。
  * 放成常量是为了 buildPrompt 里能在「用户清空」时回落。
  */
-export const DEFAULT_WATCH_PROMPT = '下面这些图就是这个视频的抽样画面：说说画面里有什么、在讲什么、你的感觉。\n'
+export const DEFAULT_WATCH_PROMPT = '下面这些图就是这个视频的画面。**只看你看得见的**：画面里有什么、在讲什么、你的感觉。\n'
   + '看不清、看不懂、觉得无聊 —— 都可以直接说，别编画面里没有的东西。\n'
-  + '写完感想还可以附带一句想对主人说的话。'
+  + '写完感想还可以附带几句想对主人说的话。'
 
 /** 分区表：控制台「从哪些分区挑」用这里；value 是 B 站 rid */
 export const BILI_REGIONS = [

@@ -5,9 +5,9 @@ export const REPLY_DEFAULTS = {
   minGapMs: 480000,          // 两次机会最小间隔（8 分钟）
   coldSilenceMs: 180000,     // 群安静多久算冷场（3 分钟）
   silenceEnabled: true,      // 冷场找话：关 = 只在群里有新消息时才可能接话（不定时找话）
-  topicWindowMs: 600000,     // 机会窗口：到点后再等多久的合适时机（10 分钟）
+  topicWindowMs: 300000,     // 机会窗口（5 分钟）
   topicMinMsgs: 3,           // 窗口内至少几条消息才按"话题"挑时机（防单条消息就接）
-  sensitivity: 0.45,         // 语境敏感度 0~1（越高越挑"值得接"的时机）
+  sensitivity: 0.55,         // 语境敏感度 0~1（越高越挑"值得接"的时机）
   maxChars: 140,             // 主动接话单条字数上限（提示用；超了照发但记日志）
   groups: [],                // 允许主动接话的群号（数组或 {"群号": true} 对象都认）
   // 静默时段（2026-10-27 线下加的，此前**只在 NAS 生产副本里**，2026-10-29 回流进仓库以生产为准）：
@@ -20,10 +20,10 @@ export const REPLY_DEFAULTS = {
   privateEnabled: false,     // 总开关（默认关；只在「允许主动接话」也开时生效）
   privateQqs: [],            // 允许主动接话的 QQ 号（数组或 {"QQ号": true} 都认；空 = 全部好友）
   privateFriendsOnly: true,  // 只对好友开口（协议端 get_friend_list；取不到名单 = 一个都不开口）
-  privateColdSilenceMs: 7200000, // 私聊冷场阈值：对方多久没说话才算"该主动找一句"（2 小时）
-  privateHourlyMax: 1,       // 每个私聊每小时最多几次（内部闸门，比群聊更严）
-  privateMaxPerDay: 3,       // 每个私聊每天最多几次（内部闸门）
-  privateMinGapMs: 10800000, // 与实例配置默认的 3 小时一致
+  privateColdSilenceMs: 3600000, // 私聊安静 60 分钟后才考虑开口
+  privateHourlyMax: 2,       // 每个私聊每小时最多几次
+  privateMaxPerDay: 10,      // 每个私聊每天最多几次
+  privateMinGapMs: 1800000,  // 两次主动开口至少间隔 30 分钟
                              // ⚠️ 曾经同时存在过一个 privateMinHourGap（小时），两处重复且取更严的，
                              //    用户改了其中一个却没生效 —— 已合并成这一项（分钟），别再拆开。
   // 主动开口时给模型的提示词（2026-10-29 从代码里搬出来，控制台可改；2026-11-29 起入口在「提示词」页）。
@@ -33,12 +33,9 @@ export const REPLY_DEFAULTS = {
   // 占位符 {n} = 这期间的新消息条数，会在拼接时替换掉。
   prompts: {
     // 私聊主动开口：一对一里没有「别人在聊」可以插，唯一的理由是对方安静了一阵
-    private: '[这是你和主人的私聊（你的家），对方已经安静了一阵。'
-      + '你可以：说点什么（刚看到的、想起的事，或者轻轻问一句）；'
-      + '自己找点事做 —— 调 browse_groups 看看群里在聊什么、调 watch_video 去看个视频、'
-      + '想记点什么就写空间；也可以什么都不做。'
-      + '只参考当前私聊可见的经历。没列出的事情不能推断是否发生，观看额度用 watch_status 查询。'
-      + '不想说话就不发，这轮不发完全没问题]',
+    private: '[这是你和主人的私聊。想说什么就说 —— 分享刚看到的、想起的事、或者轻轻问一句；'
+      + '想找点话题又没头绪的话，可以调 watch_video 自己去翻个视频看（看完会发过来）,说完对视频里的感想还可以补充一句对主人说的话。'
+      + '不想说就什么都不发，这轮不发完全没问题]',
     // 群聊主动开口：没人点它名，所以要求「不发也要留痕」
     group: '[没人叫你，群里正聊着。想接就自然接一句；实在插不上嘴就不发，并在正文写一行 [不发] 原因]',
     // 收尾提醒（贴在 prompt 最后一行；模型读到最后看的正是这句）
@@ -49,24 +46,24 @@ export const REPLY_DEFAULTS = {
   style: {
     splitEnabled: true,
     splitProbability: 0.5,   // 拆条概率（0~1）
-    splitMinLen: 12,
+    splitMinLen: 15,
     splitDelayMs: 1000,
     splitMaxParts: 2,        // 一段回复最多拆几条（2~4）
                              // 2026-10-30：默认 3 → 2。NAS 上原来是硬编码"主动接话一轮最多 2 条"，
                              // 这里改成可调（控制台「主动接话 → 高级」），行为等价但不写死。
     stickerEnabled: true,
-    stickerProbability: 0.8, // 表情包概率（0~1）
+    stickerProbability: 0.85, // 表情包概率（0~1）
   },
-  weights: {                 // 语境权重（MaiBot 日志拟合值；一般不用动，改「语境敏感度」就够了）
-    intercept: -1.2005,
-    mentionBot: 1.5852,
-    atOther: -1.1157,
-    hasQuestion: 0.4807,
-    placeholderOnly: -1.0281,
-    selfRatio: 2.6525,
-    recentCount: -0.0367,
-    logSecondsSinceBot: 0.0571,
-    pendingCount: 0.1012,
+  weights: {                 // 语境权重
+    intercept: -0.05,
+    mentionBot: 1.55,
+    atOther: -1.1,
+    hasQuestion: 0.5,
+    placeholderOnly: -1,
+    selfRatio: 3,
+    recentCount: -0.15,
+    logSecondsSinceBot: 0.4,
+    pendingCount: 0.1,
   },
 }
 

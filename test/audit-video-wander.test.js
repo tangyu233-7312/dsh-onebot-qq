@@ -466,13 +466,13 @@ test('watch_video：自动看没开也能手动触发（用户点了就是想看
   } finally { s.restore() }
 })
 
-test('看画面的提示可在控制台改（watchPrompt），默认带「跟主人说一句」', async () => {
+test('看画面的提示可在控制台改（watchPrompt），默认带「跟主人说几句」', async () => {
   const s = setup({ cfg: { autoEnabled: true } })
   try {
     await s.shared.videoWanderRunNow('测试')
     const p = (s.prompts[s.prompts.length - 1] || {}).text || ''
-    assert.match(p, /抽样画面/, '默认提示应该在 prompt 里')
-    assert.match(p, /附带一句想对主人说的话/, '默认值应包含这句（用户明确要的）')
+    assert.match(p, /只看你看得见的/, '默认提示应该在 prompt 里')
+    assert.match(p, /附带几句想对主人说的话/, '默认值应包含这句（用户明确要的）')
   } finally { s.restore() }
 })
 
@@ -491,7 +491,7 @@ test('watchPrompt 被清空：回落到默认，不是「没有任何要求」',
   try {
     await s.shared.videoWanderRunNow('测试')
     const p = (s.prompts[s.prompts.length - 1] || {}).text || ''
-    assert.match(p, /抽样画面/, '清空应回落默认')
+    assert.match(p, /只看你看得见的/, '清空应回落默认')
   } finally { s.restore() }
 })
 
@@ -543,14 +543,13 @@ test('everyMinutes：间隔按分钟生效（nextDueAt = 上次 + N 分钟）', 
   } finally { s.restore() }
 })
 
-test('everyMinutes 缺省：回落到 240 分钟（4 小时）', () => {
+test('everyMinutes 缺省：回落到 30 分钟', () => {
   const s = setup({ cfg: { autoEnabled: true, everyMinutes: undefined } })
   try {
     // 注意：setup() 里 cfg 显式给 everyMinutes，这里覆盖成 undefined，
-    // num(undefined, 240) 应回落到 240 —— 与 schema 默认值一致
     const st = s.shared.videoWanderStatus()
-    assert.equal(st.everyMinutes, 240, '默认值必须与 schema 一致，不能两处各写一个数')
-    assert.equal(st.nextDueAt, 240 * 60000)
+    assert.equal(st.everyMinutes, 30, '默认值必须与 schema 一致，不能两处各写一个数')
+    assert.equal(st.nextDueAt, 30 * 60000)
   } finally { s.restore() }
 })
 
@@ -592,7 +591,7 @@ test('everyMinutes=20：19 分钟没到点不动，20 分钟后才看 —— 分
 
 test('migrateConfig：老配置 everyHours:1 → everyMinutes:60，节奏不变', () => {
   const out = plugin.migrateConfig({ autoEnabled: true, everyHours: 1 })
-  assert.equal(out.everyMinutes, 60, '老配置的 1 小时必须折成 60 分钟，不能静默退回默认 240')
+  assert.equal(out.everyMinutes, 60, '老配置的 1 小时必须折成 60 分钟，不能静默退回默认 30')
   assert.equal(out.everyHours, 1, '旧键保留（回滚到旧版本时节奏还是原来那个值）')
   assert.equal(out.autoEnabled, true, '其余键原样保留')
 })
@@ -645,12 +644,14 @@ test('长视频分档：面板上的「多长算长视频」真能改（20 分�
   } finally { s.restore() }
 })
 
-test('长视频分档：没配过也有默认值（12 帧 / 10 分钟），不会传 undefined', async () => {
-  const s = setup({ cfg: { autoEnabled: true, frames: 8, framesLong: undefined, framesSplitMin: undefined } })
+test('未配置抽帧和时长时，侧车收到短片 10 帧、长片 13 帧、上限 40 分钟', async () => {
+  const s = setup({ cfg: { autoEnabled: true, frames: undefined, framesLong: undefined, framesSplitMin: undefined, maxMinutes: undefined } })
   try {
     await s.shared.videoWanderRunNow('测试')
     const body = s.readBodies[0]
-    assert.equal(body.framesLong, 12, '缺省回落 12，与 schema 默认一致')
+    assert.equal(body.frames, 10)
+    assert.equal(body.framesLong, 13)
+    assert.equal(body.maxSeconds, 40 * 60)
     assert.equal(body.framesSplitSec, 600, '缺省回落 10 分钟')
   } finally { s.restore() }
 })

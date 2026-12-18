@@ -5,7 +5,7 @@ import { WATCH_DEFAULTS } from '../../kernel/watch-settings.js'
  * 老配置升级：`everyHours`（小时）→ `everyMinutes`（分钟）。
  *
  * 为什么必须有（2026-11-25）：间隔改成分钟口径后，老实例的配置里只有 `everyHours: 1`，
- * 新键 `everyMinutes` 缺失 → withDefaults 会悄悄退回默认 240 分钟，
+ * 新键 `everyMinutes` 缺失 → withDefaults 当时会悄悄退回旧默认 240 分钟，
  * 用户看到的是「我设的 1 小时变成了 4 小时」，而且没有任何报错。
  *
  * 内核在套 schema 默认值之前调用本函数（见 kernel/plugin-loader.js 的 buildPluginCfg），
@@ -99,7 +99,7 @@ export const configSchema = {
       + '整段会被原样拼进 prompt，换行保留。',
   },
   thoughtMaxChars: {
-    type: 'int', default: 300, unit: '字', group: '自己找视频看',
+    type: 'int', default: 450, unit: '字', group: '自己找视频看',
     min: 30, max: 2000, step: 10,
     label: '感想最多多少字',
     hint: '提示里要求它写多长；超了会按这个数字截断再发（免得一条私聊甩几千字过来）。',
@@ -116,10 +116,10 @@ export const configSchema = {
   },
   // ── 挑视频 ──────────────────────────────────────────────
   candidatesLimit: {
-    type: 'int', default: 30, unit: '条', group: '自己找视频看', advanced: true,
+    type: 'int', default: 50, unit: '条', group: '自己找视频看', advanced: true,
     min: 1, max: 100, step: 1,
     label: '每个分区拉多少条候选',
-    hint: '排行榜一次最多给 100 条。拉得多 = 更不容易总挑到同一批。默认 30。',
+    hint: '排行榜一次最多给 100 条。拉得多 = 更不容易总挑到同一批。默认 50。',
   },
   maxPickTries: {
     type: 'int', default: 3, unit: '次', group: '自己找视频看', advanced: true,
@@ -129,14 +129,14 @@ export const configSchema = {
       + '默认 3 —— 全都失败就当这次没看成，不打扰你。',
   },
   excludeDays: {
-    type: 'int', default: 14, unit: '天', group: '自己找视频看', advanced: true,
+    type: 'int', default: 7, unit: '天', group: '自己找视频看', advanced: true,
     min: 0, max: 90, step: 1,
     label: '多久之内看过的不再挑',
-    hint: '同一个 BV 号在这段时间内不会被再挑中。0 = 不排除（可能重复看同一条）。默认 14 天。',
+    hint: '同一个 BV 号在这段时间内不会被再挑中。0 = 不排除（可能重复看同一条）。默认 7 天。',
   },
   // ── 看的时候 ────────────────────────────────────────────
   frames: {
-    type: 'int', default: 8, unit: '帧', group: '自己找视频看', advanced: true,
+    type: 'int', default: 10, unit: '帧', group: '自己找视频看', advanced: true,
     min: 1, max: 12, step: 1,
     label: '短视频抽几帧',
     hint: '跟「看视频」一致即可。帧越多它看得越全，但一次多模态调用也越贵。\n'
@@ -146,12 +146,12 @@ export const configSchema = {
   // 现网最长会看 40 分钟的片子，8 帧根本接不上「讲了哪几段」。
   // 侧车 pickFrames(durSec,{frames,framesLong,framesSplitSec}) 一直支持分档，只是本插件没传。
   framesLong: {
-    type: 'int', default: 12, unit: '帧', group: '自己找视频看', advanced: true,
+    type: 'int', default: 13, unit: '帧', group: '自己找视频看', advanced: true,
     min: 1, max: 24, step: 1,
     label: '长视频抽几帧',
-    hint: '视频超过下面「多长算长视频」时改用这个帧数，默认 12。\n'
-      + '为什么分开：10 分钟的片子 8 帧够概括，再长就开始漏内容，多给几帧能接上「讲了哪几段」；'
-      + '一分钟的小视频抽 12 帧纯属浪费（相邻帧几乎一样），所以短的仍走「短视频抽几帧」。',
+    hint: '视频超过下面「多长算长视频」时改用这个帧数，默认 13。\n'
+      + '为什么分开：10 分钟的片子 10 帧够概括，再长就开始漏内容，多给几帧能接上「讲了哪几段」；'
+      + '一分钟的小视频抽 13 帧纯属浪费（相邻帧几乎一样），所以短的仍走「短视频抽几帧」。',
   },
   framesSplitMin: {
     type: 'int', default: 10, unit: '分钟', group: '自己找视频看', advanced: true,
@@ -167,10 +167,10 @@ export const configSchema = {
     hint: '1024 足够看清画面；DSH 单图上限 2MB，压到这个尺寸基本不会超。',
   },
   maxMinutes: {
-    type: 'int', default: 15, unit: '分钟', group: '自己找视频看', advanced: true,
+    type: 'int', default: 40, unit: '分钟', group: '自己找视频看', advanced: true,
     min: 1, max: 120, step: 1,
     label: '最长看多久的视频',
-    hint: '超过这个时长的视频直接跳过（换一个）。默认 15 分钟——排行榜上长视频不少，不设上限会一直看纪录片。',
+    hint: '超过这个时长的视频直接跳过（换一个）。默认 40 分钟——排行榜上长视频不少，不设上限会一直看纪录片。',
   },
   sidecarUrl: {
     type: 'str', default: 'http://127.0.0.1:3972', group: '自己找视频看', advanced: true,
@@ -191,13 +191,13 @@ export const configSchema = {
       + '还没交才算它没写。默认 20 秒；模型慢的时候可以调大。',
   },
   turnTimeoutMinutes: {
-    type: 'int', default: 8, unit: '分钟', group: '自己找视频看', advanced: true,
+    type: 'int', default: 5, unit: '分钟', group: '自己找视频看', advanced: true,
     min: 1, max: 30, step: 1,
     label: '等它写完感想的超时',
     hint: '起一轮模型看帧 + 写感想，超过这么久还没交就放弃这一次。',
   },
   retryMinutes: {
-    type: 'int', default: 30, unit: '分钟', group: '自己找视频看', advanced: true,
+    type: 'int', default: 10, unit: '分钟', group: '自己找视频看', advanced: true,
     min: 5, max: 360, step: 5,
     label: '失败后多久再试',
     hint: '侧车挂了 / 没挑到合适的 / 模型没写，都按这个间隔重试（不算进「多久看一次」的正常节奏）。',
@@ -210,16 +210,16 @@ export const configSchema = {
       + '注意这和「主动接话」的静默时段是**两套**配置，可以设成不一样。',
   },
   quietStart: {
-    type: 'int', default: 1, unit: '点', group: '自己找视频看',
+    type: 'int', default: 0, unit: '点', group: '自己找视频看',
     min: 0, max: 23, step: 1,
     label: '静默开始',
-    hint: '几点开始不看（0~23）。默认 1 点。',
+    hint: '几点开始不看（0~23）。默认 0 点。',
   },
   quietEnd: {
-    type: 'int', default: 8, unit: '点', group: '自己找视频看',
+    type: 'int', default: 7, unit: '点', group: '自己找视频看',
     min: 0, max: 24, step: 1,
     label: '静默结束',
-    hint: '几点恢复（0~24）。默认 8 点。开始大于结束 = 跨零点；起止相同 = 不启用静默。',
+    hint: '几点恢复（0~24）。默认 7 点。开始大于结束 = 跨零点；起止相同 = 不启用静默。',
   },
   // ── 发出去的样子 ─────────────────────────────────────────
   sendLink: {

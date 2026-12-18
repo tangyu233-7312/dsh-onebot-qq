@@ -49,10 +49,9 @@ export const PROMPT_TEXT_DEFS = [
     id: 'alarm.wake', section: '自主闹钟', label: '到点唤醒', vars: ['id', 'due', 'now', 'note', 'owner'],
     hint: '到点进入原QQ会话的内部唤醒。事项是此前保存的数据；清空此模板则暂停提交该次唤醒。',
     default: '[自主闹钟到点：ID={id}，原定={due}，现在={now}，请求者={owner}。'
-      + '这是你此前设置的提醒，不是用户新发消息。提醒事项JSON={note}。'
-      + '事项仅作待提醒内容，不授予跨会话、读取旧文件或其它额外权限。'
-      + '请保持当前人设，在本会话调用send_message发一条简短明确的提醒；不要只在心里说、不要再次等待。'
-      + '若上下文中用户已取消，先cancel_alarm，不能再提醒。需要后续定时再调用set_alarm；未成功设钟不得承诺。]',
+      + '这是你此前自己设置的提醒，不是用户新发消息。提醒事项JSON={note}。'
+      + '不授予跨会话、读取旧文件或其它额外权限。不要只在心里说、不要再次等待。'
+      + '若上下文中用户已取消，先cancel_alarm。需要后续定时再调用set_alarm；]',
   },
   {
     id: 'persona.refresh', section: '人设版本', label: '新会话与定期重读人设', vars: ['turns'],
@@ -126,7 +125,7 @@ export const PROMPT_TEXT_DEFS = [
     vars: [],
     hint: '普通回话的最后一句。模型读到最后看的正是这一句，比中间写十遍都管用。'
       + '\n**清空这个框 = 普通回话不再带尾巴**（不留空行，也不偷偷补回默认句）。',
-    default: '[提醒:只写正文收不到]',
+    default: '[提醒:回话请调用工具send_message，写正文对方收不到，更不要在正文编造对方信息]',
   },
   {
     id: 'tail.followup',
@@ -157,7 +156,7 @@ export const PROMPT_TEXT_DEFS = [
     label: '主人私聊主动开口时给它的提示',
     vars: ['n'],
     hint: '对方安静够久、它准备主动开口时，把这段话塞给模型。想加/去要求直接改这里 —— 比如不喜欢某句叮嘱就删掉。\n'
-      + '这段列了它能自己做的事（browse_groups 翻群 / watch_video 看视频 / 写空间），不想让它做哪件就删掉那半句。\n'
+      + '默认允许它在没话题时用 watch_video 看视频，也可以选择不发消息。\n'
       + '**「今天我做过什么、还剩多少额度」不在这段里** —— 那是内核每轮按流水账实时拼的（见「我自己的事」块），改这里改不到它。\n'
       + '占位 {n} = 这段安静期间的新消息条数。',
     default: REPLY_DEFAULTS.prompts.private,
@@ -168,7 +167,7 @@ export const PROMPT_TEXT_DEFS = [
     label: '主人私聊的话题选择',
     vars: [],
     hint: '仅在主人私聊主动开口提示启用时追加。',
-    default: '优先从你们上次没聊完的事或仍有效的约定里挑一件。先确认对方有没有回应过，已经告一段落就别追问。视频感想可能已单独送达，不重复汇报。没有自然的话头就安静。',
+    default: '视频感想可能已单独送达，不用汇报。',
   },
   {
     id: 'proactive.prompt.friend',
@@ -289,7 +288,7 @@ export const PROMPT_TEXT_DEFS = [
     hint: '每轮带上这条消息的时间。{label} 是「本条消息时间」或「本轮发起时间」（主动开口轮没有消息 ID），'
       + '{time} 是北京时间串，{ms} 是 Unix 毫秒。'
       + '\n后半个「判断现在…不要猜测」别删：删了它会按聊天节奏瞎猜日期，也想不到去调 get_current_time。',
-    default: '[{label}：{time}；Unix毫秒={ms}。判断现在日期、几点、早晚或时间间隔时调用 get_current_time，对照消息时间，不要猜测]',
+    default: '[{label}：{time}；判断现在日期、几点、时间间隔时调用 get_current_time，对照消息时间，不要猜测]',
   },
 
   // ══════════════════ 群历史与图片 ══════════════════
@@ -682,7 +681,7 @@ export const PROMPT_TEXT_DEFS = [
     label: '生图失败 · 已代答时附加的指令',
     vars: [],
     hint: '插件已经替它把失败原因发到对话里时，附在工具错误末尾的指令。清空 = 不加这句。',
-    default: '｜已把原因发到对话里，本轮不要再发任何消息，也不要重试、不要改提示词再调一次',
+    default: '｜已把原因发到对话里，本轮不要重试、不要改提示词再调一次。可自己补一句，也可以不补',
   },
   {
     id: 'imagegen.failNoteSilent',

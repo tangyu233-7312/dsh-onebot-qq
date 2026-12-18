@@ -292,7 +292,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
   function ensureWindow(chatKey, now) {
     const o = oppOf(chatKey)
     if (now < o.dueAt) return null
-    if (!o.windowUntil) o.windowUntil = now + Math.max(60000, num(cfg.reply.topicWindowMs, 600000))
+    if (!o.windowUntil) o.windowUntil = now + Math.max(60000, num(cfg.reply.topicWindowMs, REPLY_DEFAULTS.topicWindowMs))
     if (now > o.windowUntil) {
       o.windowUntil = 0
       o.dueAt = now + opportunityGapMs()
@@ -377,7 +377,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     // 窗口里至少得有几条消息才按"话题"挑时机：单条孤零零的消息不接（冷场路径另算）。
     // 私聊例外：一对一对话本来就话少，n 句话就是一整段对话 —— 只要有一条就够判。
     const need = Math.max(1, ev.isGroup ? num(cfg.reply.topicMinMsgs, 3) : 1)
-    const recent = (rings.get(key) || []).filter((m) => now - m.ts < Math.max(60000, num(cfg.reply.topicWindowMs, 600000) / 2))
+    const recent = (rings.get(key) || []).filter((m) => now - m.ts < Math.max(60000, num(cfg.reply.topicWindowMs, REPLY_DEFAULTS.topicWindowMs) / 2))
     if (recent.length < need) return
     const last = recent[recent.length - 1]
     // 纯表情/图/太短的：不按话题接（分值也会很低，这里先挡一道省计算）
@@ -504,10 +504,10 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
   function privateQuotaBlocked(qq, now) {
     const fires = (privateRings.get(qq) || []).filter((t) => now - t < 24 * HOUR)
     privateRings.set(qq, fires)
-    const hourlyMax = Math.max(0, num(cfg.reply.privateHourlyMax, 1))
+    const hourlyMax = Math.max(0, num(cfg.reply.privateHourlyMax, REPLY_DEFAULTS.privateHourlyMax))
     const lastHour = fires.filter((t) => now - t < HOUR).length
     if (lastHour >= hourlyMax) return `这小时已经开口 ${lastHour}/${hourlyMax} 次（每小时上限）`
-    const dayMax = Math.max(0, num(cfg.reply.privateMaxPerDay, 3))
+    const dayMax = Math.max(0, num(cfg.reply.privateMaxPerDay, REPLY_DEFAULTS.privateMaxPerDay))
     // 「每天」= 本地自然日（0 点归零），不是滚动 24 小时；两者在文案上差一整夜
     const dayStart = startOfLocalDay(now)
     const todayFires = fires.filter((t) => t >= dayStart)
@@ -517,7 +517,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     //    2026-10-31 修：这里原来写 `num(...) * 60000`，把毫秒又乘了一次 →
     //    30 分钟变成 1800000 分钟，日志打出「还差 1799698 分钟」，私聊永远不开口。
     //    群里不受影响，因为群那条路径用的是 pacing.minGapMs，不经过这段。
-    const gapMs = Math.max(60000, num(cfg.reply.privateMinGapMs, 3 * HOUR))
+    const gapMs = Math.max(60000, num(cfg.reply.privateMinGapMs, REPLY_DEFAULTS.privateMinGapMs))
     if (last && now - last < gapMs) {
       const rest = Math.ceil((gapMs - (now - last)) / 60000)
       return `距上次主动开口还差 ${rest} 分钟（间隔 ${Math.round(gapMs / 60000)} 分钟）`
@@ -552,7 +552,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
   }
 
   function tickPrivateSilence(now) {
-    const coldMs = Math.max(60000, num(cfg.reply.privateColdSilenceMs, 2 * HOUR))
+    const coldMs = Math.max(60000, num(cfg.reply.privateColdSilenceMs, REPLY_DEFAULTS.privateColdSilenceMs))
     // 静默时段：整个私聊冷场扫描直接停（2026-11-03 定案）。
     // 原来这里不判静默，闸门放行后 privateBeforeFire 先落配额、fire() 再被静默挡掉 ——
     // 空转一次扣一笔，一晚白扣 14 次。现在轮询层就停，被 @ / 关键词叫醒照常回话（不走这条线）。
@@ -740,7 +740,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
         + (silenceOn() ? `冷场≥${Math.round(num(r.coldSilenceMs, 300000) / 60000)}分钟` : '只在群里有新消息时接')
         + `，敏感度${Math.round(clamp01(r.sensitivity) * 100)}%，群${Object.keys(r.groups).join('/') || '（无）'}`
         + (privateEnabled()
-          ? `，私聊=开（冷场≥${Math.round(num(r.privateColdSilenceMs, 2 * HOUR) / 60000)}分钟，每私聊≤${r.privateHourlyMax}次/时、${r.privateMaxPerDay}次/天，${Object.keys(r.privateQqs || {}).join('/') || '全部好友'}）`
+          ? `，私聊=开（冷场≥${Math.round(num(r.privateColdSilenceMs, REPLY_DEFAULTS.privateColdSilenceMs) / 60000)}分钟，每私聊≤${r.privateHourlyMax}次/时、${r.privateMaxPerDay}次/天，${Object.keys(r.privateQqs || {}).join('/') || '全部好友'}）`
           : '，私聊=关')
         + '）'
         + ` 合批=${cfg.merge.enabled ? '开' : '关'}(${num(cfg.merge.windowMs, 800)}/${num(cfg.merge.windowActiveMs, 4000)}ms 冷清/在聊)`)
@@ -798,10 +798,10 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
         enabled: privateEnabled(),
         friendsOnly: cfg.reply.privateFriendsOnly !== false,
         qqs: [...allowedPrivate()],
-        coldSilenceMs: Math.max(60000, num(cfg.reply.privateColdSilenceMs, 2 * HOUR)),
-        hourlyMax: Math.max(0, num(cfg.reply.privateHourlyMax, 1)),
-        maxPerDay: Math.max(0, num(cfg.reply.privateMaxPerDay, 3)),
-        minGapMs: Math.max(60000, num(cfg.reply.privateMinGapMs, 3 * HOUR)),
+        coldSilenceMs: Math.max(60000, num(cfg.reply.privateColdSilenceMs, REPLY_DEFAULTS.privateColdSilenceMs)),
+        hourlyMax: Math.max(0, num(cfg.reply.privateHourlyMax, REPLY_DEFAULTS.privateHourlyMax)),
+        maxPerDay: Math.max(0, num(cfg.reply.privateMaxPerDay, REPLY_DEFAULTS.privateMaxPerDay)),
+        minGapMs: Math.max(60000, num(cfg.reply.privateMinGapMs, REPLY_DEFAULTS.privateMinGapMs)),
         recent: fired.filter((e) => e.kind === 'private').slice(-6).reverse().map((e) => ({
           at: e.at, qq: e.gid, reason: e.reason, sent: !!e.sent,
         })),
@@ -818,15 +818,15 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
           const dayStart = startOfLocalDay(now)
           const hourUsed = fires.filter((x) => now - x < HOUR).length
           const last = fires[fires.length - 1] || 0
-          const gapMs = Math.max(60000, num(cfg.reply.privateMinGapMs, 3 * HOUR)) // 配置存毫秒，别再乘
+          const gapMs = Math.max(60000, num(cfg.reply.privateMinGapMs, REPLY_DEFAULTS.privateMinGapMs)) // 配置存毫秒，别再乘
           return {
             qq,
             // 口上的「今天」必须跟闸门同一个口径（自然日），否则会出现
             // 面板 16/16 卡着、里面却已经放行（或反过来）的鬼故事
             todayUsed: fires.filter((x) => x >= dayStart).length,
-            todayMax: Math.max(0, num(cfg.reply.privateMaxPerDay, 3)),
+            todayMax: Math.max(0, num(cfg.reply.privateMaxPerDay, REPLY_DEFAULTS.privateMaxPerDay)),
             hourUsed,
-            hourMax: Math.max(0, num(cfg.reply.privateHourlyMax, 1)),
+            hourMax: Math.max(0, num(cfg.reply.privateHourlyMax, REPLY_DEFAULTS.privateHourlyMax)),
             lastFireAt: last || null,
             lastFireMinutesAgo: last ? Math.round((now - last) / 60000) : null,
             nextAllowedAt: last ? last + gapMs : null,

@@ -114,7 +114,7 @@ test('改配置真的改 prompt：开头 / 收尾 / 唤醒标记', () => {
   const plain = buildPromptText(ev({ wake: { kind: 'at' }, text: '在吗' }), { promptText: t })
   assert.match(plain, /\[QQ线:回话须调工具·我改过\] \[QQ会话 group:1｜本条消息ID 1\]/)
   assert.match(plain, /\[提醒:我改过的收尾\]/)
-  assert.equal(plain.includes('[提醒:只写正文收不到]'), false, '改过之后不该还出现出厂尾巴')
+  assert.equal(plain.includes(PROMPT_TEXT_DEFAULTS['tail.default']), false, '改过之后不该还出现出厂尾巴')
   // 「接上条」的标记与收尾各自独立生效
   const followup = buildPromptText(ev({ wake: { kind: 'followup' }, text: '嗯' }), { promptText: t })
   assert.match(followup, /\[接着刚才那句\]/)
@@ -127,7 +127,7 @@ test('清空收尾 = 这轮不带尾巴（合成轮与普通回话都一样）',
     'proactive.tail.private': '', 'proactive.tail.group': '',
   })[id] ?? PROMPT_TEXT_DEFAULTS[id] ?? '', vars)
   const plain = buildPromptText(ev({ wake: { kind: 'at' }, text: '在吗' }), { promptText: t })
-  assert.equal(plain.includes('只写正文收不到'), false)
+  assert.equal(plain.includes(PROMPT_TEXT_DEFAULTS['tail.default']), false)
   const proactive = buildPromptText(ev({ chatKey: 'private:1', isGroup: false, groupId: null }), { promptText: t })
   assert.equal(/\[提醒:/.test(proactive), false, '收尾句清空后不该冒出默认提醒')
 })

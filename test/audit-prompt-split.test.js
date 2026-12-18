@@ -69,9 +69,9 @@ test('候选接话：保留说话人并允许内部不发，明确唤醒仍须�
   assert.match(t, /其他明确唤醒的问题仍须处理/)
 })
 
-test('普通回话（非合成轮）：尾部还是原来那句通用的', () => {
+test('普通回话（非合成轮）：收尾提醒用工具发消息并避免编造对方信息', () => {
   const t = buildPromptText(ev({ wake: { kind: 'at' }, text: '在吗' }))
-  assert.match(t, /\[提醒:只写正文收不到\]/)
+  assert.match(t, /\[提醒:回话请调用工具send_message，写正文对方收不到，更不要在正文编造对方信息\]/)
   assert.equal(t.includes('发到群里必须调'), false)
   assert.equal(t.includes('想说话就调'), false)
 })

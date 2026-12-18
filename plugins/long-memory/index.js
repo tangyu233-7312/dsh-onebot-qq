@@ -25,7 +25,7 @@ import { createCorrections } from './corrections.js'
 import { pendingConflicts } from './conflicts.js'
 import { memoryDeadline, resolveDeadlines } from './deadlines.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
-import { rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText, hasTopic } from './decay.js'
+import { DECAY_DEFAULTS, rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText, hasTopic } from './decay.js'
 import { validity, dateOf, referenceAt } from './validity.js'
 import { chatComplete, normalizeLlmConfig } from './relay.js'
 
@@ -274,12 +274,12 @@ export default {
       hint: '自动整理的计划和约定一直没有后续确认，超过此时间后转入历史，不再当作待办。',
     },
     graceDays: {
-      type: 'int', default: 7, min: 0, max: 90, step: 1, unit: '天', group: '记忆', section: '遗忘',
+      type: 'int', default: DECAY_DEFAULTS.graceDays, min: 0, max: 90, step: 1, unit: '天', group: '记忆', section: '遗忘',
       label: '宽限天数',
       hint: '刚记下的头几天不掉清晰度。对方在当前消息里重提这件事并被识别时重新计时。',
     },
     halfLifeDays: {
-      type: 'int', default: 18, min: 2, max: 365, step: 1, unit: '天', group: '记忆', section: '遗忘',
+      type: 'int', default: DECAY_DEFAULTS.halfLifeDays, min: 2, max: 365, step: 1, unit: '天', group: '记忆', section: '遗忘',
       label: '半衰期',
       hint: '宽限期过后，清晰度每过这么多天减半（重要的事自动慢一些）。',
     },
@@ -289,9 +289,9 @@ export default {
       hint: '清晰度低于这个值就「忘掉」（软删除，可在记忆库找回）。0 = 永不遗忘。',
     },
     weightRelevance: {
-      type: 'float', default: 0.65, min: 0, max: 1, step: 0.05, group: '记忆', section: '打分',
+      type: 'float', default: DECAY_DEFAULTS.weightRelevance, min: 0, max: 1, step: 0.05, group: '记忆', section: '打分',
       label: '相关性权重',
-      hint: '综合分 = 相关 × 它 + 新鲜 × 下一条 + 重要 × 再下一条。默认照 0.65 / 0.20 / 0.15。',
+      hint: '综合分 = 相关 × 它 + 新鲜 × 下一条 + 重要 × 再下一条。默认 0.60 / 0.20 / 0.15。',
     },
     weightFresh: {
       type: 'float', default: 0.2, min: 0, max: 1, step: 0.05, group: '记忆', section: '打分',
@@ -352,10 +352,10 @@ export default {
         now,
         episodeDays: num(cfg.episodeDays, 3, 1, 30),
         planReviewDays: num(cfg.planReviewDays, 14, 1, 365),
-        graceDays: num(cfg.graceDays, 7, 0, 90),
-        halfLifeDays: num(cfg.halfLifeDays, 18, 2, 365),
+        graceDays: num(cfg.graceDays, DECAY_DEFAULTS.graceDays, 0, 90),
+        halfLifeDays: num(cfg.halfLifeDays, DECAY_DEFAULTS.halfLifeDays, 2, 365),
         forgetThreshold: num(cfg.forgetThreshold, 0.2, 0, 0.9),
-        weightRelevance: num(cfg.weightRelevance, 0.65, 0, 1),
+        weightRelevance: num(cfg.weightRelevance, DECAY_DEFAULTS.weightRelevance, 0, 1),
         weightFresh: num(cfg.weightFresh, 0.2, 0, 1),
         weightImportance: num(cfg.weightImportance, 0.15, 0, 1),
       }

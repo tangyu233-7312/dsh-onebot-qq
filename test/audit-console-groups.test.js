@@ -50,12 +50,34 @@ test('控制台可操作性：控件有帮助，凭据不重复，隐藏功能�
   assert.ok(/[\\/]/.test(info.text), '收件位置应给出实际路径')
 })
 
+test('新实例用面板单位展示接话和静默默认值，已有私聊设置可单独恢复', async () => {
+  const fields = ['privateColdSilenceMs', 'privateHourlyMax', 'privateMaxPerDay', 'privateMinGapMs']
+  const defaults = [60, 2, 10, 30]
+  const privateValues = (view, prop) => fields.map(field =>
+    view.controls.find(c => c.key === 'pacing.reply.' + field)[prop])
+  assert.deepEqual(privateValues(schema, 'value'), defaults)
+  for (const [key, value] of Object.entries({
+    'pacing.reply.sensitivity': 55, 'pacing.reply.topicWindowMs': 5,
+    'pacing.reply.style.stickerProbability': 85, 'video-wander.masterQq': '',
+    'video-wander.quietStart': 0, 'video-wander.quietEnd': 7,
+  })) assert.equal(readValue(h.kernel, key, h.raw), value, key)
+
+  const custom = await bootKernel({ config: { pacing: { reply: {
+    privateColdSilenceMs: 40 * 60000, privateHourlyMax: 4, privateMaxPerDay: 20, privateMinGapMs: 5 * 60000,
+  } } } })
+  try {
+    const view = collectSchema(custom.kernel, custom.raw)
+    assert.deepEqual(privateValues(view, 'value'), [40, 4, 20, 5])
+    assert.deepEqual(privateValues(view, 'resetValue'), defaults)
+  } finally { await custom.dispose() }
+})
+
 // ── 2026-11-25：「多久看一次」改分钟口径 ───────────────────
 test('自己找视频看：间隔是分钟控件（能在面板上填 20 分钟）', () => {
   const c = schema.controls.find((x) => x.key === 'video-wander.everyMinutes')
   assert.ok(c, '面板上应有 video-wander.everyMinutes')
   assert.equal(c.unit, '分钟')
-  assert.equal(c.default, 240)
+  assert.equal(c.default, 30)
   assert.ok(c.min <= 20 && c.max >= 20, '范围要允许 20 分钟（min=' + c.min + '）')
   assert.equal(schema.controls.some((x) => x.key === 'video-wander.everyHours'), false,
     '旧的整小时控件不该继续挂在面板上（会和分钟项冲突）')
@@ -67,30 +89,30 @@ test('自己找视频看：长视频分档两个控件在面板上（帧数 + �
   assert.ok(long, '面板应有「长视频抽几帧」')
   assert.ok(split, '面板应有「多长算"长视频"」')
   assert.equal(long.unit, '帧')
-  assert.equal(long.default, 12)
-  assert.ok(long.max >= 12, '上限要容得下 12 帧')
+  assert.equal(long.default, 13)
+  assert.ok(long.max >= 13, '上限要容得下 13 帧')
   assert.equal(split.unit, '分钟')
   assert.equal(split.default, 10)
   // 短视频那一项要改名，否则两栏都叫「抽几帧」分不清
   assert.equal(schema.controls.find((x) => x.key === 'video-wander.frames').label, '短视频抽几帧')
 })
 
-test('自己找视频看：没配过间隔时面板显示默认 240 分钟', () => {
+test('自己找视频看：没配过间隔时面板显示默认 30 分钟', () => {
   // 面板读的是内核 buildPluginCfg 的产物（storedValue 的回落值）：这条实例 raw 里没有
-  // everyHours 也没有 everyMinutes，所以应是 schema 默认 240。
+  // everyHours 也没有 everyMinutes，所以应是 schema 默认 30。
   const def = h.kernel.pluginDefs.find((d) => d.id === 'video-wander')
   assert.ok(def)
-  assert.equal(def.cfg.everyMinutes, 240)
-  assert.equal(readValue(h.kernel, 'video-wander.everyMinutes', h.raw), 240)
+  assert.equal(def.cfg.everyMinutes, 30)
+  assert.equal(readValue(h.kernel, 'video-wander.everyMinutes', h.raw), 30)
 })
 
 test('自己找视频看：老配置 everyHours=1 面板读成 60 分钟（走真实 readValue）', async () => {
-  // 走完整装配：raw 里只写旧键，内核 buildPluginCfg 迁移后，面板必须读到 60 而不是 240。
+  // 走完整装配：raw 里只写旧键，内核 buildPluginCfg 迁移后，面板必须读到 60 而不是 30。
   const h2 = await bootKernel({
     config: { pluginConfig: { 'video-wander': { enabled: true, everyHours: 1 } } },
   })
   try {
     assert.equal(readValue(h2.kernel, 'video-wander.everyMinutes', h2.raw), 60,
-      '面板要显示迁移后的 60，不能退回默认 240')
+      '面板要显示迁移后的 60，不能退回默认 30')
   } finally { h2.dispose() }
 })

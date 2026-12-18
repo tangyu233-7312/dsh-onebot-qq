@@ -1,3 +1,4 @@
+import { REPLY_DEFAULTS } from '../kernel/pacing-defaults.js'
 import { PROMPT_TEXT_DEFS } from '../kernel/prompt-texts.js'
 
 // ============================================================
@@ -149,7 +150,7 @@ export const CORE_CONTROLS = [
   },
   {
     key: 'pacing.reply.sensitivity', group: '主动接话', type: 'int', label: '语境敏感度（越高越挑时机）', unit: '%',
-    scale: 0.01, min: 0, max: 100, step: 5, default: 0.45,
+    scale: 0.01, min: 0, max: 100, step: 5, default: REPLY_DEFAULTS.sensitivity,
     hint: '先给群消息按语境打分（问句、正在热聊、它很久没说话…分高；@别人、纯表情分低），分够高才接。',
   },
   {
@@ -193,10 +194,10 @@ export const CORE_CONTROLS = [
     // hint 写成函数：这里的数字必须跟着配置走（用户改了参数，这段文字得过期）
     hint: (kernel) => {
       const p = safePacing(kernel)?.private || {}
-      const cold = Math.round((Number(p.coldSilenceMs) || 7200000) / 60000)
-      const hourly = p.hourlyMax ?? 1
-      const daily = p.maxPerDay ?? 3
-      const gap = Math.round((Number(p.minGapMs) || 3600000) / 60000)
+      const cold = Math.round((Number(p.coldSilenceMs) || REPLY_DEFAULTS.privateColdSilenceMs) / 60000)
+      const hourly = p.hourlyMax ?? REPLY_DEFAULTS.privateHourlyMax
+      const daily = p.maxPerDay ?? REPLY_DEFAULTS.privateMaxPerDay
+      const gap = Math.round((Number(p.minGapMs) || REPLY_DEFAULTS.privateMinGapMs) / 60000)
       return '开 = 一对一私聊里，对方有一阵没说话时可以自己起个话头（不必等你先开口）。\n'
         + `当前设置：安静 ${cold} 分钟才考虑、每小时最多 ${hourly} 次、每天最多 ${daily} 次、两次至少隔 ${gap} 分钟`
         + '（都在下面几项里改，改完这里会跟着变）。\n'
@@ -210,27 +211,27 @@ export const CORE_CONTROLS = [
   },
   {
     key: 'pacing.reply.privateColdSilenceMs', group: '主动接话', section: '私聊主动接话', type: 'int', label: '私聊安静多久才考虑开口', unit: '分钟',
-    scale: 60000, min: 10, max: 1440, step: 10, default: 7200000,
+    scale: 60000, min: 10, max: 1440, step: 10, default: REPLY_DEFAULTS.privateColdSilenceMs,
     hint: (kernel) => {
-      const cur = Math.round((Number(safePacing(kernel)?.private?.coldSilenceMs) || 7200000) / 60000)
+      const cur = Math.round((Number(safePacing(kernel)?.private?.coldSilenceMs) || REPLY_DEFAULTS.privateColdSilenceMs) / 60000)
       return `上一次说话（含它自己的回复）之后，超过这么久没动静才会考虑主动发一条。当前 ${cur} 分钟。`
     },
   },
   {
     key: 'pacing.reply.privateHourlyMax', group: '主动接话', section: '私聊主动接话', type: 'int', label: '每个私聊每小时最多', unit: '次',
-    min: 0, max: 5, step: 1, default: 1,
+    min: 0, max: 5, step: 1, default: REPLY_DEFAULTS.privateHourlyMax,
     hint: '单个私聊每小时最多主动几次；0 = 不主动。和「每天最多」「两次至少间隔」一起，三个闸门都满足才开口。',
   },
   {
     key: 'pacing.reply.privateMaxPerDay', group: '主动接话', section: '私聊主动接话', type: 'int', label: '每个私聊每天最多', unit: '次',
-    min: 0, max: 20, step: 1, default: 3,
-    hint: '单个私聊一天（滚动 24 小时）最多主动几次。',
+    min: 0, max: 20, step: 1, default: REPLY_DEFAULTS.privateMaxPerDay,
+    hint: '单个私聊每天最多主动几次，次日 0 点重置。',
   },
   {
     key: 'pacing.reply.privateMinGapMs', group: '主动接话', section: '私聊主动接话', type: 'int', label: '两次主动至少间隔', unit: '分钟',
-    scale: 60000, min: 5, max: 1440, step: 5, default: 3600000,
+    scale: 60000, min: 5, max: 1440, step: 5, default: REPLY_DEFAULTS.privateMinGapMs,
     hint: (kernel) => {
-      const cur = Math.round((Number(safePacing(kernel)?.private?.minGapMs) || 3600000) / 60000)
+      const cur = Math.round((Number(safePacing(kernel)?.private?.minGapMs) || REPLY_DEFAULTS.privateMinGapMs) / 60000)
       return `同一个私聊两次主动开口之间至少隔多久。当前 ${cur} 分钟。\n`
         + '**这是唯一的一项**（以前还有个「至少隔几小时」重复项，已合并到这里）。'
     },
@@ -278,14 +279,14 @@ export const CORE_CONTROLS = [
   },
   {
     key: 'pacing.reply.style.stickerProbability', group: '主动接话', type: 'int', label: '表情包概率', unit: '%',
-    scale: 0.01, min: 0, max: 100, step: 5, default: 0.8,
+    scale: 0.01, min: 0, max: 100, step: 5, default: REPLY_DEFAULTS.style.stickerProbability,
     hint: '每轮回话有多大机会被提醒“可以配一张表情”；它也可以不发。',
   },
 
   // ── 主动接话·高级（控制台折叠在「高级」按钮里，一般不用动）─────
   {
     key: 'pacing.reply.topicWindowMs', group: '主动接话', advanced: true, type: 'int', label: '机会窗口（到点后再等多久时机）', unit: '分钟',
-    scale: 60000, min: 1, max: 30, step: 1, default: 600000,
+    scale: 60000, min: 1, max: 30, step: 1, default: REPLY_DEFAULTS.topicWindowMs,
     hint: '到了机会点后在窗口里等一条“值得接”的消息；一直等不到就放弃这次机会（不硬凑）。',
   },
   {
@@ -295,7 +296,7 @@ export const CORE_CONTROLS = [
   },
   {
     key: 'pacing.reply.style.splitMinLen', group: '主动接话', advanced: true, type: 'int', label: '拆条最小长度', unit: '字',
-    min: 0, max: 200, step: 1, default: 12,
+    min: 0, max: 200, step: 1, default: REPLY_DEFAULTS.style.splitMinLen,
     hint: '短于这个字数的回复不拆条（太短了拆成两条很怪）。',
   },
   {
@@ -314,15 +315,15 @@ export const CORE_CONTROLS = [
     hint: '关掉后主动回话不掷骰提醒发图（表情包子插件自己的总开关在「表情包」页）。',
   },
   // 9 项语境权重：只影响主动接话的“挑时机”，一般只调语境敏感度就够
-  { key: 'pacing.reply.weights.intercept', group: '主动接话', advanced: true, type: 'float', label: '语境分：基础分（截距）', min: -5, max: 5, step: 0.05, default: -1.2005, hint: '所有加分项都从这一分开始；数越负整体越安静。' },
-  { key: 'pacing.reply.weights.mentionBot', group: '主动接话', advanced: true, type: 'float', label: '语境分：提到它名字', min: -5, max: 5, step: 0.05, default: 1.5852, hint: '消息里出现它的名字/别名时加分（真 @ 或叫到走唤醒那条路，不看这些分）。' },
-  { key: 'pacing.reply.weights.atOther', group: '主动接话', advanced: true, type: 'float', label: '语境分：@ 了别人', min: -5, max: 5, step: 0.05, default: -1.1157, hint: '群友在点名别人 = 不是冲它来的，减分。' },
-  { key: 'pacing.reply.weights.hasQuestion', group: '主动接话', advanced: true, type: 'float', label: '语境分：在提问（问号）', min: -5, max: 5, step: 0.05, default: 0.4807, hint: '消息带问号 = 这话在等人回应，加分。' },
-  { key: 'pacing.reply.weights.placeholderOnly', group: '主动接话', advanced: true, type: 'float', label: '语境分：只有表情/图', min: -5, max: 5, step: 0.05, default: -1.0281, hint: '只有表情包/图片、没有文字可接，减分。' },
-  { key: 'pacing.reply.weights.selfRatio', group: '主动接话', advanced: true, type: 'float', label: '语境分：它自己的话占比', min: -5, max: 5, step: 0.05, default: 2.6525, hint: '近 5 分钟群里的话有多少是它说的；权重最大的一项。' },
-  { key: 'pacing.reply.weights.recentCount', group: '主动接话', advanced: true, type: 'float', label: '语境分：群里刷屏程度', min: -5, max: 5, step: 0.05, default: -0.0367, hint: '近 5 分钟的消息条数；越刷屏越观望。' },
-  { key: 'pacing.reply.weights.logSecondsSinceBot', group: '主动接话', advanced: true, type: 'float', label: '语境分：它多久没说话', min: -5, max: 5, step: 0.05, default: 0.0571, hint: '距它上次发言的秒数取对数；越久没说话越有信心。' },
-  { key: 'pacing.reply.weights.pendingCount', group: '主动接话', advanced: true, type: 'float', label: '语境分：一次来几条', min: -5, max: 5, step: 0.05, default: 0.1012, hint: '它正在回一轮时又来消息 = 群里正热，小幅加分。' },
+  { key: 'pacing.reply.weights.intercept', group: '主动接话', advanced: true, type: 'float', label: '语境分：基础分（截距）', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.intercept, hint: '所有加分项都从这一分开始；数越负整体越安静。' },
+  { key: 'pacing.reply.weights.mentionBot', group: '主动接话', advanced: true, type: 'float', label: '语境分：提到它名字', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.mentionBot, hint: '消息里出现它的名字/别名时加分（真 @ 或叫到走唤醒那条路，不看这些分）。' },
+  { key: 'pacing.reply.weights.atOther', group: '主动接话', advanced: true, type: 'float', label: '语境分：@ 了别人', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.atOther, hint: '群友在点名别人 = 不是冲它来的，减分。' },
+  { key: 'pacing.reply.weights.hasQuestion', group: '主动接话', advanced: true, type: 'float', label: '语境分：在提问（问号）', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.hasQuestion, hint: '消息带问号 = 这话在等人回应，加分。' },
+  { key: 'pacing.reply.weights.placeholderOnly', group: '主动接话', advanced: true, type: 'float', label: '语境分：只有表情/图', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.placeholderOnly, hint: '只有表情包/图片、没有文字可接，减分。' },
+  { key: 'pacing.reply.weights.selfRatio', group: '主动接话', advanced: true, type: 'float', label: '语境分：它自己的话占比', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.selfRatio, hint: '近 5 分钟群里的话有多少是它说的；权重最大的一项。' },
+  { key: 'pacing.reply.weights.recentCount', group: '主动接话', advanced: true, type: 'float', label: '语境分：群里刷屏程度', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.recentCount, hint: '近 5 分钟的消息条数；越刷屏越观望。' },
+  { key: 'pacing.reply.weights.logSecondsSinceBot', group: '主动接话', advanced: true, type: 'float', label: '语境分：它多久没说话', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.logSecondsSinceBot, hint: '距它上次发言的秒数取对数；越久没说话越有信心。' },
+  { key: 'pacing.reply.weights.pendingCount', group: '主动接话', advanced: true, type: 'float', label: '语境分：一次来几条', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.pendingCount, hint: '它正在回一轮时又来消息 = 群里正热，小幅加分。' },
 
   // ── 其他（2026-10-20）：原来隐藏的 权限/门禁/文件/发图/头像 五组统一并到这一页 ──
   {
