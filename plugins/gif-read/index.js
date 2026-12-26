@@ -7,6 +7,7 @@
  */
 import fs from 'node:fs'
 import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
+import { frameMediaType, shouldReadMedia } from '../../kernel/media-input.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
 
@@ -38,21 +39,6 @@ function animatedGif(buf) {
     } else return false
   }
   return false
-}
-
-function mediaTypeOf(buf) {
-  if (!buf?.length) return 'image/jpeg'
-  if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png'
-  if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg'
-  if (buf.slice(0, 3).toString('latin1') === 'GIF') return 'image/gif'
-  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp'
-  return 'image/jpeg'
-}
-
-function shouldLook(ev, cfg) {
-  if (!ev?.wake) return false
-  if (cfg.onlyWhenAddressed === false) return true
-  return ['at', 'quote', 'keyword', 'followup', 'private'].includes(String(ev.wake.kind || ''))
 }
 
 export default {
@@ -116,7 +102,7 @@ export default {
 
     // 图片加载器已完成一次溯源/下载，并在缩图前保存原始 GIF。
     bot.shared.readIncomingGif = async (ev, { file, bytes, name, cache, hash, history, frameLimit }) => {
-      if (cfg().enabled === false || !sidecarUrl() || (!history && !shouldLook(ev, cfg()))) return
+      if (cfg().enabled === false || !sidecarUrl() || (!history && !shouldReadMedia(ev, cfg()))) return
       if (!animatedGif(bytes)) return
       const max = history ? history.maxMedia : Math.max(1, Math.min(4, Number(cfg().maxPerMessage) || 2))
       const countKey = history ? 'gif-read:history-count' : 'gif-read:count'
@@ -164,7 +150,7 @@ export default {
           const buf = await fs.promises.readFile(String(frame.path || ''))
           if (!buf.length) continue
           parts.push({
-            mediaType: mediaTypeOf(buf),
+            mediaType: frameMediaType(buf),
             data: buf.toString('base64'),
             sec: Number(frame.sec) || 0,
           })

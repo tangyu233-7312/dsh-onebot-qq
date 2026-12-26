@@ -23,19 +23,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { localDateOf, localHourMinute } from '../platform/device-time.js'
 
-/** 本地日期 YYYY-MM-DD（不用 toISOString：那是 UTC，会把晚上 8 点算成第二天） */
-export function localDateOf(ms) {
-  const d = new Date(Number(ms) || Date.now())
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return d.getFullYear() + '-' + mm + '-' + dd
-}
-
-const hhmm = (ms) => {
-  const d = new Date(Number(ms) || Date.now())
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
-}
+export { localDateOf }
 
 /** 单行压成一行文本（换行会把 jsonl 撑坏） */
 const oneLine = (s, max = 120) => {
@@ -95,7 +85,7 @@ export function createSelfLog({ dataDir, log = console, keepDays = 7, now = () =
       const ms = now()
       const row = {
         ts: ms,
-        at: hhmm(ms),
+        at: localHourMinute(ms),
         kind: String(entry.kind || 'misc').slice(0, 24),
         what: oneLine(entry.what, 200),
         why: oneLine(entry.why, 160),

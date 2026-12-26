@@ -13,6 +13,15 @@ const deferred = () => {
   return { promise, resolve }
 }
 
+function jobState(h) {
+  const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
+  return rows[0]?.state
+}
+
+function waitForJobState(h, state, label) {
+  return waitFor(() => jobState(h) === state, { label })
+}
+
 async function makeBot(t, { pauseJob = false, chatKey = `group:${GROUP_ID}`, subType = 'normal' } = {}) {
   const dataDir = tmpDir('voice-background')
   const h = await bootKernel({ dataDir, simulatePersonaRead: false, config: {
@@ -70,8 +79,7 @@ test('PC 唱歌工具先返回任务号，完成后经受控出口回到原聊�
   assert.equal(h.sent.length, 0, '工具返回时后台投递尚未完成')
   await waitFor(() => h.sent.some(item => item.kind === 'media'), { label: '后台歌曲投递' })
   assert.equal(h.sent.filter(item => item.kind === 'media').length, 1)
-  const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
-  assert.equal(rows[0].state, 'sent')
+  assert.equal(jobState(h), 'sent')
 })
 
 test('后台投递重新检查原 session、群黑名单、全局允许名单与私聊临时会话门禁', async t => {
@@ -92,10 +100,7 @@ test('后台投递重新检查原 session、群黑名单、全局允许名单与
     await ctx.pollStarted
     await entry.action(ctx)
     ctx.finishPoll()
-    await waitFor(() => {
-      const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
-      return rows[0]?.state === 'failed'
-    }, { label: '迟到任务被投递门禁挡住' })
+    await waitForJobState(h, 'failed', '迟到任务被投递门禁挡住')
     assert.equal(h.sent.some(item => item.kind === 'media'), false)
     assert.equal(ctx.requests.includes('/to-silk'), !entry.skipSilk, '本群关闭唱歌时可提前跳过转码')
   })
@@ -108,10 +113,7 @@ test('取消正在轮询的歌曲会中止本地等待且不进入 Silk 转换/�
   await pollStarted
   const cancelled = await h.ctx.dispatchTool('mcp__qq__cancel_song', {}, execution)
   assert.equal(cancelled.ok, true)
-  await waitFor(() => {
-    const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
-    return rows[0]?.state === 'cancelled'
-  }, { label: `任务 ${result.taskId} 取消` })
+  await waitForJobState(h, 'cancelled', `任务 ${result.taskId} 取消`)
   assert.equal(requests.includes('/to-silk'), false)
   assert.equal(h.sent.some(item => item.kind === 'media'), false)
 })
@@ -124,10 +126,7 @@ test('/cancel_song 入站命令可取消本会话任务', async t => {
   })
   await pollStarted
   await emitRaw(h.kernel, groupAtEvent({ text: `/cancel_song ${result.taskId}`, userId: MEMBER_QQ, messageId: 7001 }))
-  await waitFor(() => {
-    const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
-    return rows[0]?.state === 'cancelled'
-  }, { label: '命令取消任务' })
+  await waitForJobState(h, 'cancelled', '命令取消任务')
   assert.equal(requests.includes('/to-silk'), false)
   assert.equal(h.sent.some(item => item.kind === 'media'), false)
 })
@@ -140,10 +139,7 @@ test('被明确唤醒后说“别唱了”会取消本人任务', async t => {
   })
   await pollStarted
   await emitRaw(h.kernel, groupAtEvent({ text: '别唱了', userId: MEMBER_QQ, messageId: 7002 }))
-  await waitFor(() => {
-    const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
-    return rows[0]?.state === 'cancelled'
-  }, { label: '自然语言取消任务' })
+  await waitForJobState(h, 'cancelled', '自然语言取消任务')
   assert.equal(requests.includes('/to-silk'), false)
   assert.equal(h.sent.some(item => item.kind === 'media'), false)
 })
@@ -160,10 +156,7 @@ test('自由时间结束后阻止后台歌曲投递', async t => {
   await h.kernel.applyRuntimeConfig({ ...h.kernel.runtime,
     plugins: { ...h.kernel.runtime.plugins, 'free-time': false } })
   ctx.finishPoll()
-  await waitFor(() => {
-    const rows = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state', 'voice-jobs.json'), 'utf8'))
-    return rows[0]?.state === 'failed'
-  }, { label: '自由时间结束后拦截歌曲' })
+  await waitForJobState(h, 'failed', '自由时间结束后拦截歌曲')
   assert.equal(h.sent.some(item => item.kind === 'media'), false)
 })
 

@@ -13,15 +13,11 @@ import fs from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import path from 'node:path'
+import { localHourMinute } from '../../platform/device-time.js'
 import { visibleSelfRows } from '../../platform/self-visibility.js'
 
 /** 留档文件名：group_<群号>.jsonl[.N] / private_<QQ>.jsonl[.N] */
 const ARCHIVE_RE = /^(group|private)_(\d{4,12})\.jsonl(?:\.(\d+))?$/
-
-const hhmm = (ms) => {
-  const d = new Date(Number(ms) || Date.now())
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
-}
 
 export default {
   id: 'self-view',
@@ -89,7 +85,7 @@ export default {
       const tail = (maxLines > 0 ? rows.slice(-maxLines) : []).map((r) => {
         const s = r && r.sender ? r.sender : {}
         return {
-          at: hhmm(r.ts),
+          at: localHourMinute(r.ts),
           who: r.dir === 'out' ? '我' : String(s.card || s.name || '某人').slice(0, 12),
           text: String(r.text || '').replace(/\s+/g, ' ').slice(0, 40),
         }

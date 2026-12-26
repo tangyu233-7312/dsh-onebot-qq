@@ -27,6 +27,7 @@
 import fs from 'node:fs'
 import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
 import { withVideoQuota } from '../../kernel/video-quota.js'
+import { frameMediaType, videoFailureText } from '../../kernel/media-input.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 
 const URL_RE = /https?:\/\/[^\s<>"'`，。；、！？（）【】《》「」]+/gi
@@ -88,16 +89,6 @@ function urlsFromRawSegments(segs) {
     }
   }
   return out
-}
-
-/** 按文件头认图片 MIME：侧车通常给 JPEG，但不硬编码（防止协议漂移） */
-function mediaTypeOf(buf) {
-  if (!buf?.length) return 'image/jpeg'
-  if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png'
-  if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg'
-  if (buf.slice(0, 3).toString('latin1') === 'GIF') return 'image/gif'
-  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp'
-  return 'image/jpeg'
 }
 
 export default {
@@ -317,7 +308,7 @@ export default {
       if (!data?.ok) {
         bot.log.info(`[看链接] 侧车拒绝: ${data?.code} ${data?.error || ''}`)
         if (cfg().tellOnFail !== false) {
-          ev.hint.push(bot.prompt('videoLink.rejected', { reason: failText(data) }))
+          ev.hint.push(bot.prompt('videoLink.rejected', { reason: videoFailureText(data?.code) }))
         }
         return    // 让路：link-parser / 模型照常处理这条链接
       }
@@ -328,7 +319,7 @@ export default {
           const buf = await fs.promises.readFile(String(f.path || ''))
           if (!buf.length) continue
           ev.imageParts.push({
-            mediaType: mediaTypeOf(buf),
+            mediaType: frameMediaType(buf),
             data: buf.toString('base64'),
             name: `link-frame@${Number(f.sec) || 0}s`,
           })
@@ -391,19 +382,6 @@ export default {
       // 不 stop：视频是否搬进群由 link-parser（intercept 阶段，早于本插件）决定；
       // 本插件只负责给模型塞画面，stop 在这里拦不住已经发出的媒体，只会把模型回话也吞掉。
       bot.log.info(`[看链接] ${ev.chatKey} ${data.platform} ${mmss} ${pushed} 帧 (${Date.now() - started}ms)`)
-      return
-
-
-      function failText(d) {
-        switch (String(d?.code || '')) {
-          case 'too_long': return '这视频太长了，我看不动…'
-          case 'too_big': return '这视频太大了，我看不动…'
-          case 'busy': return '我这会儿正看着别的视频，等会儿再看~'
-          case 'nomatch': return '这链接我打不开…'
-          case 'download_failed': return '这链接我打不开（平台可能要求登录）…'
-          default: return '这视频我没看成…'
-        }
-      }
     }
   },
 }

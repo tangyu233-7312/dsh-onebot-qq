@@ -29,6 +29,7 @@ import fs from 'node:fs'
 import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
 import { withVideoQuota } from '../../kernel/video-quota.js'
 import { loadQuotedMessage } from '../../kernel/quoted-message.js'
+import { frameMediaType, shouldReadMedia, videoFailureText } from '../../kernel/media-input.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
 import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
@@ -124,24 +125,6 @@ function videoSegOf(ev, { nativeOnly = false } = {}) {
     return { kind: t, file, fileId, fileHash, url, local, keys }
   }
   return null
-}
-
-/** 按文件头认图片 MIME：侧车通常给 JPEG，但不硬编码（防止协议漂移） */
-function mediaTypeOf(buf) {
-  if (!buf?.length) return 'image/jpeg'
-  if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png'
-  if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg'
-  if (buf.slice(0, 3).toString('latin1') === 'GIF') return 'image/gif'
-  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp'
-  return 'image/jpeg'
-}
-
-/** 该不该在这一轮看（唤醒方式 + 配置） */
-function shouldLook(ev, cfg) {
-  if (!ev?.wake) return false
-  if (cfg.onlyWhenAddressed === false) return true
-  // 主动接话轮 / 入群欢迎轮不是"有人在问它"，别为它们烧钱
-  return ['at', 'quote', 'keyword', 'followup', 'private'].includes(String(ev.wake.kind || ''))
 }
 
 export default {
@@ -285,7 +268,7 @@ export default {
       const seg0 = ev._scratch?.[SLOT]?.kind === 'video' ? ev._scratch[SLOT] : null
       // 三条来路：本条消息带视频 / 引用了一条视频 / 上一条消息刚发过视频（见 recentVideoSec）
       if (!seg0 && !ev.replyToId && !(Number(cfg().recentVideoSec) > 0)) { diag('跳过', '无视频段/无引用/窗口关'); return }
-      if (!shouldLook(ev, cfg())) { diag('跳过', '没叫它（onlyWhenAddressed）'); return }
+      if (!shouldReadMedia(ev, cfg())) { diag('跳过', '没叫它（onlyWhenAddressed）'); return }
       let seg = seg0
       // 上一条消息刚发过视频（"先发视频、再 @它看看这个"）—— 优先于引用反查，省一次协议端调用
       if (!seg && !ev.replyToId) { const r = takeRecentSeg(ev.chatKey); if (r) { r.__via = '上一条消息'; seg = r } }
@@ -375,7 +358,7 @@ export default {
 
       if (!data?.ok) {
         bot.log.info(`[看视频] 侧车拒绝: ${data?.code} ${data?.error || ''}`)
-        return tell(ev, failText(data))
+        return tell(ev, videoFailureText(data?.code))
       }
 
       // 读帧 → base64 → imageParts（内核只在 imageParts 为空时才自己填图，所以我们要早于它）
@@ -385,7 +368,7 @@ export default {
           const buf = await fs.promises.readFile(String(f.path || ''))
           if (!buf.length) continue
           samples.push({
-            mediaType: mediaTypeOf(buf),
+            mediaType: frameMediaType(buf),
             data: buf.toString('base64'),
             sec: Number(f.sec) || 0,
           })
@@ -418,18 +401,6 @@ export default {
         ev.hint.push(bot.prompt('video.subtitle', { subtitle: subText.slice(0, 6000) }))
       }
       bot.log.info(`[看视频] ${ev.chatKey} ${data.platform || req.platform} ${mmss} → ${pushed} 帧 (${Date.now() - started}ms)`)
-
-      /** 失败时如实说一句（别让模型瞎猜画面） */
-      function failText(d) {
-        switch (String(d?.code || '')) {
-          case 'too_long': return '这视频太长了，我看不动…'
-          case 'too_big': return '这视频太大了，我看不动…'
-          case 'busy': return '我这会儿正看着别的视频，等会儿再看~'
-          case 'nomatch': return '这链接我打不开…'
-          case 'download_failed': return '这链接我打不开（平台可能要求登录）…'
-          default: return '这视频我没看成…'
-        }
-      }
     }
 
     function tell(e, text) {

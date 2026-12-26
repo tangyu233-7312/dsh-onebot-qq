@@ -2,11 +2,12 @@
  * audit-video-link-bv — 「贴 B 站链接 / 只发 BV 号就能看视频」的纪律自检
  *
  * 只测插件自己的判定与副作用：不联网、不起侧车（fetch 用桩替换）。
- * 关注四件事：
+ * 覆盖下列行为。
  *   ① 正文里的 B 站链接 / 分享卡片里的链接 / **裸 BV 号** 都能命中；
  *   ② 私聊里贴链接也看（旧实现 `if (!ev.wake) return` 把私聊整条路堵死了）；
  *   ③ 主动接话轮（proactive）不下载 —— 那是它自己找的话，不该顺带烧一次多模态；
  *   ④ 没被叫的群消息不下载。
+ *   ⑤ 按文件头识别采样帧，侧车拒绝时遵守提示开关。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -20,10 +21,10 @@ import { renderPromptText } from '../kernel/prompt-texts.js'
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 
 /** 造一个假帧文件（真读一次，走的是插件的 fs.readFile 分支） */
-function makeFrame(dir) {
+function makeFrame(dir, header) {
   const f = path.join(dir, 'f0.jpg')
-  // 最小 JPEG 头 + 填充：mediaTypeOf 只认文件头
-  fs.writeFileSync(f, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]))
+  // 默认用最小 JPEG 头，测试其他格式时仍沿用相同的扩展名。
+  fs.writeFileSync(f, header ?? Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]))
   return f
 }
 
@@ -45,7 +46,7 @@ function setup(over = {}) {
   }
   Object.assign(cfg, over.cfg || {})
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vlink-'))
-  const frame = makeFrame(dir)
+  const frame = makeFrame(dir, over.header)
   const calls = []
   const hooks = {}
   const state = new Map()
@@ -161,6 +162,42 @@ test('没被叫的群消息：不下载', async () => {
     await s.run({ text: 'BV1GJ411x7h7 随手贴的', wake: null })
     assert.equal(s.calls.filter((c) => String(c.url).endsWith('/read')).length, 0)
   } finally { s.restore() }
+})
+
+test('链接视频按帧内容判断格式，文件后缀不决定提交给模型的类型', async t => {
+  for (const [header, expected] of [
+    [Buffer.from([0xff, 0xd8]), 'image/jpeg'],
+    [Buffer.from([0x89, 0x50]), 'image/png'],
+    [Buffer.from('GIF89a'), 'image/gif'],
+    [Buffer.from('RIFF0000WEBP'), 'image/webp'],
+    [Buffer.from('RIFF0000WAVE'), 'image/jpeg'],
+  ]) {
+    await t.test(header.toString('hex'), async st => {
+      const s = setup({ header })
+      st.after(s.restore)
+      const ev = await s.run({ text: 'BV1GJ411x7h7', wake: { kind: 'at' } })
+      assert.deepEqual(ev.imageParts.map(p => p.mediaType), [expected])
+      assert.equal(ev.imageParts[0].data, header.toString('base64'))
+    })
+  }
+})
+
+test('侧车拒绝视频时保持无帧，按设置提示具体原因', async t => {
+  for (const [code, reason, tellOnFail = true] of [
+    ['too_long', '太长'], ['too_big', '太大'], ['busy', '等会儿'],
+    ['nomatch', '打不开'], ['download_failed', '登录'], ['unknown', '没看成'],
+    ['busy', '', false],
+  ]) {
+    await t.test(tellOnFail ? code : '关闭提示', async st => {
+      const s = setup({ cfg: { tellOnFail }, fetchImpl: async () => Response.json({ ok: false, code }) })
+      st.after(s.restore)
+      const ev = await s.run({ text: 'BV1GJ411x7h7', wake: { kind: 'at' } })
+      assert.equal(s.calls.filter(c => c.url.endsWith('/read')).length, 1)
+      assert.equal(ev.imageParts.length, 0)
+      if (tellOnFail) assert.ok(ev.hint.some(h => h.includes(reason) && h.includes('视频内容未获取')))
+      else assert.deepEqual(ev.hint, [])
+    })
+  }
 })
 
 test('侧车连不上：如实告诉模型没看到画面（别按标题编）', async () => {

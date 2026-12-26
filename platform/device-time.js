@@ -22,3 +22,17 @@ export function readDeviceTime(ms = Date.now()) {
     utc: new Date(ms).toISOString(), deviceTimeZone,
     deviceTime: device.date + ' ' + device.time + ' ' + device.offset }
 }
+
+/** 设备本地日历日。经历与空间按本地零点分日，不按 UTC 分日。 */
+export function localDateOf(ms) {
+  const d = new Date(Number(ms) || Date.now())
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() + '-' + mm + '-' + dd
+}
+
+/** 经历列表和自查工具显示相同的本地时分。 */
+export function localHourMinute(ms) {
+  const d = new Date(Number(ms) || Date.now())
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+}
