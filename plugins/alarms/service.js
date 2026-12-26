@@ -97,7 +97,9 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
   function actor(turn, recipient, { creating = false } = {}) {
     if (!turn?.chatKey) throw failure('alarm_scope', '必须在可信QQ会话轮次内操作闹钟')
     if (!/^(group|private):[1-9]\d{0,11}$/.test(String(turn.chatKey))) throw failure('alarm_scope', '当前会话无效')
-    const people = [...new Set((turn.participants || []).map(String).filter(s => /^[1-9]\d{0,11}$/.test(s)))]
+    const participants = !turn.awakeEpoch && turn._replyAuthors?.size && !turn._selectedRequest
+      ? [...turn._replyAuthors.values()] : turn.participants || []
+    const people = [...new Set(participants.map(String).filter(s => /^[1-9]\d{0,11}$/.test(s)))]
     const kind = String(turn.wakeKind || '')
     const human = HUMAN_WAKE.has(kind)
     if (creating && !human && !cfg().autonomous) throw failure('alarm_autonomous_disabled', '无人请求的自主闹钟已关闭')
@@ -186,6 +188,9 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     try { allowed(target) } catch { return false }
     return !!row && row.version === Number(version) && row.chatKey === target && ['dispatching', 'queued'].includes(row.status)
       && now() < deadlineOf(row)
+  }
+  function needsMention(turn) {
+    return Boolean(turn?.alarmId && cfg().mention && turn.chatKey?.startsWith('group:') && Number(turn.alarmOwnerQq) > 0)
   }
   function beginDelivery(id, version, target) {
     if (!valid(id, version, target)) return false
@@ -345,7 +350,7 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     }, cfg().pollMs)
     timer?.unref?.()
   }
-  return { create, list, update: (a, t) => change(a, t), cancel: (a, t) => change(a, t, true), tick, start, valid, beginDelivery, deliveryFailed, delivered,
+  return { create, list, update: (a, t) => change(a, t), cancel: (a, t) => change(a, t, true), tick, start, valid, needsMention, beginDelivery, deliveryFailed, delivered,
     snapshot: () => copy(db.alarms), settings: cfg,
     close() { closed = true; if (timer) clearTimer(timer); timer = null; observed.clear(); for (const job of [...inFlight.values()]) release(job) },
   }

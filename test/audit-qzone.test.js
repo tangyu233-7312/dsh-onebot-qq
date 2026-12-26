@@ -129,11 +129,11 @@ test('跨会话并发发布也共享每日额度，失败后可重试', async ()
   try {
     let calls = 0
     retry.kernel.onebot.sendQzoneMsg = async () => {
-      if (++calls === 1) throw new Error('临时发布失败')
+      if (++calls === 1) return { ok: false, rejected: true, msg: '明确拒绝' }
       return { ok: true }
     }
     const tool = retry.tool('post_qzone')
-    await assert.rejects(tool.execute({ content: '会失败的' }), /临时发布失败/)
+    assert.match((await tool.execute({ content: '会失败的' })).reason, /明确拒绝/)
     assert.equal((await tool.execute({ content: '重试的' })).ok, true)
     assert.equal(calls, 2)
   } finally { retry.dispose() }
@@ -283,7 +283,7 @@ test('配图：合法路径会作为 images 传给协议端', async () => {
 test('协议端失败时如实返回 ok:false，且不记账', async () => {
   const { tool, kernel, dispose } = await boot()
   try {
-    kernel.onebot.sendQzoneMsg = async () => ({ ok: false, msg: '协议端不支持' })
+    kernel.onebot.sendQzoneMsg = async () => ({ ok: false, rejected: true, msg: '协议端不支持' })
     const r = await tool('post_qzone').execute({ target: GROUP_KEY, content: '会失败的一条' })
     assert.equal(r.ok, false)
     assert.match(r.reason, /协议端不支持/)
@@ -407,3 +407,54 @@ test('控制台 info：工作区里跳过之后显示「今天决定不写 + 理
 function getQzoneInfoText() {
   return String(QZONE.configSchema.info.text)
 }
+
+test('空间回执不明时不重发，主动查询跳过缓存核对，成功回读只记一次', async t => {
+  const h = await boot()
+  t.after(() => h.dispose())
+  let calls = 0, reads = 0
+  const content = '合成测试日记'
+  h.kernel.onebot.callApi = async () => ({ data: { cookies: 'uin=o12345; p_skey=fixture' } })
+  h.kernel.onebot.sendQzoneMsg = async () => { calls++; throw new Error('超时') }
+  t.mock.method(globalThis, 'fetch', async () => {
+    reads++
+    return { ok: true, text: async () => JSON.stringify({ code: 0, msglist: reads === 1 ? [] : [
+      { created_time: Math.floor(Date.now() / 1000), content, pic: [] }] }) }
+  })
+  const post = () => h.tool('post_qzone').execute({ content })
+  const status = () => h.tool('qzone_status').execute({})
+  assert.equal((await post()).uncertain, true)
+  assert.equal((await status()).unconfirmed, true)
+  assert.match(getQzoneInfoText(), /发布结果待确认/)
+  assert.equal((await post()).uncertain, true)
+  assert.equal((await h.tool('qzone_read').execute({})).confirmation, 'unknown')
+  assert.equal((await h.tool('qzone_read').execute({})).confirmation, 'published')
+  assert.equal((await status()).used, 1)
+  assert.equal((await post()).ok, false)
+  assert.equal(calls, 1)
+})
+
+test('空间核对只在宽限期后完整读取且没有新帖时解锁，未确认和核对本身都不再发布', async t => {
+  const h = await boot()
+  t.after(() => h.dispose())
+  const start = new Date().setHours(12, 0, 0, 0)
+  let clock = start, calls = 0, feed
+  t.mock.method(Date, 'now', () => clock)
+  h.kernel.onebot.callApi = async () => ({ data: { cookies: 'uin=o12345; p_skey=fixture' } })
+  h.kernel.onebot.sendQzoneMsg = async () => ({ ok: ++calls > 1 })
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, text: async () => JSON.stringify(feed) }))
+  const post = () => h.tool('post_qzone').execute({ content: '测试记录' })
+  const verify = () => h.tool('qzone_status').execute({ verify: true })
+  assert.equal((await post()).uncertain, true)
+  feed = { code: 0, msglist: [] }
+  assert.equal((await verify()).confirmation, 'unknown')
+  clock += 61000
+  for (feed of [{ code: -1 }, { code: 0 }, { code: 0, total: 1, msglist: [] },
+    { code: 0, msglist: [{ created_time: clock / 1000, content: '其他新帖' }] }]) {
+    assert.equal((await verify()).remaining, 0)
+  }
+  feed = { code: 0, msglist: [] }
+  assert.equal((await verify()).confirmation, 'not_found')
+  assert.equal(calls, 1)
+  assert.equal((await post()).ok, true)
+  assert.equal(calls, 2)
+})

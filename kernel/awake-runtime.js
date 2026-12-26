@@ -1,3 +1,4 @@
+import { shareTurnEffects } from './turn-lifecycle.js'
 import { createAwakeCoordinator } from './awake-coordinator.js'
 import { beginAwakeInputState, buildAwakePrompt } from './awake-input.js'
 import { createAwakeActivity } from './awake-activity.js'
@@ -113,14 +114,11 @@ export function createAwakeRuntime({ ctx, kernel, state, pipeline, config, enabl
       isMaster: request?.sender?.isMaster === true, senderQq: Number(request?.sender?.qq) || 0,
       participants: request ? [String(request.sender.qq)] : [],
       triggerMsgId: request ? Number(request.id) : null, awakeReplyTo: request ? Number(request.id) : null,
-      wakeKind: request?.wake?.kind || 'free-time', _wakeKind: 'free-time',
-      _triggeredBy: request?.sender?.isMaster === true ? 'master' : 'self', fileReadGrants: [],
+      wakeKind: request?.wake?.kind || 'free-time', fileReadGrants: [],
       awakeInputState: context.inputState,
       memoryRecallTurn: { ...(turn.memoryRecallTurn || {}), text: request?.text || '' },
     }
-    for (const key of Object.keys(turn._effects || {})) Object.defineProperty(action, key, {
-      enumerable: true, configurable: true, get: () => turn._effects[key], set: value => { turn._effects[key] = value },
-    })
+    if (turn._effects) shareTurnEffects(action, turn._effects)
     // A file task can paginate its exact authorized attachment; ambient messages confer no file permission.
     const name = String(exec?.name || '').replace(/^.*__/, '')
     if (name === 'read_file') {

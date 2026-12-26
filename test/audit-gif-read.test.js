@@ -95,7 +95,7 @@ test('GIF 抽帧按控制台帧数送入 DSH，并保留同消息的普通图片
   for (const reply of [false, true]) {
     const raw = groupAtEvent({ text: '看看动作变化', messageId: reply ? 6203 : 6202, replyTo: reply ? 6199 : null })
     const image = { type: 'image', data: { file: 'fixture.jpg', url: sourceUrl, summary: '[动画表情]', sub_type: 1 } }
-    if (reply) h.kernel.onebot.msgById = async () => ({ message: [image] })
+    if (reply) h.kernel.onebot.msgById = async () => ({ group_id: raw.group_id, message: [image] })
     else raw.message.push(image)
     await emitRaw(h.kernel, raw)
     await waitFor(() => h.ctx._prompts.length === (reply ? 3 : 2))

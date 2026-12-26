@@ -135,7 +135,7 @@ export async function appendForwardContext(ev, { onebot, state, limits = {}, now
     if (candidates.length === 1) {
       const saved = candidates[0]
       sourceId = saved.messageId; fromRecent = true
-      try { items = parseMessage(await onebot.msgById(sourceId), onebot.selfId).forwards } catch { /* 用已知句柄重试 */ }
+      try { items = parseMessage(await loadQuotedMessage({ ...ev, replyToId: sourceId, _scratch: {} }, onebot), onebot.selfId).forwards } catch { /* 用已知句柄重试 */ }
       if (!items.length) items = saved.ids.map((id) => ({ id }))
       ev.hint.push(promptText('forward.followupMatch', { messageId: sourceId }))
     }

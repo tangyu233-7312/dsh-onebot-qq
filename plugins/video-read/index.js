@@ -12,9 +12,7 @@
  *   ① **本插件不 spawn 任何子进程**（包内红线）。抽帧/下载全在侧车；插件只做 HTTP + 读文件，
  *      跟 `link-parser` 找解析侧车是同一个模式。
  *
- *   ② **order 必须 < 45**。`kernel:context` 在 **order 50** 填图片，条件是
- *      `if (!ev.imageParts.length)`；晚于它，我们塞的帧会被直接跳过。
- *      本插件 < video-link-read(45) < kernel:context(50)，链路才是通的。
+ *   ② 原生视频先于链接视频(45)处理，避免同一消息看两次。内核(50)随后补当前图和引用图。
  *
  *   ③ **只在被叫的那轮看**（`onlyWhenAddressed` 默认开）。群里没人叫它却发视频/贴链接，
  *      看一眼就是一次多模态调用，白烧钱。另外**额度要先查再发请求** ——
@@ -160,7 +158,7 @@ export default {
       min: 0, max: 600, step: 10,
       label: '上一条视频能"接住"多久',
       hint: '群里常见的用法是：先发视频 → 再单独发一条「@它 看看这个」。\n'
-        + '这是两条消息，视频在第一条里。这个窗口内，第二条能接住第一条的视频。\n'
+        + '窗口内同一人补问可接住视频，其他人请明确引用。当前有图片、链接等材料时不会补猜。\n'
         + '0 = 不接（只认「视频和 @ 在同一条消息里」以及「引用视频」两种）。'
         + '此窗口仅用于原生video段，作为普通file发送的视频不能补猜：群聊须原生引用+同条原生@，私聊须引用。',
     },
@@ -225,14 +223,14 @@ export default {
      * 上一条消息里的视频段（"先发视频、再单独 @它"那种）。超时就不认，用完即弃 ——
      * 不然用户下一次 @ 它还会被翻出几十秒前的旧视频。
      */
-    const takeRecentSeg = (chatKey) => {
+    function recent(ev) {
+      const st = bot.state?.get?.(ev.chatKey)
+      if (!st) return
+      const scratch = st._scratch ||= Object.create(null)
+      const bySender = scratch[LAST_SEG] ||= new Map()
       const ttl = Math.max(0, Number(cfg().recentVideoSec) || 0) * 1000
-      if (!ttl) return null
-      const st = bot.state?.get?.(chatKey)
-      const rec = st?._scratch?.[LAST_SEG]
-      if (!rec || !rec.seg) return null
-      delete st._scratch[LAST_SEG]
-      return rec.seg.kind === 'video' && Date.now() - Number(rec.at || 0) <= ttl ? rec.seg : null
+      for (const [key, row] of bySender) if (!ttl || Date.now() - row.at > ttl) bySender.delete(key)
+      if (ttl && ev.sender?.qq) return bySender
     }
 
     // ── passive-tap：把视频段记下来（fail-open，绝不阻塞主链） ──
@@ -243,14 +241,20 @@ export default {
       if (!urlOf()) return
       // 普通file不进当前/最近视频槽，避免“先发文件、下一条仅@”绕过读取许可。
       const seg = videoSegOf(ev, { nativeOnly: true })
-      if (!seg) return
+      if (!seg) {
+        // 记住消息到达当时看得到的视频。合批等待期间后来的视频不能倒挂到早先的提问上。
+        ev._scratch[LAST_SEG] = bot.state?.get?.(ev.chatKey)?._scratch?.[LAST_SEG]?.get(String(ev.sender?.qq))?.messageId ?? null
+        return
+      }
       ev._scratch[SLOT] = seg
       // 同时记进 ChatState：下一条消息（"@它 看看这个"）还能接住这个视频。
       // 契约：插件不自开全局 Map，跨轮状态必须走 bot.state（按 chatKey 隔离）。
-      const st = bot.state?.get?.(ev.chatKey)
-      if (st) {
-        const sc = (st._scratch ||= Object.create(null))
-        sc[LAST_SEG] = { seg, at: Date.now() }
+      const bySender = recent(ev)
+      if (bySender) {
+        const key = String(ev.sender.qq)
+        bySender.delete(key)
+        bySender.set(key, { seg, at: Date.now(), messageId: ev.messageId })
+        while (bySender.size > 64) bySender.delete(bySender.keys().next().value)
       }
     })
 
@@ -270,8 +274,18 @@ export default {
       if (!seg0 && !ev.replyToId && !(Number(cfg().recentVideoSec) > 0)) { diag('跳过', '无视频段/无引用/窗口关'); return }
       if (!shouldReadMedia(ev, cfg())) { diag('跳过', '没叫它（onlyWhenAddressed）'); return }
       let seg = seg0
-      // 上一条消息刚发过视频（"先发视频、再 @它看看这个"）—— 优先于引用反查，省一次协议端调用
-      if (!seg && !ev.replyToId) { const r = takeRecentSeg(ev.chatKey); if (r) { r.__via = '上一条消息'; seg = r } }
+      let sourceMessageId = seg0 ? ev.messageId : ev.replyToId
+      const bySender = recent(ev), key = String(ev.sender?.qq)
+      const last = bySender?.get(key)
+      // 明确引用优先。当前视频读过即消费，不能误删准备期间同人新发的视频。
+      if (last && seg && last.messageId === ev.messageId) bySender.delete(key)
+      if (last?.messageId != null && last.messageId === ev._scratch[LAST_SEG] && !seg && !ev.replyToId
+        && !ev.images?.length && !ev.files?.length && !ev.cards?.length
+        && !ev._scratch?.forwards?.length && !ev.imageParts?.length && !/https?:\/\/|BV[0-9a-z]{10}/i.test(ev.text || '')) {
+        bySender.delete(key)
+        sourceMessageId = last.messageId
+        seg = { ...last.seg, __via: '同人上一条视频' }
+      }
       // 被引消息的原始段：内核反查引用时顺手留下的（它已经调过 msgById）。
       // 优先用这个 —— 之前插件自己再调一次 bot.onebot.msgById，那个方法在某些上下文里拿不到，
       // optional chaining 会把整块静默跳过，表现出来就是"引用视频永远识别不到"。
@@ -303,6 +317,7 @@ export default {
                 }
                 qSeg.sourceUserId = sourceUserId
               }
+              if (last && String(last.messageId) === String(ev.replyToId)) bySender.delete(key)
               qSeg.__via = '引用反查'
               seg = qSeg
               ev._scratch[SLOT] = qSeg
@@ -321,10 +336,10 @@ export default {
       return withVideoQuota(bot, ev, q => {
         bot.log.info(`[看视频] 额度用完（${q.why}：${q.used}/${q.max}）${ev.chatKey}`)
         return tell(ev, q.why === 'user' ? '你看太多视频啦，等会儿再看~' : '这群最近一小时看太多视频啦，等会儿再看~')
-      }, commit => readVideo(ev, seg, commit))
+      }, commit => readVideo(ev, seg, commit, sourceMessageId))
     })
 
-    async function readVideo(ev, seg, commit) {
+    async function readVideo(ev, seg, commit, sourceMessageId) {
       const req = await videoRequest(ev, seg)
       if (!req) {
         bot.log.warn(`[看视频] 拿不到本地文件（file=${seg?.file || '-'} id=${seg?.fileId || '-'}）`)
@@ -361,7 +376,7 @@ export default {
         return tell(ev, videoFailureText(data?.code))
       }
 
-      // 读帧 → base64 → imageParts（内核只在 imageParts 为空时才自己填图，所以我们要早于它）
+      // 视频帧保留原始视频的消息 ID，避免被标为后续问题。
       const samples = []
       for (const f of Array.isArray(data.frames) ? data.frames : []) {
         try {
@@ -380,7 +395,7 @@ export default {
       const pushed = pictures.length
       if (!pushed) return tell(ev, '这视频的画面我没抽出来，看不了…')
       ev.imageParts.push(...pictures.map((frame) => ({
-        mediaType: frame.mediaType, data: frame.data, name: 'video-frame@' + frameTimeLabel(frame),
+        sourceMessageId, mediaType: frame.mediaType, data: frame.data, name: 'video-frame@' + frameTimeLabel(frame),
       })))
 
       commit()

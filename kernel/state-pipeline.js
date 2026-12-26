@@ -5,6 +5,7 @@
  * 状态收进 ChatState，回合串行进 ChatState.serialize，出站只剩 createDeliver 一份。
  */
 
+import { setTimeout as wait } from 'node:timers/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { STAGES, createTurnContext, isMasterPrivate } from '../contracts.js'
 import { DeliveryError, isConfirmedMessageId } from './onebot-adapter.js'
@@ -389,6 +390,7 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
       mode: wantForward ? 'forward' : mode, hits: safe.hits, wire, turnCtx: out.turnCtx,
       conversationReply: out.conversationReply, ...(out.deferredTask ? { deferredTask: true } : {}) }
     // 前置占用失败属于本地拒绝，必须留在网络发送catch之外。卡片及其降级段共享一次占用。
+    opts.signal?.throwIfAborted()
     if (onBeforeSend) await onBeforeSend(sending)
     try {
       if (wantForward) {
@@ -415,6 +417,27 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     // 留档 + markSent：留档失败绝不反报"发送失败"（话已经发出去了）
     if (onAfterSend && !partsRecorded) {
       try { await onAfterSend(rec) } catch (e) { log.warn(`[出站] 留档失败(忽略): ${e.message}`) }
+    }
+    if (out.bubbles?.tails.length) {
+      const { tails, delayMs } = out.bubbles
+      const ids = [rec.messageId]
+      for (const part of tails) {
+        try {
+          if (delayMs > 0) await wait(delayMs, undefined, { signal: opts.signal })
+          opts.signal?.throwIfAborted()
+          if (out.turnCtx?._finished || out.turnCtx?._effects?.closed) throw new Error('本轮已结束')
+          const tail = await deliver(to, part, { turnCtx: out.turnCtx, conversationReply: true,
+            noForward: true, signal: opts.signal })
+          ids.push(tail.messageId)
+        } catch (cause) {
+          const error = new DeliveryError('拆条已有部分送达，已确认前 ' + ids.length + '/' + (tails.length + 1) + ' 条，后续停止，请勿整段重发。',
+            { outcome: 'partial', reason: 'partial_delivery', action: 'send_message', cause })
+          error.confirmedMessageIds = ids
+          error.deliveryProgress = { mode: 'bubbles', nextPartIndex: ids.length, totalParts: tails.length + 1 }
+          throw error
+        }
+      }
+      rec.messageIds = ids
     }
     return rec
   }

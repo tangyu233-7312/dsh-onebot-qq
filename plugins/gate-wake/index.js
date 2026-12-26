@@ -58,7 +58,7 @@ const configSchema = {
   },
   groupUserBlocklist: {
     type: 'str', default: '', group: '门禁', label: '群内黑名单「群号:QQ,QQ;群号:QQ」',
-    hint: '格式：群号:QQ,QQ;群号:QQ。命中的人发的消息「不回、也不进留档」（连上下文都不写），优先级最高（主人也拦）。'
+    hint: '格式：群号:QQ,QQ;群号:QQ。名单成员不能直接唤醒机器人，其消息不写入本地入站留档，主人也受限。群历史和引用仍可展示这些消息，方便理解对话。可用于防止两个机器人互相唤醒。'
       + '例：123456789:10001,10002;987654321:10003。也接受 {"群号":[QQ]} 的 JSON 对象形态；「群聊」页群卡片里的「黑名单」改的是同一份配置。',
   },
   groupUserAllowlist: {
@@ -217,14 +217,7 @@ async function quotedSenderOf(bot, ev) {
   } catch (e) {
     bot.log.warn(`引用反查失败 (rid=${ev.replyToId}): ${e.message}`)
   }
-  try {
-    if (!ev.isGroup || !ev.groupId) return null
-    const list = await bot.onebot.groupHistory(ev.groupId, 50)
-    const hit = (Array.isArray(list) ? list : []).find((m) => String(m?.message_id ?? m?.messageId) === String(ev.replyToId))
-    return hit?.sender?.user_id ?? hit?.sender?.qq ?? null
-  } catch {
-    return null
-  }
+  return null
 }
 
 function selfIdOf(bot, ev) {
@@ -351,7 +344,14 @@ function recallFailureNote(res) {
  * ⚠️ 同一条只试一次：以前批量撤回时对同一条反复重试, 每条都超时, 把群刷爆了。
  */
 async function tryRecall(bot, ev) {
-  if (!ev.replyToId || !/撤回|撤掉|撤销|回收|删除这条|把它撤了|撤了这/i.test(String(ev.text || ''))) return false
+  if (!ev.replyToId || !/^(?:请|帮我|麻烦|请帮我)?\s*(?:(?:撤回|撤掉)(?:一下)?(?:这条(?:消息)?|它)?|(?:撤销|回收|删除)(?:一下)?(?:这条(?:消息)?|它)|把(?:它|这条(?:消息)?)撤了|撤了这条(?:消息)?)(?:吧|下)?[。！!]*$/u.test(String(ev.text || '').trim())) return false
+  const source = await loadQuotedMessage(ev, bot.onebot).catch(() => null)
+  if (!source) {
+    ev.stopped = true
+    ev.stopReason = 'gate-wake:recall-unverified'
+    await bot.deliver(ev.chatKey, '无法核实引用属于本聊天，没有尝试撤回。')
+    return true
+  }
   const scratch = scratchOf(bot, ev.chatKey)
   const tried = (scratch.recallTried ||= new Set())
   const key = String(ev.replyToId)

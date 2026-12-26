@@ -12,6 +12,10 @@
  * 纪律：**读不到就当没有**。任何一步失败都返回空列表 + 原因，绝不让写日记这件事因此失败。
  */
 
+import { createHash } from 'node:crypto'
+
+export const postDigest = content => createHash('sha256').update(stripTags(content)).digest('hex')
+
 const FEED_URL = 'https://h5.qzone.qq.com/proxy/domain/taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6'
 
 /** 腾讯那套 g_tk：h = 5381; h += (h<<5) + charCode; 取低 31 位 */
@@ -82,15 +86,18 @@ export async function readOwnFeed({ onebot, days = 30, count = 40, log = null, t
     if (!resp.ok) return fail('说说接口 HTTP ' + resp.status)
     const parsed = parseJsonp(await resp.text())
     if (Number(parsed?.code) !== 0) return fail('说说接口 code=' + String(parsed?.code))
+    if (!Array.isArray(parsed.msglist)) return fail('说说列表不完整，无法确认')
     const since = Date.now() - Math.max(1, Number(days) || 30) * 86400 * 1000
     const items = []
-    for (const m of Array.isArray(parsed?.msglist) ? parsed.msglist : []) {
+    for (const m of parsed.msglist) {
       const ts = Number(m?.created_time || 0) * 1000
       if (!ts || ts < since) continue
-      items.push({ ts, text: oneLine(m?.content, 160), pics: Array.isArray(m?.pic) ? m.pic.length : 0, tid: String(m?.tid || '') })
+      items.push({ ts, digest: postDigest(m?.content), text: oneLine(m?.content, 160), pics: Array.isArray(m?.pic) ? m.pic.length : 0, tid: String(m?.tid || '') })
     }
     items.sort((a, b) => b.ts - a.ts)
-    return { ok: true, items, reason: '' }
+    const complete = parsed.msglist.length < count && (parsed.total == null || Number(parsed.total) === parsed.msglist.length)
+      && parsed.msglist.every(row => Number.isFinite(Number(row?.created_time)) && Number(row?.created_time) > 0)
+    return { ok: true, items, complete, reason: '' }
   } catch (e) {
     try { log?.warn?.('[空间] 读自己说说失败：' + e.message) } catch { /* ignore */ }
     return fail(String(e?.message || e))

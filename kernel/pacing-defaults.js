@@ -71,6 +71,7 @@ export const REPLY_DEFAULTS = {
 export const MERGE_DEFAULTS = {
   enabled: true,
   windowMs: 2000,         // 冷清时（上一条隔了很久）窗口 —— 单条提问要快
+  directWindowMs: 1000,   // 首条明确 @ 或引用本机的文字提问最多等 1 秒，0 沿用常规窗口
   windowActiveMs: 4000,   // 对话进行中（上一条 ≤ activeGapMs）等更久，收得住连发
   activeGapMs: 15000,     // 距上一条 ≤ 这么多毫秒 = 还在同一个对话里
   maxWaitMs: 6000,        // 硬上限：一群人刷屏时也必须发车

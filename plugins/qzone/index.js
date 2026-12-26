@@ -1,32 +1,13 @@
 /**
- * qzone — QQ 空间日记（order 62）
- *
- * 一句话：**一个机器人、一块空间、一天一条**；素材可跨群，但不读取私聊原文。
- *
- * 为什么整个重写（2026-10-28）：旧实现把提醒挂在 `before-turn` 的 `ev.wake` 上，而且配额是
- * 「每个群一份」。实战里暴露三件事：
- *   ① 22 点后没人 @ 它 → `ev.wake` 为空 → 提醒钩子直接 return，**一晚上根本没人提醒它**；
- *      它那会儿的发言全是 pacing 的「主动接话」，那条路径跑不到提醒；
- *   ② 配额按群算，两个群各能发一条，可空间只有一个；
- *   ③ 它只读得到本群记忆 —— 「读不到一整天」不是 bug，是旧设计。
- *
- * 现在的结构：
- *   · **状态全局**（`qzone-state.json` 的 `days['YYYY-MM-DD']`），一天一条，跨重启保留；
- *   · **定时兜底**：到点（默认 22:30）还没写，就在「空间工作区」会话里推一次当日回顾；
- *   · **素材跨群**：material.js 把群聊留档 + 各群记忆摘要合成一篇 Markdown，私聊不进入公开素材；
- *   · **一个常驻会话**「空间工作区」：只放行 post/skip/status 三个工具，看得见、聊得着、有历史；
- *   · **能看自己的空间**：feed.js 用机器人自己的 cookie 读最近 N 天说说，避免天天一个调子。
- *
- * 三条红线（改之前先读）：
- *  ① **「不写」绝不能进空间**：skip 与 post 是两个工具，skip 一个字都不发；post 里还有正文防呆。
- *  ② **写盘只有一处**：withState()；读取侧永远不写。
- *  ③ **工作区会话只读空间、不碰聊天**：工具入口只放行三个空间工具
- *     （用内核的通用受限会话 markScope 登记，连 send_message 都调不到）。
+ * 空间日记共用全账号的当日额度。定时器只提醒，手动回顾使用受限会话及公开群聊素材。
+ * post_qzone 才能发布，skip_qzone 只记决定。未收到可靠回执时，查询可核对本地账本，
+ * 不代替模型再次发布。所有状态变更经 withState 持久化。
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { buildDailyMaterial, localDateOf } from './material.js'
-import { readOwnFeed } from './feed.js'
+import { readOwnFeed, postDigest } from './feed.js'
+import { sanitizeSensitive } from '../../kernel/format.js'
 import { createSourceAccess, isWithinRealDirectory } from '../file-transfer/sources.js'
 
 const STATE_FILE = 'qzone-state.json'
@@ -36,7 +17,7 @@ const DESK_TITLE = '空间工作区'
 const FEED_TTL_MS = 6 * 3600 * 1000
 
 /** 控制台计数用的运行时快照（schema 渲染早于 setup，拿不到 bot） */
-const RUNTIME = { dataDir: '', limit: 1, workspaceDir: '', nudge: '', ready: false }
+const RUNTIME = { dataDir: '', limit: 1, nudge: '', ready: false }
 
 const statePath = (dataDir) => path.join(String(dataDir || '.'), STATE_FILE)
 
@@ -44,16 +25,18 @@ function emptyState() {
   return { version: 2, days: {}, desk: {}, feed: null }
 }
 
-function readState(dataDir) {
+function readState(dataDir, strict = false) {
   try {
     const raw = JSON.parse(fs.readFileSync(statePath(dataDir), 'utf8'))
-    if (!raw || typeof raw !== 'object') return emptyState()
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+      || (raw.days != null && (typeof raw.days !== 'object' || Array.isArray(raw.days)))) throw new Error('状态格式错误')
     const st = emptyState()
     if (raw.days && typeof raw.days === 'object') st.days = raw.days
     if (raw.desk && typeof raw.desk === 'object') st.desk = raw.desk
     if (raw.feed && typeof raw.feed === 'object') st.feed = raw.feed
     return st
-  } catch {
+  } catch (error) {
+    if (strict && error?.code !== 'ENOENT') throw new Error('空间状态读取失败，已保留原文件并暂停写入')
     return emptyState()
   }
 }
@@ -85,7 +68,7 @@ function dayOf(all, date) {
   }
   const fresh = {
     date: d, posted: 0, chars: 0, images: 0, at: 0, text: '', source: '',
-    skipped: false, skipReason: '', decidedAt: 0, nudgedAt: 0, nudged2At: 0, attempts: 0, retryAt: 0,
+    skipped: false, skipReason: '', decidedAt: 0, nudgedAt: 0, nudged2At: 0, attempts: 0,
     sessionId: '', material: null,
   }
   all.days[d] = fresh
@@ -107,6 +90,7 @@ function consoleSummary() {
   if (!RUNTIME.ready) return '📔 今日已发 —/—（等插件首次装配）'
   const all = readState(RUNTIME.dataDir)
   const day = all.days[localDateOf(Date.now())]
+  if (day?.pendingPost) return '📔 上次发布结果待确认，请先核对空间'
   if (!day || !decided(day)) {
     return '📔 今日还没写' + (RUNTIME.nudge ? '（' + RUNTIME.nudge + ' 会提醒它一次）' : '')
   }
@@ -123,7 +107,8 @@ function recentLines(n) {
   const out = []
   for (const d of dates) {
     const x = all.days[d]
-    if (Number(x.posted) > 0) out.push('· ' + d + ' 写了：' + (String(x.text || '').slice(0, 40) || '(无摘要)'))
+    if (x.pendingPost) out.push('· ' + d + ' 发布结果待确认')
+    else if (Number(x.posted) > 0) out.push('· ' + d + ' 写了：' + (String(x.text || '').slice(0, 40) || '(无摘要)'))
     else if (x.skipped) out.push('· ' + d + ' 没写：' + (x.skipReason || '(未说原因)'))
     else out.push('· ' + d + ' 没决定（' + (x.nudgedAt ? '提醒过' : '未提醒') + '）')
   }
@@ -142,9 +127,9 @@ export default {
       get text() {
         return consoleSummary() + '\n\n'
           + '最近几天（新→旧）\n' + recentLines(7) + '\n\n'
-          + '给它一块自己的 QQ 空间当日记本：一天一条，写不写由它自己定。\n'
+          + '给它一块自己的 QQ 空间当日记本：每天的额度全账号共享，写不写由它自己定。\n'
           + '· 素材可汇总多个群聊，**不会读取私聊原文**。\n'
-          + '· 到点还没写，就在「空间工作区」会话里推一次当日回顾（提醒 ≠ 强制）。\n'
+          + '· 到点只按设置提醒。手动回顾才会进入「空间工作区」。\n'
           + '· 那个会话只放行 post_qzone / skip_qzone / qzone_status，碰不到聊天。\n'
           + '· 配图只接受本地绝对路径（表情包库、群友发来的图、生成图都可引用，只读不改）。'
       },
@@ -152,7 +137,7 @@ export default {
     enabled: {
       type: 'bool', default: true, group: '空间日记',
       label: '启用空间日记',
-      hint: '关掉后不会有定时回顾，也不能调发说说工具。',
+      hint: '关掉后停止定时提醒，禁止发布说说。',
     },
     nudgeHour: {
       type: 'int', default: 22, min: 0, max: 23, step: 1, group: '空间日记',
@@ -267,26 +252,28 @@ export default {
     const nb = () => bot.onebot || bot.napcat || {}
 
     RUNTIME.dataDir = dataDir
-    RUNTIME.workspaceDir = workspaceDir
-    RUNTIME.limit = Math.max(1, Number(cfg().dailyLimit) || 1)
+    RUNTIME.limit = limit()
     RUNTIME.nudge = nudgeLabel()
     RUNTIME.ready = true
 
     /** 读状态 → 改 → 写回。所有落盘都走这里（唯一写入口） */
-    function withState(mutator) {
-      const all = readState(dataDir)
+    function withState(mutator, requireSaved = false) {
+      const all = readState(dataDir, true)
       const out = mutator(all)
       prune(all, cfg().keepDays)
       const ok = writeState(dataDir, all)
+      if (!ok && requireSaved) throw new Error('空间状态无法保存，暂停发布')
       if (!ok) bot.log?.warn?.('[空间] 状态落盘失败：重启后可能重复计数')
       return out
     }
 
     const today = () => dayOf(readState(dataDir), localDateOf(Date.now()))
     // 额度属于同一个 QQ 账号；跨会话同时发布也必须串行检查和记账。失败不阻塞后续请求。
+    let pendingPosts = 0
     let postTail = Promise.resolve()
     const serialPost = (handler) => (args, exec) => {
-      const run = postTail.then(() => handler(args, exec))
+      pendingPosts++
+      const run = postTail.then(() => handler(args, exec)).finally(() => { pendingPosts-- })
       postTail = run.catch(() => {})
       return run
     }
@@ -315,6 +302,32 @@ export default {
       return { ok: true, path: real }
     }
 
+    // 工作区仅能核对状态，不扩展其工具权限或返回说说正文。核对不触发发布。
+    const verifyHint = '发布结果尚未确认。稍后用 qzone_status(verify=true) 核对，不要直接重发。'
+    function reconcile(day, res, checkedAt) {
+      const pending = day.pendingPost
+      if (!pending || pendingPosts || !res.ok) return 'unknown'
+      const since = Math.floor(pending.at / 1000) * 1000
+      const newer = res.items.filter(item => item.ts >= since)
+      const hit = newer.find(item => item.digest === pending.digest && item.pics === pending.pics)
+      // 先给空间留出同步时间。旧缓存、不完整列表、同一时段有其他内容都不能解锁。
+      if (!hit && (newer.length || checkedAt - pending.at < 60000 || !res.complete)) return 'unknown'
+      return withState(current => {
+        const d = dayOf(current, day.date)
+        if (d.pendingPost?.at !== pending.at || d.pendingPost?.digest !== pending.digest) return 'unknown'
+        if (hit) {
+          d.posted++
+          d.at = d.decidedAt = hit.ts
+          d.text = hit.text.slice(0, 120)
+          d.chars = pending.chars
+          d.images = hit.pics
+        }
+        delete d.pendingPost
+        current.feed = null
+        return hit ? 'published' : 'not_found'
+      }, true)
+    }
+
     // ── 工具 ①：写说说 ──────────────────────────────────────
     bot.registerTool('post_qzone', {
       description: '把一条说说发到自己的 QQ 空间，按全账号的每日配置额度计数（不是每个群各一份），余量可用 qzone_status 确认。'
@@ -340,10 +353,13 @@ export default {
         if (cfg().deskDryRun === true) {
           return { ok: false, reason: '现在是演练模式（控制台「空间日记」里关掉它才能真的发出去）' }
         }
-        const day = today()
+        const day = dayOf(readState(dataDir, true), localDateOf(Date.now()))
         const turn = bot.currentTurn?.()
         const free = bot.shared?.freeTime?.active(turn) === true
         if (exec?.signal?.aborted || turn?._finished || (turn?.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次空间发布已取消' }
+        if (day.pendingPost) {
+          return { ok: false, uncertain: true, reason: verifyHint }
+        }
         const cap = currentLimit(turn)
         if (free && cap <= 0) return { ok: false, blocked: true, reason: '自由时间中的空间发布已关闭' }
         if (day.posted >= cap) {
@@ -377,11 +393,28 @@ export default {
           const budget = bot.shared.freeTime.claim(turn, 'qzone')
           if (!budget.ok) return budget
         }
-        const res = await adapter.sendQzoneMsg({ content: body, images: paths })
-        if (!res?.ok) return { ok: false, reason: res?.msg || '发说说失败' }
+        // 先占用本次发布。超时、进程退出、确认后落盘失败都不能把未知结果当作未发送。
+        const pending = { at: Date.now(), chars: body.length, pics: paths.length, digest: postDigest(sanitizeSensitive(body).text) }
+        const date = localDateOf(pending.at)
+        withState(all => {
+          dayOf(all, date).pendingPost = pending
+          all.feed = null
+        }, true)
+        let res
+        try { res = await adapter.sendQzoneMsg({ content: body, images: paths }) }
+        catch { res = { ok: false, uncertain: true } }
+        if (!res?.ok) {
+          if (res?.rejected === true) {
+            withState(all => { delete dayOf(all, date).pendingPost })
+            return { ok: false, reason: res.msg || '协议端明确拒绝发布' }
+          }
+          return { ok: false, uncertain: true, reason: verifyHint }
+        }
 
         withState((all) => {
-          const d = dayOf(all, localDateOf(Date.now()))
+          const d = dayOf(all, date)
+          delete d.pendingPost
+          all.feed = null
           d.posted += 1
           d.chars = body.length
           d.images = paths.length
@@ -461,15 +494,20 @@ export default {
           : Number(args.days)
         const days = Number.isFinite(want) && want >= 0 ? Math.min(180, Math.floor(want)) : def
         if (cfg().enabled === false) return { ok: false, reason: '空间日记未启用（控制台「空间日记」里打开）' }
-        const res = days <= 0
-          ? await readOwnFeed({ onebot: nb(), days: 180, log: bot.log })
+        const day = dayOf(all, localDateOf(Date.now()))
+        const pending = day.pendingPost
+        const checkedAt = Date.now()
+        const res = pending || days <= 0
+          ? await readOwnFeed({ onebot: nb(), days: days || 180, log: bot.log })
           : await feedItems(all, { days })
         if (!res.ok) {
           // 读不到时不假装读过：把原因原样给它，让它如实跟主人说
           return { ok: false, reason: res.reason || '读不到自己的说说', items: [] }
         }
+        const confirmation = pending && reconcile(day, res, checkedAt)
         return {
           ok: true,
+          ...(pending ? { confirmation } : {}),
           days: days > 0 ? days : '不限',
           count: res.items.length,
           items: res.items.slice(0, 40).map((it) => ({
@@ -478,7 +516,7 @@ export default {
             text: it.text || '(无正文)',
             pics: it.pics || 0,
           })),
-          note: res.items.length ? '' : '这段时间里没写过东西',
+          note: confirmation === 'unknown' ? verifyHint : res.items.length ? '' : '暂时未查到这段时间里的说说',
         }
       },
     })
@@ -489,10 +527,16 @@ export default {
         + '在任何会话里都能调；想确认「今天我是不是已经写过了」就用它。',
       parameters: {
         target: { type: 'string', description: '可留空' },
+        verify: { type: 'boolean', description: '仅在发布结果未知时填 true，实时核对一次，不会发帖。' },
       },
-      async execute() {
-        const all = readState(dataDir)
-        const d = dayOf(all, localDateOf(Date.now()))
+      async execute(args = {}) {
+        let d = dayOf(readState(dataDir, true), localDateOf(Date.now()))
+        let confirmation
+        if (args.verify === true && d.pendingPost && !pendingPosts && cfg().enabled !== false) {
+          const checkedAt = Date.now()
+          confirmation = reconcile(d, await readOwnFeed({ onebot: nb(), days: 2, log: bot.log }), checkedAt)
+          d = today()
+        }
         const cap = currentLimit(bot.currentTurn?.())
         return {
           ok: true,
@@ -500,7 +544,9 @@ export default {
           date: d.date,
           used: d.posted,
           limit: cap,
-          remaining: Math.max(0, cap - d.posted),
+          remaining: d.pendingPost ? 0 : Math.max(0, cap - d.posted),
+          ...(confirmation ? { confirmation } : {}),
+          ...(d.pendingPost ? { unconfirmed: true, note: verifyHint } : {}),
           skippedToday: d.skipped === true,
           skipReason: masterPrivate(bot.currentTurn?.()) ? (d.skipReason || '') : '',
           decided: decided(d),
@@ -579,7 +625,8 @@ export default {
         return { ok: Boolean(cached.ok), items: cached.items, reason: cached.reason || '' }
       }
       const res = await readOwnFeed({ onebot: nb(), days, log: bot.log })
-      withState((s) => { s.feed = { at: Date.now(), ok: Boolean(res.ok), items: res.items, reason: res.reason || '' } })
+      withState((s) => { s.feed = { at: Date.now(), ok: Boolean(res.ok),
+        items: res.items.map(({ digest, ...row }) => row), reason: res.reason || '' } })
       return res
     }
 
@@ -614,7 +661,7 @@ export default {
       return parts.join('\n')
     }
 
-    /** 到点兜底：一天最多试 5 次，失败 20 分钟后重试 */
+    /** 仅手动启动回顾。到点提醒不会自动发起模型调用。 */
     async function runDesk(reason, opts = {}) {
       const onlyChatKey = String(opts.onlyChatKey || '').trim()
       if (deskRunning) return { skipped: 'running' }
@@ -663,24 +710,23 @@ export default {
         const r = await promptAndWait(sessionId, prompt, 12 * 60000)
         // 假警报防护：模型偶发「先说一句、下一步才调工具」，turn/end 到落库之间有几百毫秒到十几秒，
         // 直接判「没做决定」会在日志里留下误导性 WARN。给 20 秒缓冲再判一次。
-        if (!decided(today())) await new Promise((resolve) => { const t = setTimeout(resolve, 20000); t.unref?.() })
+        const result = today()
+        if (!decided(result) && !result.pendingPost) await new Promise((resolve) => { const t = setTimeout(resolve, 20000); t.unref?.() })
         if (cfg().deskDryRun === true) {
-          withState((s) => { dayOf(s, localDateOf(Date.now())).retryAt = Date.now() + 12 * 3600 * 1000 })
           bot.log?.info?.('[空间] 演练结束（没有发出去）；去看「' + DESK_TITLE + '」会话里它怎么写的')
           return { ok: true, dryRun: true }
         }
         const after = today()
+        if (after.pendingPost) return { ok: false, uncertain: true, reason: verifyHint }
         if (decided(after)) {
           bot.log?.info?.('[空间] 当日回顾结束：' + (Number(after.posted) > 0
             ? '写了 ' + after.chars + ' 字'
             : '决定不写（' + (after.skipReason || '未说原因') + '）'))
           return { ok: true, decided: true }
         }
-        withState((s) => { dayOf(s, localDateOf(Date.now())).retryAt = Date.now() + 20 * 60000 })
-        bot.log?.warn?.('[空间] 回顾结束但它没做决定（' + (r.timeout ? '超时' : '只回了话没调工具') + '），20 分钟后再问')
+        bot.log?.warn?.('[空间] 回顾结束但它没做决定（' + (r.timeout ? '超时' : '只回了话没调工具') + '）')
         return { ok: false, reason: 'undecided' }
       } catch (e) {
-        withState((s) => { dayOf(s, localDateOf(Date.now())).retryAt = Date.now() + 20 * 60000 })
         bot.log?.warn?.('[空间] 当日回顾失败：' + (e?.message || e))
         return { ok: false, reason: String(e?.message || e) }
       } finally {
@@ -688,7 +734,7 @@ export default {
       }
     }
 
-    // ── 定时器：到点兜底（不依赖有人说话，这是旧版最大的坑） ────
+    // 每日两次提醒共用落盘记录。
     const currentMinutes = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes() }
     const nudgeMinutes = () => {
       const h = Math.max(0, Math.min(23, Number(cfg().nudgeHour) || 0))
@@ -697,24 +743,12 @@ export default {
       return h * 60 + m
     }
 
-    /**
-     * 到点提醒（2026-10-30 改语义：**只提醒，不自动写**）。
-     *
-     * 用户要的是「它自己决定什么时候写」，不是「到点被塞着写」。所以这里只：
-     *   ① 到 nudgeHour:nudgeMinute 往**发起会话**（私聊/群）说一句话；
-     *   ② 如果它还是没决定，再等 nudgeHour2 分钟说第二句；
-     *   ③ 说完就完 —— 不催第三次，也不自动 runDesk。
-     *
-     * 真写还是走 runDesk（它自己在空间工作区里调 post_qzone），那条路没变。
-     * 提醒的记录落在当日状态里（nudgedAt / nudged2At），重启不会重复提醒。
-     */
     async function tick() {
       if (cfg().enabled === false) return
       const start = nudgeMinutes()
       if (!start || currentMinutes() < start) return
       const d = today()
-      if (decided(d)) return
-      if (deskRunning) return
+      if (deskRunning || decided(d) || d.pendingPost) return
       // 演练模式下不推（否则每小时都可能往私聊塞一句）
       const dry = cfg().deskDryRun === true
 
@@ -734,7 +768,7 @@ export default {
         bot.log?.info?.('[空间] 演练模式：到点了，但不推提醒（第 ' + round + ' 次）')
         return
       }
-      // 在哪说话：优先发到配置里的提醒会话（默认主人私聊）；没有就只记日志
+      // 仅向明确配置的会话发送提醒。
       const to = String(cfg().nudgeTo || '').trim()
       const line = round === 1
         ? '今天快过完了，要不要记点什么到空间？（不写也完全没关系，明天照常）'
@@ -744,16 +778,12 @@ export default {
       try { await bot.deliver(to, line) } catch (e) { bot.log?.warn?.('[空间] 提醒发送失败: ' + (e?.message || e)) }
     }
 
-    const timer = setInterval(() => { tick().catch(() => {}) }, 60 * 1000)
+    const checkReminder = () => tick().catch(() => bot.log?.warn?.('[空间] 提醒检查失败，请核对本地状态文件'))
+    const timer = setInterval(checkReminder, 60000)
+    const boot = setTimeout(checkReminder, 90000)
     timer.unref?.()
-    bot.onDispose?.(() => clearInterval(timer))
-    // 开机那次 tick 原来把异常整个吞了（catch(() => {})）：
-    // 主循环里有 catch，这里再吞一次 = 开机那一次失败永远查不到原因。
-    const boot = setTimeout(() => {
-      tick().catch((e) => bot.log?.warn?.('[空间] 开机检查失败（不影响聊天）: ' + (e?.message || e)))
-    }, 90 * 1000)
     boot.unref?.()
-    bot.onDispose?.(() => clearTimeout(boot))
+    bot.onDispose?.(() => { clearInterval(timer); clearTimeout(boot) })
     // 老内核没有 bot.onDispose（2026-10 之前的副本）：用进程级槽兜底，
     // 否则控制台每改一次配置热重载插件，就多叠一个 60s 定时器。
     const slot = Symbol.for('dsh.onebot.qzone.timers')
@@ -812,6 +842,7 @@ export default {
       }
       withState((s) => {
         const x = dayOf(s, localDateOf(Date.now()))
+        delete x.pendingPost
         x.posted = 0
         x.chars = 0
         x.images = 0
@@ -824,7 +855,6 @@ export default {
         x.nudgedAt = 0
         x.nudged2At = 0
         x.attempts = 0
-        x.retryAt = 0
       })
       bot.log?.info?.('[空间] 主人重置了今天的额度')
       return { ok: true, message: '今日额度已重置（今天还能再写一条）' }
@@ -837,6 +867,7 @@ export default {
     }
 
     bot.shared.qzoneDesk = {
+      running: () => deskRunning || pendingPosts > 0,
       runNow: (note) => runDesk(String(note || '手动触发')),
       status: () => {
         const all = readState(dataDir)

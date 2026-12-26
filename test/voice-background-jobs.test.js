@@ -174,3 +174,29 @@ test('自由时间同一任务重复请求被去重且不多扣额度', async t 
   const next = await h.ctx.dispatchTool('mcp__qq__sing', { song: '第三首歌' }, execution)
   assert.equal(next.accepted, true, '重复请求不应吃掉第二次自由时间额度')
 })
+
+test('语音合成轮询随本轮中止，不再等待或转码投递', async t => {
+  const h = await bootKernel({ config: { pluginConfig: {
+    voice: { remoteUrl: 'http://pc.example.invalid', ttsEnabled: true, ttsPerTurn: 1 } } } })
+  t.after(() => h.dispose())
+  const ctl = new AbortController()
+  const session = { id: 'synthetic-tts' }
+  h.kernel.turnBySession.set(session.id, { chatKey: 'private:' + ADMIN_QQ, sessionId: session.id })
+  const seen = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const route = new URL(url).pathname
+    seen.push(route)
+    if (route === '/health') return json({ ok: true })
+    if (route === '/tts') return json({ ok: true, job: 'tts-job' })
+    if (route === '/job/tts-job') {
+      ctl.abort()
+      if (!init.signal.aborted) return json({ state: 'failed' })
+      throw init.signal.reason
+    }
+    throw Error('不应继续')
+  })
+  const result = await h.ctx.dispatchTool('mcp__qq__speak', { text: '测试' }, { agent: { session }, signal: ctl.signal })
+  assert.equal(result.cancelled, true)
+  assert.deepEqual(seen, ['/health', '/tts', '/job/tts-job'])
+  assert.equal(h.sent.length, 0)
+})

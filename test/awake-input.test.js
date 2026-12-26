@@ -123,7 +123,9 @@ test('持续记忆同版只展示记账一次，投递失败不消耗展示状�
   const ordinary = event(9, 'Godot 项目')
   await pipeline.prepare(ordinary)
   assert.match(ordinary.hint.join('\n'), /Godot/)
-  assert.equal(store.get(memory.id).reinforceCount, 2, '普通回合仍按当前消息记账')
+  assert.equal(store.get(memory.id).reinforceCount, 1, '准备时不提前强化')
+  for (const effect of ordinary._scratch.onConsumed) effect()
+  assert.equal(store.get(memory.id).reinforceCount, 2, '普通回合消费后按当前消息记账')
   const seed = ordinary._scratch.turnExtras
   const seeded = beginAwakeInputState({ shown: new Map(seed.awakeRecallShown), reinforced: new Set(seed.awakeRecallReinforced) })
   assert.deepEqual((await prepare(seeded)).hint, [], '开启首轮已经提供的记忆不在首批增量重复注入')

@@ -74,3 +74,42 @@ test('文件群聊须引用加原生@，私聊仅须引用，协议须证明同�
     })
   }
 })
+
+test('跨群及不明引用不能带入正文、图片或转发，缺群号只采信同群历史的原消息', async () => {
+  const { appendQuotedMessage } = await import('../kernel/quoted-message.js')
+  for (const mode of ['cross', 'unknown', 'same', 'fallback', 'idMismatch', 'privateSelf', 'foreignPeer']) {
+    const isGroup = !['privateSelf', 'foreignPeer'].includes(mode)
+    const ev = { isGroup, groupId: isGroup ? GROUP_ID : null, replyToId: -47, sender: { qq: MEMBER_QQ }, images: [], _scratch: {} }
+    const onebot = { selfId: 999999,
+      msgById: async () => ({ message_id: mode === 'idMismatch' ? 55 : -47,
+        message_type: isGroup ? 'group' : 'private',
+        group_id: mode === 'cross' ? GROUP_ID + 1 : ['same', 'idMismatch'].includes(mode) ? GROUP_ID : undefined,
+        sender: { user_id: 999999 }, target_id: mode === 'foreignPeer' ? ADMIN_QQ : MEMBER_QQ,
+        message: [{ type: 'text', data: { text: '反查正文' } }, { type: 'image', data: { file: 'fixture.png' } },
+          { type: 'forward', data: { id: 'fixture' } }] }),
+      groupHistory: async () => mode === 'unknown' ? [] : [{ message_id: -47, message: '本群已核实' }],
+    }
+    await appendQuotedMessage(ev, { onebot })
+    const allowed = ['same', 'privateSelf'].includes(mode)
+    assert.equal(ev.images.length, Number(allowed))
+    assert.equal(ev._scratch.replyForwards?.length || 0, Number(allowed))
+    assert.equal(Boolean(ev._scratch.quoteText?.includes('反查正文')), allowed)
+    assert.equal(Boolean(ev._scratch.quoteText?.includes('本群已核实')), mode === 'fallback')
+  }
+})
+
+test('私聊引用本机消息缺收件人时，只能由近期已确认回执补足归属，不能覆盖协议明确给出的目标', async () => {
+  const { OneBotAdapter } = await import('../kernel/onebot-adapter.js')
+  const { loadQuotedMessage } = await import('../kernel/quoted-message.js')
+  const bot = new OneBotAdapter({ selfId: 999999, httpUrl: 'http://localhost' })
+  const msg = { message_type: 'private', message_id: -32, sender: { user_id: bot.selfId }, message: '本机消息' }
+  bot._post = async action => ({ status: 200, data: { status: 'ok', retcode: 0,
+    data: action === 'get_msg' ? msg : { message_id: -32 } } })
+  const lookup = qq => loadQuotedMessage({ sender: { qq }, isGroup: false, replyToId: -32 }, bot)
+  assert.equal(await lookup(MEMBER_QQ), null)
+  await bot.sendMessage('private:' + MEMBER_QQ, msg.message)
+  assert.equal((await lookup(MEMBER_QQ)).message, msg.message)
+  assert.equal(await lookup(ADMIN_QQ), null)
+  msg.target_id = ADMIN_QQ
+  assert.equal(await lookup(MEMBER_QQ), null)
+})

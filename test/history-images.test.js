@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import { loadIncomingImages } from '../kernel/incoming-images.js'
 import { bootKernel, emitRaw, groupAtEvent, privateEvent, GROUP_ID } from './helpers.mjs'
 
 const STILL = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c00000000010001000002024401003b', 'hex')
@@ -87,6 +88,32 @@ test('群聊与主动接话均读取历史GIF并保留发送者，同图多发�
   }
 })
 
+test('历史取图共用截止时间，慢缓存或慢回源不拖住当前图，也不会迟到追加', async t => {
+  for (const mode of ['缓存预取', '协议回源']) await t.test(mode, async st => {
+    st.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+    const gate = Promise.withResolvers(), started = Promise.withResolvers()
+    const ev = { isGroup: true, chatKey: 'group:20001', groupId: 20001,
+      imageParts: [{ data: '当前图' }], imagePaths: ['当前图'], hint: [], _scratch: {} }
+    let reads = 0, late = 0
+    const work = loadIncomingImages(ev, { images: [{ file: 'fixture-id' }, { file: 'fixture-other' }],
+      cache: mode === '缓存预取' ? { load: async () => { reads++; started.resolve(); await gate.promise; return { bytes: PNG } } } : null,
+      onebot: { getFile: async () => { reads++; started.resolve(); await gate.promise; return null }, getFileUrl: async () => { late++ } },
+      log: { warn() {} }, history: { maxMedia: 2, maxFrames: 4 }, limits: { totalMs: 10000 } })
+    await started.promise
+    st.mock.timers.tick(10000)
+    const result = await work
+    assert.equal(result.skipped, 2)
+    assert.equal(result.frames, 0)
+    assert.match(ev.hint.join(''), /超时/)
+    gate.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 1)
+    assert.equal(late, 0)
+    assert.deepEqual(ev.imageParts, [{ data: '当前图' }])
+    assert.deepEqual(ev.imagePaths, ['当前图'])
+  })
+})
+
 test('当前图片优先，关闭历史开关不附图；未唤醒群图后台缓存，群聊和私聊重发仍送模型', async (t) => {
   const f = await fixture(t)
   const h = await bootKernel({ config: { pacing: { merge: { enabled: false } }, pluginConfig: {
@@ -135,4 +162,38 @@ test('关闭单群历史看图不影响当前图片和另一群历史图片', as
   assert.equal(attachments[0][0].name, 'qq-image')
   assert.equal(attachments[1].length, 1)
   assert.match(attachments[1][0].name, /^qq-history:/)
+})
+
+test('视频已有画面仍接收当前图和明确引用，超限先移除历史，不因网络异常二次提交', async t => {
+  const h = await bootKernel()
+  t.after(() => h.dispose())
+  const ev = { chatKey: 'group:' + GROUP_ID, sender: { qq: 1 }, messageId: 13, time: Date.now(),
+    images: [{ file: 'a.png' }, { file: 'b.png', _mediaSource: { messageId: 12 } }],
+    imagePaths: [], imageParts: [{ name: 'video-frame@1s', mediaType: 'image/png', data: 'AAAA' }], hint: [], _scratch: {} }
+  let n = 0
+  await loadIncomingImages(ev, { cache: { load: async () => ({ bytes: PNG }) },
+    tmp: { file: () => path.join(h.dataDir, 'fixture-' + n++ + '.png') } })
+  assert.deepEqual(ev.imageParts.map(p => p.sourceMessageId ?? null), [null, 13, '12'])
+  const parts = [...ev.imageParts, { ...ev.imageParts[1], name: 'qq-history:H1' }]
+  for (const mode of ['size', 'network', 'unsupported', 'secondFailure', 'mixedLimit']) {
+    const attempts = []
+    h.ctx.setPromptHandler(req => {
+      attempts.push(req)
+      if (attempts.length === 1) throw Error(mode === 'network' ? 'ECONNRESET'
+        : mode === 'unsupported' ? 'MODEL_DOES_NOT_SUPPORT_IMAGES' : 'TOO_MANY_IMAGES')
+      if (mode === 'secondFailure') throw Error('ECONNRESET')
+      if (mode === 'mixedLimit' && attempts.length === 2) throw Error('TOO_MANY_IMAGES')
+    })
+    const work = h.kernel.dsh.prompt('sid', '请对比', parts, { mode: 'steer', requestId: 'fixture' })
+    if (mode === 'network' || mode === 'secondFailure') await assert.rejects(work, /ECONNRESET/)
+    else await work
+    assert.deepEqual(attempts.map(req => req.content.filter(p => p.type === 'image').length),
+      mode === 'network' ? [4] : mode === 'unsupported' ? [4, 0] : mode === 'mixedLimit' ? [4, 3, 2] : [4, 3])
+    assert.ok(attempts.every(req => req.requestId === 'fixture' && req.mode === 'steer'))
+    if (mode === 'size') assert.match(attempts[1].content[0].text, /历史画面未送达/)
+    if (mode === 'mixedLimit') {
+      assert.match(attempts[2].content[0].text, /视频画面未送达/)
+      assert.deepEqual(attempts[2].content.filter(p => p.type === 'image').map(p => p.name), ['qq-image', 'qq-image'])
+    }
+  }
 })

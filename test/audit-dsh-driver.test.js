@@ -95,7 +95,10 @@ test('观看补查最多两次，等待结果后才能提交；普通聊天及�
     assert.equal(report.ok, true)
     await assert.rejects(h.ctx.dispatchTool('web_search', {}, execution), /观看已结束/)
   })
-  const result = await h.kernel.shared.videoWanderRunNow('组件验证')
+  const watching = h.kernel.shared.videoWanderRunNow('组件验证')
+  assert.equal(h.kernel.workCounts().processing, 1, '独立观看也必须阻止空闲误判')
+  const result = await watching
+  assert.equal(h.kernel.workCounts().processing, 0)
   assert.equal(result.sent, true)
   assert.equal(searches, 2, '第三次补查不能真正执行')
   assert.equal(concluded, 1)

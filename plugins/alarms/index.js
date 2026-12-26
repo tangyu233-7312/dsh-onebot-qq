@@ -57,7 +57,7 @@ export default {
       out.noForward = true
       out.replyTo = null
       out.autoQuote = false
-      if (service.settings().mention && out.target.startsWith('group:') && Number(turn.alarmOwnerQq) > 0) {
+      if (service.needsMention(turn)) {
         out.ats = [...new Set([...(out.ats || []), Number(turn.alarmOwnerQq)])]
         out.mode = 'at'
       }

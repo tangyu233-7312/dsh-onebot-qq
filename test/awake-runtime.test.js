@@ -129,7 +129,7 @@ test('主人私聊或原生引用机器人也能中止本活动的自主观看',
       consume(h, req, true)
       h.agent.session.id = req.sessionId
     } else {
-      h.kernel.onebot.msgById = async id => ({ message_id: id, sender: { user_id: h.kernel.onebot.selfId }, message: '在这里' })
+      h.kernel.onebot.msgById = async id => ({ group_id: GROUP_ID, message_id: id, sender: { user_id: h.kernel.onebot.selfId }, message: '在这里' })
     }
     assert.equal((await h.call('start_awake')).ok, true)
     let active
@@ -180,7 +180,7 @@ test('自由时间两人引用同一条只反查并展示一次，下一批重�
   let calls = 0
   h.kernel.onebot.msgById = async () => {
     calls++
-    return { sender: { user_id: h.kernel.onebot.selfId }, message: '共同引用的正文' }
+    return { group_id: GROUP_ID, sender: { user_id: h.kernel.onebot.selfId }, message: '共同引用的正文' }
   }
   step(h, 1)
   await emitRaw(h.kernel, groupAtEvent({ at: false, messageId: 941, replyTo: 711, text: '问题甲' }))

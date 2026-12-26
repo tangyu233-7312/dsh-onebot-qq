@@ -141,12 +141,12 @@ test('媒体协议声称成功但缺ID仍走一次失败回调，不留成功档
   assert.deepEqual([before, sends, failed, after], [1, 1, 1, 0])
 })
 
-async function mediaAlarm(t, tag) {
+async function mediaAlarm(t, tag, mentionRequester = false) {
   const dataDir = tmpDir('alarm-media-edge'), now = Date.now()
   const row = { id: 'alarm-media-' + tag, chatKey: chat, ownerQq: String(ADMIN_QQ), note: '媒体提醒', dueAt: now - 20,
     status: 'scheduled', version: 1, depth: 0, createdAt: now, updatedAt: now }
   writeJsonFileSync(path.join(dataDir, 'state', 'alarms.json'), { version: 1, alarms: [row] })
-  const h = await bootKernel({ dataDir, config: { pacing: splitConfig } })
+  const h = await bootKernel({ dataDir, config: { pacing: splitConfig, pluginConfig: { alarms: { mentionRequester } } } })
   t.after(() => { h.dispose(); fs.rmSync(dataDir, { recursive: true, force: true }) })
   h.kernel.onebot.health = () => ({ linked: true, qqLoggedIn: true })
   await h.kernel.shared.alarms.tick()
@@ -192,5 +192,17 @@ test('真实内核媒体在途期间第二个并发出站不能越过持久占�
   assert.equal(sends, 1)
   release(102)
   await first
+  assert.equal(h.kernel.shared.alarms.snapshot()[0].status, 'fired')
+})
+
+test('默认群闹钟不会让无提及语音提前消耗唯一提醒，仍允许文字完整提醒', async t => {
+  const h = await mediaAlarm(t, 'mention', true)
+  const exec = { agent: { session: { id: h.tc.sessionId } } }
+  await assert.rejects(h.ctx.dispatchTool('mcp__qq__speak', { text: '喝水' }, exec), /send_message/)
+  await assert.rejects(h.kernel.sendMedia(chat, '[CQ:record,file=unused]', '', { turnCtx: h.tc }), /原生提及/)
+  assert.equal(h.sent.length, 0)
+  await h.ctx.dispatchTool('mcp__qq__send_message', { target: chat, text: reminder }, exec)
+  assert.equal(h.sent.length, 1)
+  assert.ok(h.sent[0].wire.includes('[CQ:at,qq=' + ADMIN_QQ + ']'))
   assert.equal(h.kernel.shared.alarms.snapshot()[0].status, 'fired')
 })

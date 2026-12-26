@@ -23,9 +23,14 @@ export function createPersonaRefresh({ currentName, interval, prompt }) {
     }
   }
 
-  function required(sessionId) {
+  function required(sessionId, turn) {
     const state = sessions.get(String(sessionId || ''))
-    return !!state && (state.name !== currentName() || state.required || state.replies >= every())
+    if (!state) return false
+    if (state.name !== currentName()) return true
+    // 周期门槛在本轮刚送达时跨过，允许此轮把剩下的事情做完。
+    // 已提示重读的输入、新人设、下一轮和自由活动仍按正常门禁处理。
+    if (turn?._effects && !turn.awakeEpoch && !turn._personaHinted && state.dueTurn?.deref() === turn._effects) return false
+    return state.required || state.replies >= every()
   }
 
   function markRead(sessionId, name) {
@@ -34,6 +39,7 @@ export function createPersonaRefresh({ currentName, interval, prompt }) {
     state.name = name || currentName()
     state.replies = 0
     state.required = false
+    delete state.dueTurn
   }
 
   function onDelivered(rec) {
@@ -49,11 +55,16 @@ export function createPersonaRefresh({ currentName, interval, prompt }) {
       counted.add(key)
       while (counted.size > 256) counted.delete(counted.values().next().value)
     } else {
-      if (turn._personaRefreshCounted) return
-      turn._personaRefreshCounted = true
+      const owner = turn._effects || turn
+      if (owner._personaRefreshCounted) return
+      owner._personaRefreshCounted = true
     }
     state.replies += 1
-    if (state.replies >= every()) state.required = true
+    if (!state.required && state.replies >= every()) {
+      state.required = true
+      // 不能让等待下次重读的会话保留整轮搜索缓存。
+      if (!turn.awakeEpoch && turn._effects) state.dueTurn = new WeakRef(turn._effects)
+    }
   }
 
   return { prepareSession, required, markRead, onDelivered }

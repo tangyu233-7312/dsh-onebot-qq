@@ -96,3 +96,29 @@ test('私聊主动轮：旧全账号额度状态不会挡住冷场唤醒或产�
   assert.ok(!env.kernel.plugins.some(p => p.id === 'self-continuity'))
   assert.equal(env.sent.length, 0)
 })
+
+test('同轮达到重读周期允许继续，下一轮保留门禁，既不预塞正文也不重复读取', async t => {
+  const h = await bootKernel({ simulatePersonaRead: false, config: {
+    pluginConfig: { 'persona-version': { personaRefreshEveryTurns: 2 } },
+    pacing: { merge: { enabled: false }, reply: { enabled: false } } } })
+  t.after(() => h.dispose())
+  const target = 'private:10001'
+  for (let i = 0; i < 3; i++) {
+    await emitRaw(h.kernel, privateEvent({ text: '测试' + i, messageId: 7001 + i }))
+    const req = h.ctx._prompts.at(-1)
+    const session = { id: req.sessionId }
+    const call = (name, args = {}) => h.ctx.dispatchTool('mcp__qq__' + name, args, { agent: { session } })
+    h.ctx.emit('session/event', session, { type: 'turn/start' })
+    h.ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+    if (i !== 1) {
+      await assert.rejects(call('get_current_time'), /先调用 read_persona/)
+      const body = (await call('read_persona')).text
+      assert.ok(body && !req.content[0].text.includes(body))
+      assert.equal((await call('read_persona')).alreadyRead, true)
+    }
+    await call('send_message', { target, text: '我看看' })
+    assert.equal((await call('get_current_time')).ok, true)
+    await call('send_message', { target, text: '看完了' })
+    h.ctx.emit('session/event', session, { type: 'turn/end' })
+  }
+})

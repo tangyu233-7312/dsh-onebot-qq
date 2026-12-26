@@ -80,6 +80,11 @@ const atEv = (over = {}) => ({
   ...over,
 })
 
+async function inbound(handlers, ev) {
+  await handlers['passive-tap'](ev)
+  await handlers['before-turn'](ev)
+}
+
 /** 打桩 fetch：返回两帧假图（避免真连侧车） */
 function stubFetch(t) {
   const calls = []
@@ -101,7 +106,7 @@ test('先发视频、再单独 @它：第二条消息能接住第一条的视频
   await handlers['passive-tap'](videoEv())
   // 第二条：只有 @ 和文字，没有视频段
   const ev2 = atEv()
-  await handlers['before-turn'](ev2)
+  await inbound(handlers, ev2)
   assert.equal(calls.length, 1, '应该真的去问侧车了（说明接住了上一条的视频）')
   assert.match(String(calls[0].body), /multimedia\.nt\.qq\.com\.cn/, '请求里应带上那条视频的地址')
 })
@@ -110,9 +115,9 @@ test('接住一次就用掉：再 @ 一次不会又翻出同一个视频', async
   const calls = stubFetch(t)
   const { handlers } = setup()
   await handlers['passive-tap'](videoEv())
-  await handlers['before-turn'](atEv())
+  await inbound(handlers, atEv())
   assert.equal(calls.length, 1)
-  await handlers['before-turn'](atEv({ messageId: 102 }))
+  await inbound(handlers, atEv({ messageId: 102 }))
   assert.equal(calls.length, 1, '第二次不该再用同一个视频')
 })
 
@@ -120,9 +125,9 @@ test('超过 recentVideoSec 就不认了（窗口可配）', async (t) => {
   const calls = stubFetch(t)
   const s2 = setup({ recentVideoSec: 1 })
   await s2.handlers['passive-tap'](videoEv())
-  const sc = s2.bot.state.get('group:20001')._scratch
-  sc['video-read:lastSeg'].at = Date.now() - 5000   // 拨到 5 秒前，超过 1 秒窗口
-  await s2.handlers['before-turn'](atEv())
+  const future = Date.now() + 5000
+  t.mock.method(Date, 'now', () => future)
+  await inbound(s2.handlers, atEv())
   assert.equal(calls.length, 0, '过期就不该用')
 })
 
@@ -130,7 +135,7 @@ test('recentVideoSec=0：关掉这条来路，回到「只认同一条消息 / �
   const calls = stubFetch(t)
   const { handlers } = setup({ recentVideoSec: 0 })
   await handlers['passive-tap'](videoEv())
-  await handlers['before-turn'](atEv())
+  await inbound(handlers, atEv())
   assert.equal(calls.length, 0, '关掉后不该接住上一条的视频')
 })
 
@@ -191,4 +196,33 @@ test('内核没留原始段、也没有 msgById：不炸，只是看不到', asy
   const ev = atEv({ replyToId: 1000 })   // chatKey 上没有 recent 记录
   await handlers['before-turn'](ev)
   assert.equal(calls.length, 0)
+})
+
+test('同群另一人插话不会抢走视频，已随本条处理的视频不在下次重复抽帧', async t => {
+  const calls = stubFetch(t)
+  const { handlers } = setup()
+  await handlers['passive-tap'](videoEv())
+  await inbound(handlers, atEv({ text: '几点了', sender: { qq: 10002 } }))
+  assert.equal(calls.length, 0)
+  await inbound(handlers, atEv())
+  assert.equal(calls.length, 1)
+  const current = videoEv({ messageId: 103, wake: { kind: 'at' } })
+  await handlers['passive-tap'](current)
+  await handlers['before-turn'](current)
+  await inbound(handlers, atEv({ messageId: 104 }))
+  assert.equal(calls.length, 2)
+})
+
+test('同人合批只接入站前已有的视频，裸 BV 号与当前图片各自优先', async t => {
+  const calls = stubFetch(t)
+  const { handlers } = setup()
+  const earlier = atEv({ messageId: 97 })
+  await handlers['passive-tap'](earlier)
+  await handlers['passive-tap'](videoEv())
+  await handlers['before-turn'](earlier)
+  await inbound(handlers, atEv({ text: 'BV1GJ411x7h7' }))
+  await inbound(handlers, atEv({ images: [{ file: 'fixture.png' }] }))
+  assert.equal(calls.length, 0)
+  await inbound(handlers, atEv({ messageId: 104 }))
+  assert.equal(calls.length, 1)
 })

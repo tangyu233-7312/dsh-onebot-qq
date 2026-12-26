@@ -37,7 +37,7 @@ import { CONTRACT_VERSION, STAGES, createEvent, createTurnContext, isMasterPriva
 import {
   normalizeEvent, parseKeywordLines,
 } from './kernel/format.js'
-import { appendQuotedMessage, createQuoteLookup } from './kernel/quoted-message.js'
+import { appendQuotedMessage, createQuoteLookup, loadQuotedMessage } from './kernel/quoted-message.js'
 import { buildBatchPrompt } from './kernel/turn-batch.js'
 import { createBatchSubmitter, sourceSnapshots } from './kernel/inbound-batch.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
@@ -358,6 +358,7 @@ export async function apply(ctx, bundleConfig = {}) {
       messages: ev._scratch['media:historyMessages'],
       count: Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5), readGif: kernel.shared.readIncomingGif,
       promptText })
+    if (result?.failed) ev._scratch.historyUncertain = true
     if (result) kernel.shared.historyImageStatus = result
   }
   const wakePlugin = discovered.find(entry => entry.id === 'gate-wake')
@@ -524,6 +525,9 @@ export async function apply(ctx, bundleConfig = {}) {
         && (pacing.pause.paused(turn.chatKey) || pacing.pause.paused(rec.target))) throw new Error('本聊天已临时安静，停止主动发送')
       if (turn?.awakeEpoch && !awake.current(turn)) throw new Error('自由时间已结束，停止这次发送')
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
+      if (turn?.alarmId && rec.mode === 'media' && kernel.shared.alarms?.needsMention(turn)) {
+        throw new Error('本群闹钟需要原生提及请求者，改用 send_message 发一条完整文字提醒')
+      }
       if (turn?.alarmId && !kernel.shared.alarms?.beginDelivery(turn.alarmId, turn.alarmVersion, rec.target)) {
         throw new Error('闹钟已取消、修改、关闭、过期或已有投递，停止本次提醒')
       }
@@ -535,6 +539,7 @@ export async function apply(ctx, bundleConfig = {}) {
       if (turn?.alarmId) kernel.shared.alarms?.deliveryFailed(turn.alarmId, turn.alarmVersion, error)
     },
     onAfterSend: (rec) => {
+      proactiveContext.invalidate(rec.target)
       const turn = rec.turnCtx
       if (turn?.chatKey === rec.target && !turn._submissionFailed) replyTrace.mark(turn._traceIds, 'sent', 'sent')
       // 协议确认先入闹钟账本；其它留档钩子异常不能抹掉已确认的提醒。
@@ -704,9 +709,10 @@ export async function apply(ctx, bundleConfig = {}) {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
       reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
+      final: { type: 'boolean', description: '仅普通私聊的一句完整答复且无需再行动时才填 true。省略即可在同一轮继续。' },
       sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
     },
-    async execute(args = {}) {
+    async execute(args = {}, exec) {
       const turnCtx = resolveCurrentTurn()
       if (!turnCtx?.chatKey) throw new Error('拿不到可信当前会话，不能发送消息；请从当前 QQ 消息重试。')
       // 串门（主人私聊发到别的群）：本轮消息 ID 属于原会话，跨会话拿来挂引用只会引错/无效
@@ -716,6 +722,7 @@ export async function apply(ctx, bundleConfig = {}) {
         turnCtx,
         // 只有模型显式调 send_message 的回复才由内核自动挂引用（锚已绑定当前 DSH 回合）
         autoQuote: !crossChat && !turnCtx.awakeEpoch,
+        signal: exec?.signal,
         fromTool: true, // 标记"这是模型写给群里的话"：拆条等加工只认它
       })
       const out = { ok: true, target: r.target, message_id: r.messageId, mode: r.mode, redacted: r.hits }
@@ -736,17 +743,27 @@ export async function apply(ctx, bundleConfig = {}) {
           ? `本轮本来提醒过表情包还没发：下一条 send_message 加 sticker:"${tag}" 就能带一张（不发也行）`
           : '本轮本来提醒过表情包还没发：下一条 send_message 加 sticker:"随便挑" 就能带一张（不发也行）'
       }
+      if (args.final === true && !crossChat && !wantSticker && !out.stickerNote
+        && !r.messageIds && r.deliveryOutcome === 'acknowledged' && r.mode === 'plain') {
+        turns.concludePrivateReply(turnCtx, exec)
+      }
       return out
     },
   })
 
   kernel.toolDefs.set('recall', {
     pluginId: 'kernel',
-    description: '撤回一条消息（只支持单条，且只能撤本账号权限内、约 2 分钟内的消息）。',
+    description: '撤回当前聊天的一条消息，仅在明确要求撤回时使用。否定、询问、讨论撤回时不要执行。须在账号权限及时限内。',
     parameters: {
       message_id: { type: 'integer', required: true, description: '要撤回的消息 ID' },
     },
     async execute(args = {}) {
+      const turn = resolveCurrentTurn()
+      if (!turn?.chatKey) throw new Error('没有当前聊天，不能撤回')
+      const [kind, peer] = turn.chatKey.split(':')
+      const origin = await loadQuotedMessage({ isGroup: kind === 'group', groupId: peer,
+        sender: { qq: peer }, replyToId: args.message_id }, onebot).catch(() => null)
+      if (!origin) throw new Error('无法核实消息属于当前聊天，未撤回')
       const r = await onebot.recall(args.message_id)
       if (!r?.ok) throw new Error(r?.msg || '撤回失败')
       return { ok: true, message_id: Number(args.message_id) }
@@ -1019,26 +1036,28 @@ export async function apply(ctx, bundleConfig = {}) {
     ev.hint.push(promptText('visit.masterPrivate', { otherPrivate, selfKey }))
   }, { order: 95, pluginId: 'kernel:owner-visit' })
 
-  // ── 内置管线钩子 2：before-turn 补齐群聊增量上文、引用消息与多模态识图缩放 ──────────
-  pipeline.use('before-turn', async (ev) => {
+  // 在视频插件（44）检查引用之前启动群历史，同批共享。到装配正文时再等两者。
+  pipeline.use('before-turn', ev => {
+    if (ev.stopped || !ev.isGroup || !ev.wake || ev.wake.kind === 'proactive'
+      || ev._scratch.awakeDelta || ev.historyBlock) return
+    const count = Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5)
+    if (!(count > 0)) return
+    const batch = ev._scratch.contextBatch
+    const owner = batch ?? ev._scratch
+    owner.groupContext ??= dsh.fetchGroupContext(batch?.snapshot ?? ev, count, batch?.events)
+      .catch(error => { log.warn('拉取群上文失败: ' + error.message); return '' })
+  }, { order: 43, pluginId: 'kernel:history' })
+
+  pipeline.use('before-turn', async ev => {
     if (ev.stopped || !ev.wake) return
-    // 1. 增量群上文（/history 命令已经填过 historyBlock 时不再覆盖）
-    const ctxCount = Number(runtime.outbound?.groupContextCount ?? runtime.groupContextCount ?? 5)
-    if (!ev._scratch.awakeDelta && ev.isGroup && !ev.historyBlock && ctxCount > 0 && typeof dsh.fetchGroupContext === 'function') {
-      try {
-        const batch = ev._scratch.contextBatch
-        if (batch && !batch.history) {
-          batch.history = dsh.fetchGroupContext(batch.snapshot, ctxCount, batch.events)
-        }
-        const block = await (batch?.history || dsh.fetchGroupContext(ev, ctxCount))
-        if (block) ev.historyBlock = block.replace(/^\n+/, '')
-      } catch (e) { log.warn(`拉取群上文失败: ${e.message}`) }
-    }
-    // 2. 引用消息正文与被引图反查（供 buildPromptText 的 quoteText 与识图使用）
-    await appendQuotedMessage(ev, { onebot, promptText })
-    // 2.5 内联优先展开转发，同时保留条目/图片归属；短期追问只关联同群同人。
+    const [block] = await Promise.all([
+      (ev._scratch.contextBatch ?? ev._scratch).groupContext,
+      appendQuotedMessage(ev, { onebot, promptText }).catch(error => log.warn('引用消息展开失败: ' + error.message)),
+    ])
+    if (block && !ev.historyBlock) ev.historyBlock = block.replace(/^\n+/, '')
+    // 内联优先展开转发，同时保留条目/图片归属；短期追问只关联同群同人。
     await appendForwardContext(ev, { onebot, state, promptText })
-    // 3. 普通图、被引图、转发图复用溯源下载及缩图流程，加载后报告实际状态。
+    // 普通图、被引图、转发图复用溯源下载及缩图流程，加载后报告实际状态。
     await loadIncomingImages(ev, { onebot, tmp, shrink: shrinkImageForModel, log, cache: mediaCache,
       readGif: kernel.shared.readIncomingGif, promptText })
     if (!ev._scratch.awakeDelta && !ev._scratch.contextBatch) await appendHistory(ev)
@@ -1053,13 +1072,29 @@ export async function apply(ctx, bundleConfig = {}) {
 
   registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRuntime: () => runtime })
 
-  const turns = createTurnLifecycle(kernel)
+  const turns = createTurnLifecycle(kernel, prefix)
   const { holdTurnSession, holdActiveTurn, bindTurnHooks, pushPendingTurn, removePendingTurn, hasPendingTurn, runningSessions } = turns
+  // 重启前读真实活动。入站、批次和主动准备可能嵌套，处理阶段只报告有无。
+  let handling = 0
+  const trackWork = fn => async (...args) => {
+    handling++
+    try { return await fn(...args) } finally { handling-- }
+  }
+  kernel.workCounts = () => ({
+    ...turns.workCounts(), processing: Number(handling > 0 || Boolean(kernel.shared.watchRunning?.()
+      || kernel.shared.qzoneDesk?.running?.() || kernel.shared.longMemory?.running?.())),
+    batches: pacing.pendingBatches() + conversation.pendingBatches(),
+  })
 
   // ── 入站：一条消息走完全部阶段，末端交给 agent ───────────────
   const runTurn = async (ev) => {
     if (!ev.wake) return
-    for (const item of ev._scratch.batchEvents || [ev]) kernel.shared.appendTimeHint?.(item)
+    const items = ev._scratch.batchEvents || [ev]
+    for (const item of items) {
+      const start = item.hint.length
+      kernel.shared.appendTimeHint?.(item)
+      if (item.wake?.kind === 'proactive' && item.hint.length > start) item._scratch.proactiveClockIndex = start
+    }
     // 第二道防线：chatKey 必须是 group:<数字> / private:<数字>。异常事件（如无身份的 notice）
     // 曾造出 `private:undefined` 会话；到这里一律丢弃并留一行错误日志，绝不建会话。
     if (!/^(group|private):\d{1,12}$/.test(String(ev.chatKey || ''))) {
@@ -1070,9 +1105,20 @@ export async function apply(ctx, bundleConfig = {}) {
     }
     // 合批材料准备完成后已创建 ev.turnCtx；工具入口才绑定 turnStore。
     const turnCtx = ev.turnCtx
-    turnCtx._traceIds = (ev._scratch.batchEvents || [ev]).map(item => item._scratch.traceId).filter(Boolean)
+    turnCtx._traceIds = items.map(item => item._scratch.traceId).filter(Boolean)
     turnCtx.senderQq = Number(ev.sender?.qq) || 0
-    turnCtx._awakeSourceEvents = ev._scratch.awakeSourceEvents || sourceSnapshots(ev._scratch.batchEvents || [ev])
+    turnCtx._awakeSourceEvents = ev._scratch.awakeSourceEvents || sourceSnapshots(items)
+    turnCtx._onConsumed = items.flatMap((item, index) => {
+      const seed = turnCtx._awakeSourceEvents?.[index]?._scratch?.turnExtras
+      const extras = item._scratch.turnExtras
+      return (item._scratch.onConsumed || []).map(effect => () => {
+        effect()
+        if (seed && extras) {
+          seed.awakeRecallShown = extras.awakeRecallShown
+          seed.awakeRecallReinforced = extras.awakeRecallReinforced
+        }
+      })
+    })
     turnCtx.quoteAfterMsgs = Number(runtime.outbound?.quoteAfterMsgs ?? 3)
     // 引用锚：入站事件自带 message_id，记下来；活到这一轮的 DSH turn/end
     turnCtx._hasAnchor = !['proactive', 'welcome', 'alarm'].includes(ev.wake.kind)
@@ -1083,27 +1129,23 @@ export async function apply(ctx, bundleConfig = {}) {
     // 2026-11-25：原来只按合批顺序去重，于是"合批里混进别人"时，conversation-window 可能先给别人开窗。
     // 字段来源与 gate-wake 的 quotedSenderOf 保持一致（同一个事实别读两遍、更别自己发明字段）。
     {
-      const batch = ev._scratch.batchEvents || [ev]
-      const all = [...new Set(batch.map((e) => String(e.sender?.qq || '')).filter(Boolean))]
+      const all = [...new Set(items.map((e) => String(e.sender?.qq || '')).filter(Boolean))]
+      if (turnCtx._hasAnchor && ev.isGroup) {
+        turnCtx._replyAuthors = new Map(items.filter(e => e.messageId != null && e.sender?.qq)
+          .map(e => [String(e.messageId), String(e.sender.qq)]))
+      }
       const quoted = ev.quotedSenderQq ?? ev.quotedSenderId ?? ev._scratch?.quote?.senderId
       const focus = quoted != null && String(quoted) ? String(quoted) : String(ev.sender?.qq || '')
       turnCtx.participants = focus && all.includes(focus)
         ? [focus, ...all.filter((q) => q !== focus)]
         : all
     }
-    // 2026-10-30：给"这一轮是谁起的"一个**机器可读**的标记，别让工具去猜。
-    //   _wakeKind：主动接话合成轮的标记；
-    //   _triggeredBy：'master' = 主人发的消息触发的；'other' = 群友/系统触发的。
-    // 踩过的坑：只认 _wakeKind 时，主人正常说话触发的轮它是空的，
-    // 工具就把"主人叫它看"当成"它自己起念"，吃了自己的冷却。
-    turnCtx._triggeredBy = ev.sender?.isMaster === true ? 'master' : 'other'
     turnCtx._turnStarted = false
     if (turnCtx._hasAnchor) state.markTurnAnchor(ev.chatKey, ev.messageId)
 
     let sessionId = ''
     try {
       sessionId = ev._scratch.sessionOverride || await dsh.ensureSession(ev.chatKey, ev.sender?.name || '')
-      const items = ev._scratch.batchEvents || [ev]
       const submit = async (sid) => {
         if (ev.wake.kind === 'proactive' && (pacing.pause.paused(ev.chatKey)
           || (!ev.isGroup && ev._scratch.ownerPrivate !== isMasterPrivate(ev.chatKey, kernel.adminQq))
@@ -1113,6 +1155,7 @@ export async function apply(ctx, bundleConfig = {}) {
         }
         turnCtx.sessionId = sid
         kernel.shared.personaRefresh?.prepareSession(sid, ev)
+        turnCtx._personaHinted = Boolean(ev._scratch.personaRefreshHint)
         bindTurnHooks(sid)
         turnCtx.requestId = ev._scratch.replayRequestId || crypto.randomUUID()
         // 到点提醒排队，不向正在处理用户输入的模型强行插话。
@@ -1127,10 +1170,21 @@ export async function apply(ctx, bundleConfig = {}) {
         }
         const finishOffer = ev.isGroup && preferences.video(ev.chatKey) !== 'off' && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev) : null
         try {
+          if (proactiveContext.duplicate(ev, turnCtx)) {
+            finishOffer?.(false)
+            replyTrace.mark(turnCtx._traceIds, 'suppressed', 'proactive_suppressed')
+            log.info('[主动接话] 同群上轮已正常结束，材料完全一致，跳过本次模型请求')
+            return false
+          }
           turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
           replyTrace.context(turnCtx._traceIds, items, ev.imageParts)
+          if (ev.wake.kind === 'proactive') log.info('[主动接话] 候选入站 → 交模型判断接不接')
           pushPendingTurn(sid, turnCtx)
-          await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, { requestId: turnCtx.requestId, mode: turnCtx.deliveryMode })
+          await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, {
+            requestId: turnCtx.requestId, mode: turnCtx.deliveryMode,
+            // 宿主降级到纯文本后，图片还没真正交给模型，下一次要允许再看。
+            onImageFallback: () => { delete turnCtx._proactiveSample },
+          })
         } catch (error) {
           finishOffer?.(false)
           throw error
@@ -1172,7 +1226,7 @@ export async function apply(ctx, bundleConfig = {}) {
     //    真正的清理在 turn/end 回调（finishRunningTurn）。
   }
 
-  const submitBatch = createBatchSubmitter({ state, getAwake: () => awake, replyTrace, conversation, pipeline, appendHistory, runTurn })
+  const submitBatch = trackWork(createBatchSubmitter({ state, getAwake: () => awake, replyTrace, conversation, pipeline, appendHistory, runTurn }))
 
   awake = createAwakeRuntime({ ctx, kernel, state, pipeline, config: freeTimeConfig, enabled: freeTimeEnabled, log,
     retain: sid => {
@@ -1190,7 +1244,7 @@ export async function apply(ctx, bundleConfig = {}) {
         .filter(traceId => Number.isSafeInteger(traceId) && traceId > 0)
       Object.assign(input, { sessionId: meta.sessionId, requestId: meta.requestId, promptText: text,
         awakeEpoch: meta.epoch, awakeBatchId: meta.batchId, wakeKind: 'free-time', isMaster: false,
-        senderQq: 0, participants: [], _hasAnchor: false, _triggeredBy: 'self', _turnStarted: false,
+        senderQq: 0, participants: [], _hasAnchor: false, _turnStarted: false,
         _traceIds: traceIds })
       input._awakeSourceEvents = sourceSnapshots(events)
       pushPendingTurn(meta.sessionId, input)
@@ -1242,7 +1296,7 @@ export async function apply(ctx, bundleConfig = {}) {
     awake.stream(payload)
   })
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'assistant/message') replyTrace.mark(turnOfSession(session?.id)?._traceIds, 'modelOutput')
+    turns.noteEvent(session?.id, event)
     awake.sessionEvent(session, event)
   })
   ctx.on('agent/pre-step', async (payload, next) => {
@@ -1258,7 +1312,7 @@ export async function apply(ctx, bundleConfig = {}) {
   })
 
   const { detachedAlarms, runAlarmTurn } = createAlarmTurns({ ctx, kernel, turns, runTurn, promptText, getRuntime: () => runtime })
-  const runProactiveTurn = createProactiveTurn({ kernel, conversation, proactiveContext, runTurn, getRuntime: () => runtime })
+  const runProactiveTurn = trackWork(createProactiveTurn({ kernel, conversation, proactiveContext, runTurn, getRuntime: () => runtime }))
   const seedPrivateChats = () => seedPrivate({ pacing, state, archive, log,
     archiveDir: path.resolve(dataDir, runtime.archive?.dir || 'logs/qq_chat') })
   const seedGroupChats = () => seedGroups({ pacing, state, onebot, log })
@@ -1273,7 +1327,7 @@ export async function apply(ctx, bundleConfig = {}) {
   })
 
   const lookupQuote = createQuoteLookup()
-  onebot.onEvent(async (raw) => {
+  onebot.onEvent(trackWork(async (raw) => {
     const t0 = Date.now()
     let ev
     try {
@@ -1295,6 +1349,7 @@ export async function apply(ctx, bundleConfig = {}) {
     //    让下一轮误挂引用，也会刷新"群活跃"时间干扰主动接话。
     const isNoticeEvent = Boolean(ev._scratch?.notice)
     if (!isNoticeEvent) {
+      if (ev.isGroup) proactiveContext.invalidate(ev.chatKey)
       pacing.noteInbound(ev)
       state.countArrival(ev.chatKey, ev.messageId)
       const active = kernel.activeTurns.get(ev.chatKey)
@@ -1327,7 +1382,7 @@ export async function apply(ctx, bundleConfig = {}) {
       replyTrace.finishInbound(ev)
       log.debug(`入站 ${ev.chatKey} 用时 ${Date.now() - t0}ms wake=${ev.wake?.kind ?? 'none'} stopped=${ev.stopped}`)
     }
-  })
+  }))
 
   // ── 健康快照 ─────────────────────────────────────────────────
   kernel.status = () => ({
@@ -1424,6 +1479,7 @@ export async function apply(ctx, bundleConfig = {}) {
     await Promise.all(awake.snapshot().filter(row => row.active && !freeTimeEnabled(row.chatKey))
       .map(row => dsh.cancel(row.sessionId, 'disabled')))
     pacing.apply(runtime.pacing)
+    proactiveContext.invalidate()
     conversation.clear()
     deliver.configure({
       adminQq: kernel.adminQq,

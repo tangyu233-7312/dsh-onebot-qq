@@ -109,7 +109,7 @@ test('被引转发优先复用已经反查的结果；不会重复请求 get_msg
 })
 
 test('追问只关联同群同人、五分钟内明确读过的转发；不保存全文', async () => {
-  const state = new ChatState(), bot = onebot({ msgById: async () => ({ message: [seg(card([entry(img())]))] }) })
+  const state = new ChatState(), bot = onebot({ msgById: async () => ({ group_id: 20001, message: [seg(card([entry(img())]))] }) })
   await prepare([entry(img())], { state, onebot: bot, now: () => 1000 })
   const follow = event({ messageId: 102, text: '那张图看不见嘛' })
   await appendForwardContext(follow, { state, onebot: bot, now: () => 2000 })
@@ -126,7 +126,7 @@ test('追问只关联同群同人、五分钟内明确读过的转发；不保�
 })
 
 test('多份候选不猜；明确引用优先，普通聊天及合成轮不会重新下载转发图', async () => {
-  const state = new ChatState(), bot = onebot({ msgById: async () => ({ message: [seg(card([entry(img())]))] }) })
+  const state = new ChatState(), bot = onebot({ msgById: async () => ({ group_id: 20001, message: [seg(card([entry(img())]))] }) })
   for (const id of [101, 102]) {
     const ev = event({ messageId: id }); ev._scratch.forwards = [card([entry(img())], `f-${id}`)]
     await appendForwardContext(ev, { state, onebot: bot })
@@ -211,7 +211,7 @@ test('集成：引用合并转发→实际内核上下文→mock 模型输入包
     pluginConfig: { 'persona-voice': { splitReplyEnabled: false }, 'video-wander': { enabled: false } } } })
   t.after(() => h.dispose())
   let reads = 0
-  h.kernel.onebot.msgById = async () => { reads++; return { sender: { user_id: 10001 },
+  h.kernel.onebot.msgById = async () => { reads++; return { group_id: 20001, sender: { user_id: 10001 },
     message: [seg(card([entry(txt('RGVEDA'), img('', local))]))] } }
   const hook = h.kernel.pipeline.stages.get('before-turn').find((x) => x.pluginId === 'kernel:context')
   const ev = event({ replyToId: 99 })

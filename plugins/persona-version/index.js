@@ -353,7 +353,7 @@ export default {
         const turn = bot.currentTurn ? bot.currentTurn() : null
         // 本轮重复调用直接复用已读内容；跨轮需要时仍可重读。
         const which = ['lines', 'wake'].includes(String(a.which)) ? String(a.which) : 'md'
-        if (turn?.personaReadKinds?.has(which) && !(which === 'md' && refresh.required(turn.sessionId))) {
+        if (turn?.personaReadKinds?.has(which) && !(which === 'md' && refresh.required(turn.sessionId, turn))) {
           return { ok: true, alreadyRead: true, note: '这一轮已经读过人设了，直接用就行，别重复读' }
         }
         const r = readPersonaFile({
@@ -367,7 +367,6 @@ export default {
         if (which === 'md' && !r.text.trim()) return { ok: false, reason: '当前人设正文为空，请先修复人设文件' }
         if (which === 'md') refresh.markRead(turn?.sessionId, r.name)
         if (turn) {
-          turn.personaReadAt = Date.now()
           ;(turn.personaReadKinds ||= new Set()).add(which)
         }
         const label = r.which === 'lines' ? '固定句池' : r.which === 'wake' ? '唤醒词' : '人设正文'

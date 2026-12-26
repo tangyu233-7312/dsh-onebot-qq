@@ -947,3 +947,30 @@ test('整理接口：响应头和响应体共用截止，正常响应与读体�
   assert.equal(slow.code, 'timeout')
   assert.ok(slow.ms >= 4500 && slow.ms < 6500, `响应头和读体应共享5s截止，实际${slow.ms}ms`)
 })
+
+test('普通记忆只有同会话实际消费才记账，提交失败、重复消费和入队后修订不误强化', async t => {
+  const { h, lm } = await boot(t)
+  const scope = 'private:' + ADMIN_QQ
+  const memory = lm.store.add({ scope, text: '在做 Godot 游戏项目', tags: ['Godot'] })
+  const run = async id => {
+    await emitRaw(h.kernel, privateEvent({ text: 'Godot 游戏项目' + id, messageId: id }))
+    return h.ctx._prompts.at(-1)
+  }
+  h.ctx.setPromptHandler(() => { throw new Error('模拟未能入队') })
+  await run(8801)
+  assert.equal(lm.store.get(memory.id).recallCount, 0)
+  h.ctx.setPromptHandler(null)
+  const consume = req => h.ctx.emit('session/event', { id: req.sessionId },
+    { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+  const req = await run(8802)
+  assert.match(req.content[0].text, /在做 Godot/)
+  consume({ ...req, sessionId: 'another' })
+  assert.equal(lm.store.get(memory.id).recallCount, 0)
+  consume(req); consume(req)
+  assert.equal(lm.store.get(memory.id).reinforceCount, 1)
+  const pending = await run(8803)
+  lm.store.edit(memory.id, { text: '已完成 Godot 游戏项目' })
+  const count = lm.store.get(memory.id).recallCount
+  consume(pending)
+  assert.equal(lm.store.get(memory.id).recallCount, count)
+})

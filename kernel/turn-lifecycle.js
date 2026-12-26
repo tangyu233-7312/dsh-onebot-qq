@@ -1,4 +1,22 @@
-export function createTurnLifecycle(kernel) {
+const PROGRESS_EVENTS = new Set(['step/start', 'step/end', 'llm/retry', 'tool/call', 'tool/result', 'assistant/message'])
+
+// 插话和自由时间的各次请求独立归属，共用本轮的工具额度与人设读取记录。
+export function shareTurnEffects(turn, effects = {
+  personaReadKinds: turn.personaReadKinds || new Set(),
+  stickersSent: turn.stickersSent || 0,
+  imagegenUsed: turn.imagegenUsed || 0,
+  stickerNudged: turn.stickerNudged || 0,
+  voiceSpoke: turn.voiceSpoke || 0,
+  voiceSang: turn.voiceSang || 0,
+}) {
+  turn._effects = effects
+  for (const key of Object.keys(effects)) Object.defineProperty(turn, key, {
+    enumerable: true, configurable: true,
+    get: () => effects[key], set: value => { effects[key] = value },
+  })
+}
+
+export function createTurnLifecycle(kernel, prefix) {
   const { state, dsh, log, replyTrace } = kernel
   // ── 轮次上下文：绑定到 DSH 的 turn/start → turn/end ─────────
   // ⚠️ `sessionController.prompt()` 只是 **admission**（内部选择 followup 或 steer），模型真正
@@ -8,45 +26,69 @@ export function createTurnLifecycle(kernel) {
   //    · turn/end 才清上下文 + 消费引用锚（旧桥接 consumeTrigger 的语义）。
   //    以前在 runTurn.finally（admission 时）就 pop 锚/清映射，回复发出时只能猜"最后一轮"，
   //    这正是引用引错人的根因。
-  const ACTIVE_TURN_TTL_MS = 5 * 60000
-  const activeTurnTimers = new Map()
-  // 会话 id → TurnContext：工具 execute 拿到的 exec.agent.session.id 就是它。
+  const CHECK_MS = 5 * 60000
   const turnSessionTimers = new Map()
+  const runningSessions = new Set()
+  // 五分钟仅作失联检查。会话映射、活跃标记和引用锚由同一个收尾函数一起释放。
+  function watch(key, misses = 0) {
+    clearTimeout(turnSessionTimers.get(key))
+    const timer = setTimeout(() => {
+      if (turnSessionTimers.get(key) !== timer) return
+      const status = dsh.agentStatus?.(key)
+      if (kernel.awake?.isActive(key) || status === 'running') return watch(key)
+      // 旧宿主可能没有 agents。若能持续看到步骤、重试或工具进展，也不会走到这里。
+      if (status !== 'idle' && misses < 2) return watch(key, misses + 1)
+      log.warn('[回合] 长时间未收到结束事件，宿主已空闲或连续无法确认运行，释放本轮上下文')
+      finishRunningTurn(key)
+    }, CHECK_MS)
+    timer.unref?.()
+    turnSessionTimers.set(key, timer)
+  }
+  function noteEvent(sessionId, event) {
+    if (!PROGRESS_EVENTS.has(event.type)) return
+    const key = String(sessionId)
+    if (turnSessionTimers.has(key)) watch(key)
+    if (event.type !== 'assistant/message') return
+    const turn = kernel.turnBySession.get(key)
+    if (!turn || turn._finished) return
+    replyTrace.mark(turn._traceIds, 'modelOutput')
+    const content = event.data?.message?.content
+    const calls = Array.isArray(content) ? content.filter(part => part?.type === 'tool-call') : []
+    // 未收到首步时为 undefined，其余不适合提前结束的情况一律置空。
+    turn._singleSendId = turn._singleSendId === undefined && calls.length === 1
+      && calls[0].name === prefix + 'send_message' ? (calls[0].id ?? null) : null
+  }
+
+  // 仅在已确认单条文字并且模型明确声明完成后调用。发送期间来了新输入仍继续。
+  function concludePrivateReply(turn, exec) {
+    if (turn.wakeKind !== 'private' || turn.isGroup || turn.awakeEpoch || turn.alarmId
+      || turn._steered || turn.arrivedDuringTurn || turn._finished || turn._submissionFailed) return
+    if (!turn._singleSendId || turn._singleSendId !== exec?.callId || exec.parent
+      || (exec.rootCallId && exec.rootCallId !== exec.callId) || exec.signal?.aborted
+      || typeof exec.concludeTurn !== 'function') return
+    const sid = String(turn.sessionId)
+    if (kernel.turnBySession.get(sid) !== turn || kernel.pendingTurns.get(sid)?.length
+      || kernel.scopedSessions.has(sid) || kernel.awake?.isActive(sid)) return
+    try { exec.concludeTurn() } catch { log.warn('[收尾] 宿主未接受提前结束，按普通回合继续') }
+  }
   const holdTurnSession = (sessionId, turnCtx) => {
     if (!sessionId) return
     const key = String(sessionId)
     kernel.turnBySession.set(key, turnCtx)
-    const old = turnSessionTimers.get(key)
-    if (old) clearTimeout(old)
-    if (kernel.awake?.isActive(key)) { turnSessionTimers.delete(key); return }
-    const timer = setTimeout(() => {
-      if (kernel.turnBySession.get(key) === turnCtx) kernel.turnBySession.delete(key)
-      turnSessionTimers.delete(key)
-    }, ACTIVE_TURN_TTL_MS)
-    timer.unref?.()
-    turnSessionTimers.set(key, timer)
+    watch(key)
   }
   const holdActiveTurn = (chatKey, turnCtx) => {
     if (turnCtx.alarmId && dsh.sessions.get(chatKey) !== turnCtx.sessionId) return
     kernel.activeTurns.set(chatKey, turnCtx)
-    const old = activeTurnTimers.get(chatKey)
-    if (old) clearTimeout(old)
-    if (kernel.awake?.isActive(chatKey)) { activeTurnTimers.delete(chatKey); return }
-    const timer = setTimeout(() => {
-      if (kernel.activeTurns.get(chatKey) === turnCtx) kernel.activeTurns.delete(chatKey)
-      activeTurnTimers.delete(chatKey)
-    }, ACTIVE_TURN_TTL_MS)
-    timer.unref?.()
-    activeTurnTimers.set(chatKey, timer)
   }
 
   // ── DSH 回合与引用锚的绑定 ──────────────────────────────────
   const boundTurnHooks = new Set()
-  const runningSessions = new Set()
   const pushPendingTurn = (sessionId, turnCtx) => {
     const key = String(sessionId || '')
     if (!key) return
     const q = kernel.pendingTurns.get(key) || []
+    turnCtx._queuedAt = Date.now()
     q.push(turnCtx)
     kernel.pendingTurns.set(key, q)
   }
@@ -58,6 +100,19 @@ export function createTurnLifecycle(kernel) {
     if (i >= 0) q.splice(i, 1)
     if (!q.length) kernel.pendingTurns.delete(key)
   }
+  function pendingExpired(sid, t, now) {
+    const born = t._queuedAt ?? t.startedAt
+    return born != null && now - born > CHECK_MS && !runningSessions.has(sid) && !kernel.turnBySession.has(sid)
+      && !kernel.awake?.current(t) && dsh.agentStatus?.(sid) !== 'running'
+  }
+  function workCounts() {
+    const now = Date.now()
+    let pending = 0
+    for (const [sid, q] of kernel.pendingTurns) {
+      for (const t of q) if (!pendingExpired(sid, t, now)) pending++
+    }
+    return { running: new Set([...runningSessions, ...kernel.turnBySession.keys()]).size, pending }
+  }
   /**
    * 这条线上有没有"已提交、还没开始"的回合。
    *
@@ -66,7 +121,7 @@ export function createTurnLifecycle(kernel) {
    *   这个 turnCtx 就**永久**留在 pendingTurns 里 —— 而 hasPendingTurn 是「主动接话」的
    *   busy 判据，一旦卡住，那条线**再也不会主动开口**（线上表现：私聊 15:17 说过一次，
    *   之后三个多小时一声不响，群里照常接话）。
-   *   activeTurns 早就有 5 分钟 TTL，pendingTurns 之前没有，这是漏的一边。
+   *   前一轮仍在运行时，排在后面的输入要等它结束后才开始计算失联时间。
    */
   const hasPendingTurn = (chatKey) => {
     const now = Date.now()
@@ -74,8 +129,7 @@ export function createTurnLifecycle(kernel) {
     for (const [sid, q] of kernel.pendingTurns) {
       const alive = []
       for (const t of q) {
-        const born = Number(t?.startedAt || 0)
-        if (born && now - born > ACTIVE_TURN_TTL_MS && !kernel.awake?.current(t)) {
+        if (pendingExpired(sid, t, now)) {
           t._finished = true
           replyTrace.mark(t._traceIds, 'pendingExpired', 'consumption_unknown')
           if (t._hasAnchor) state.consumeTurnAnchor(t.chatKey, t.triggerMsgId)
@@ -98,7 +152,7 @@ export function createTurnLifecycle(kernel) {
     if (!key || boundTurnHooks.has(key)) return
     boundTurnHooks.add(key)
     dsh.onTurnStart(key, () => startPendingTurn(key))
-    dsh.onTurnEnd(key, () => finishRunningTurn(key))
+    dsh.onTurnEnd(key, event => finishRunningTurn(key, event))
     dsh.onInput(key, (requestId) => consumeInput(key, requestId))
   }
   function startPendingTurn(sessionId) {
@@ -106,13 +160,20 @@ export function createTurnLifecycle(kernel) {
     // The first claimed batch can contain steers before a queued input.
     // Bind attribution only when the durable user/message event names its request.
     runningSessions.add(key)
+    watch(key)
   }
 
-  function finishRunningTurn(sessionId) {
+  function finishRunningTurn(sessionId, event) {
     const key = String(sessionId || '')
     runningSessions.delete(key)
+    clearTimeout(turnSessionTimers.get(key))
+    turnSessionTimers.delete(key)
+    for (const t of kernel.pendingTurns.get(key) || []) t._queuedAt = Date.now()
     const turnCtx = kernel.turnBySession.get(key) || null
     if (turnCtx) {
+      if (turnCtx._proactiveSample && !turnCtx._steered && !turnCtx._submissionFailed && event?.data?.reason?.kind === 'completed') {
+        turnCtx._proactiveSample.completed = true
+      }
       if (kernel.turnBySession.get(key) === turnCtx) kernel.turnBySession.delete(key)
       if (kernel.activeTurns.get(turnCtx.chatKey) === turnCtx) kernel.activeTurns.delete(turnCtx.chatKey)
       // 一轮真正结束才消费锚：一轮发多条也只消费一次
@@ -122,30 +183,9 @@ export function createTurnLifecycle(kernel) {
         if (input._hasAnchor) state.consumeTurnAnchor(input.chatKey, input.triggerMsgId)
       }
       turnCtx._finished = true
+      if (turnCtx._effects) turnCtx._effects.closed = true
       log.debug(`turn/end 清理 ${key} → ${turnCtx.chatKey}#${turnCtx.triggerMsgId ?? '-'}`)
     }
-    const st = turnSessionTimers.get(key)
-    if (st) { clearTimeout(st); turnSessionTimers.delete(key) }
-    if (turnCtx) {
-      const at = activeTurnTimers.get(turnCtx.chatKey)
-      if (at) { clearTimeout(at); activeTurnTimers.delete(turnCtx.chatKey) }
-    }
-  }
-  // Attribution snapshots differ per input; effects belong to the whole DSH turn.
-  // Accessors also retain late updates from an async tool using an earlier snapshot.
-  function bindTurnEffects(turn, previous) {
-    const effects = previous?._effects || {
-      stickersSent: turn.stickersSent || 0,
-      imagegenUsed: turn.imagegenUsed || 0,
-      stickerNudged: turn.stickerNudged || 0,
-      voiceSpoke: turn.voiceSpoke || 0,
-      voiceSang: turn.voiceSang || 0,
-    }
-    turn._effects = effects
-    for (const key of Object.keys(effects)) Object.defineProperty(turn, key, {
-      enumerable: true, configurable: true,
-      get: () => effects[key], set: (value) => { effects[key] = value },
-    })
   }
   function consumeInput(sessionId, requestId) {
     if (!requestId) return
@@ -154,10 +194,15 @@ export function createTurnLifecycle(kernel) {
     removePendingTurn(sessionId, input)
     input._turnStarted = true
     replyTrace.mark(input._traceIds, 'consumed', 'consumed')
+    const effects = input._onConsumed || []
+    delete input._onConsumed
+    for (const effect of effects) {
+      try { effect() } catch { log.warn('[回合] 消费记账失败，继续处理当前消息') }
+    }
     kernel.awake?.onConsumed(input)
     const previous = kernel.turnBySession.get(sessionId)
     if (!previous) {
-      bindTurnEffects(input)
+      shareTurnEffects(input)
       holdTurnSession(sessionId, input)
       holdActiveTurn(input.chatKey, input)
       return
@@ -180,9 +225,10 @@ export function createTurnLifecycle(kernel) {
       _alarmConflict: previous._alarmConflict || alarmConflict,
       // Renew only the newest consumed input, not everybody in this turn.
       participants: input.participants,
-      _triggeredBy: inputs.every((t) => t._triggeredBy === 'master') ? 'master' : 'other',
+      isMaster: inputs.every(t => t.isMaster === true),
+      _replyAuthors: input.awakeEpoch ? undefined : new Map([...(previous._replyAuthors || []), ...(input._replyAuthors || [])]),
     }
-    bindTurnEffects(combined, previous)
+    shareTurnEffects(combined, previous._effects)
     if (combined._alarmConflict) log.error('[闹钟] 宿主混合消费了独立提醒与其它输入，已拦截本轮副作用')
     if (inputs.some((t) => ['at', 'quote', 'keyword', 'private'].includes(t.wakeKind))) {
       combined.wakeKind = inputs.findLast((t) => t.wakeKind !== 'followup')?.wakeKind || input.wakeKind
@@ -193,17 +239,19 @@ export function createTurnLifecycle(kernel) {
   }
 
   function close() {
-    for (const timers of [turnSessionTimers, activeTurnTimers]) {
-      for (const timer of timers.values()) clearTimeout(timer)
-      timers.clear()
-    }
+    for (const timer of turnSessionTimers.values()) clearTimeout(timer)
+    turnSessionTimers.clear()
     runningSessions.clear()
     boundTurnHooks.clear()
+    for (const turn of kernel.turnBySession.values()) {
+      turn._finished = true
+      if (turn._effects) turn._effects.closed = true
+    }
     kernel.activeTurns.clear()
     kernel.turnBySession.clear()
     kernel.pendingTurns.clear()
   }
 
   return { holdTurnSession, holdActiveTurn, bindTurnHooks, pushPendingTurn, removePendingTurn,
-    hasPendingTurn, runningSessions, close }
+    hasPendingTurn, runningSessions, noteEvent, concludePrivateReply, workCounts, close }
 }

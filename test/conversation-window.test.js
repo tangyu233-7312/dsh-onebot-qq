@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createConversationWindow } from '../kernel/conversation-window.js'
 import { createPacing } from '../kernel/pacing.js'
-import { bootKernel, emitRaw, groupAtEvent, waitFor, GROUP_ID, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
+import { bootKernel, emitRaw, groupAtEvent, privateEvent, waitFor, GROUP_ID, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
 
 const chat = `group:${GROUP_ID}`
 const quiet = { info() {}, debug() {}, warn() {}, error() {} }
@@ -183,6 +183,33 @@ test('旧定时续聊配置不会再调度补话', async t => {
   assert.equal(fired.length, 0)
 })
 
+test('明确提问只缩短首条合批等待，单字唤醒、连发和关闭上限保持原窗口', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  const p = createPacing({ log: quiet, state: { get: () => ({}) } })
+  t.after(() => p.stop())
+  for (const [kind, mentionedSelf, cap, second, wait] of [
+    ['at', true, 1000, false, 1000], ['quote', false, 1000, false, 1000],
+    ['at', false, 1000, false, 4000], ['keyword', false, 1000, false, 4000],
+    ['at', true, 0, false, 4000], ['at', true, 1000, true, 4000],
+    ['at', true, 8000, false, 4000],
+  ]) {
+    p.apply({ merge: { enabled: true, directWindowMs: cap } })
+    const batches = []
+    const add = () => {
+      const ev = event(ADMIN_QQ, { time: Date.now(), text: '鱼在这里吗', mentionedSelf, wake: { kind } })
+      p.noteInbound(ev)
+      p.submit(ev, last => batches.push(last._scratch.batchEvents.length))
+    }
+    p.noteInbound(event(ADMIN_QQ, { time: Date.now() - 5000 }))
+    add()
+    if (second) { t.mock.timers.tick(500); add() }
+    t.mock.timers.tick(wait - 1)
+    assert.deepEqual(batches, [])
+    t.mock.timers.tick(1)
+    assert.deepEqual(batches, [second ? 2 : 1])
+  }
+})
+
 test('计时收集遵守静默间隔和三秒上限，只有到点才提交', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { w, advance } = setup(); const batches = []
@@ -311,6 +338,81 @@ test('turn/start 不提前冒认队首；宿主先读取插话也按 requestId �
   end(h, a)
 })
 
+test('超过五分钟的活跃轮仍可发送和读取排队消息，结束后及时释放上下文', async t => {
+  const h = await boot(t)
+  h.ctx.agents = { get: () => ({ status: 'running' }) }
+  const counts = async () => (await h.kernel.handleAdminRpc('status', { initial: true })).workCounts
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 90 }))
+  const [a] = h.ctx._prompts
+  assert.equal((await counts()).pending, 1)
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  start(h, a)
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 91 }))
+  const b = h.ctx._prompts[1]
+  t.mock.timers.tick(300001)
+  assert.deepEqual(await counts(), { running: 1, pending: 1, processing: 0, batches: 0 })
+  assert.equal((await send(h, a, '长任务完成')).ok, true)
+  end(h, a)
+  assert.equal((await counts()).pending, 1)
+  start(h, b)
+  assert.equal((await send(h, b, '下一轮')).ok, true)
+  end(h, b)
+  assert.deepEqual(await counts(), { running: 0, pending: 0, processing: 0, batches: 0 })
+  await assert.rejects(send(h, b, '过期发送'), /当前会话/)
+})
+
+test('漏掉结束事件时看宿主运行态，无运行态时根据步骤续期并最终释放', async t => {
+  for (const status of ['idle', undefined]) await t.test(status ?? '旧宿主', async st => {
+    const h = await boot(st)
+    if (status) h.ctx.agents = { get: () => ({ status }) }
+    await emitRaw(h.kernel, groupAtEvent())
+    const [req] = h.ctx._prompts
+    st.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+    start(h, req)
+    const advance = () => st.mock.timers.tick(300001)
+    if (!status) {
+      advance(); advance()
+      h.ctx.emit('session/event', { id: req.sessionId }, { type: 'step/start', data: { turn: 1, step: 2 } })
+      advance(); advance()
+      assert.equal(h.kernel.workCounts().running, 1)
+    }
+    advance()
+    assert.equal(h.kernel.workCounts().running, 0)
+    await assert.rejects(send(h, req, '旧回合不可再发送'), /当前会话/)
+  })
+})
+
+test('重启前能看到合批、历史与引用并行准备，以及被新入站挤出最近列表的活动', async t => {
+  const h = await boot(t, { pacing: { merge: { enabled: true } },
+    pluginConfig: { 'video-read': { enabled: true, sidecarUrl: 'http://sidecar.invalid' } } })
+  const counts = async () => (await h.kernel.handleAdminRpc('status', { initial: true })).workCounts
+  const gate = Promise.withResolvers()
+  const lookups = []
+  h.kernel.onebot.groupHistory = async () => {
+    lookups.push('history')
+    await gate.promise
+    return [{ message_id: 111, time: Math.floor(Date.now() / 1000), message: '同群原消息' }]
+  }
+  h.kernel.onebot.msgById = async () => { lookups.push('quote'); await gate.promise; return null }
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 750, replyTo: 111 }))
+  assert.equal((await counts()).batches, 1)
+  h.kernel.pacing.flush(chat)
+  try {
+    await waitFor(() => new Set(lookups).size === 2, { timeoutMs: 1200, label: '视频插件开启时历史与引用也应并行' })
+    assert.equal((await counts()).processing, 1)
+  } finally { gate.resolve() }
+  await waitFor(() => h.ctx._prompts.length === 1)
+  assert.equal(lookups.length, 2, '反查缺失时复用已取到的同群历史')
+  assert.match(h.ctx._prompts[0].content[0].text, /引用[\s\S]{0,120}同群原消息/)
+  for (let i = 0; i < 85; i++) await emitRaw(h.kernel, groupAtEvent({ at: false, text: '路过', messageId: 810 + i }))
+  assert.equal((await counts()).pending, 1)
+  const [req] = h.ctx._prompts
+  start(h, req)
+  assert.equal((await counts()).running, 1)
+  end(h, req)
+  assert.equal((await counts()).running, 0)
+})
+
 test('合批共享群历史和重复图，仍保留两人消息、引用和图片来源', async (t) => {
   const h = await boot(t, { pacing: { merge: { enabled: true, windowMs: 2000 }, reply: { enabled: false } } })
   let reads = 0
@@ -323,7 +425,7 @@ test('合批共享群历史和重复图，仍保留两人消息、引用和图�
       { message_id: 742, time: now, message: '不应重复注入乙的正文' },
     ]
   }
-  h.kernel.onebot.msgById = async (id) => ({ message: '被引内容' + id, sender: { user_id: MEMBER_QQ, nickname: '群友' } })
+  h.kernel.onebot.msgById = async (id) => ({ group_id: GROUP_ID, message: '被引内容' + id, sender: { user_id: MEMBER_QQ, nickname: '群友' } })
   h.kernel.pipeline.use('before-turn', (ev) => {
     ev.imageParts.push({ data: 'AAAA', mediaType: 'image/png', name: 'qq-forward:转发A-1' })
   }, { pluginId: 'test-images', order: 999 })
@@ -362,7 +464,7 @@ test('合批内引用唤醒、视频和正文只查一次，保留每条归属�
   h.kernel.onebot.msgById = async id => {
     calls.push(Number(id))
     if (Number(id) === 42 && calls.length === 2) throw new Error('协议暂不可用')
-    return { message: `引用正文${id}`, sender: { user_id: h.kernel.onebot.selfId } }
+    return { group_id: GROUP_ID, message: `引用正文${id}`, sender: { user_id: h.kernel.onebot.selfId } }
   }
   const quote = (messageId, replyTo, at, userId) => emitRaw(h.kernel, groupAtEvent({ text: `问题${messageId}`, messageId, replyTo, at, userId }))
   await Promise.all([quote(751, 41, false, MEMBER_QQ), quote(752, 41, false, ADMIN_QQ)])
@@ -515,6 +617,65 @@ test('冷场分享只在开启的群给出一次近期公开标题，不发送�
   assert.equal(h.sent.length, 0)
 })
 
+test('群主动只跳过上一轮已完成且材料完全相同的机会，新消息、图片、分享、失败和历史未知都放行', async t => {
+  const real = Date.now
+  let offset = new Date().setHours(8, 0, 0, 0) - real()
+  t.mock.method(Date, 'now', () => real() + offset)
+  const h = await boot(t, { pacing: { reply: { enabled: true, groups: [GROUP_ID], quietEnabled: false,
+    silenceEnabled: true, hourlyMax: 60, minGapMs: 60000, coldSilenceMs: 60000 } },
+    pluginConfig: { stickers: { offerPercent: 0 } } })
+  const { kernel, ctx } = h
+  kernel.pacing.stop()
+  const old = { message_id: 101, time: Math.floor(Date.now() / 1000) - 3600, message: '同一条历史' }
+  let history = [old], reads = 0, image = ''
+  kernel.onebot.groupHistory = async () => { reads++; return history }
+  kernel.pipeline.use('before-turn', ev => {
+    if (image) ev.imageParts.push({ name: 'qq-history:H1', mediaType: 'image/png', data: image })
+  }, { order: 900 })
+  kernel.state.get(chat).lastInboundAt = Date.now() - 120000
+  kernel.pacing.tickNow()
+  async function fire(expected, result = 'completed') {
+    const before = ctx._prompts.length, prior = reads
+    offset += 9 * 60000
+    kernel.pacing.tickNow()
+    await waitFor(() => reads > prior && !kernel.workCounts().processing)
+    assert.equal(reads, prior + 1, '每轮只查一次历史')
+    assert.equal(ctx._prompts.length, before + Number(expected))
+    if (!expected) return
+    const req = ctx._prompts.at(-1)
+    start(h, req)
+    ctx.emit('session/event', { id: req.sessionId }, { type: 'turn/end', data: { reason: { kind: result } } })
+  }
+  await fire(true)
+  await fire(false)
+  history = [{ ...old, message_id: 102 }]
+  await fire(true, 'error')
+  await fire(true)
+  await fire(false)
+  image = 'AAAA'
+  await fire(true)
+  image = 'AAAB'
+  await fire(true)
+  kernel.shared.recordPublicVideo({ channel: 'timer', bvid: 'BV1GJ411x7h7', title: '新的公开视频' })
+  await fire(true)
+  assert.match(ctx._prompts.at(-1).content[0].text, /新的公开视频/)
+  kernel.shared.recordPublicVideo({ channel: 'self', bvid: 'BV1xx411c7mD', title: '新的公开视频' })
+  await fire(true)
+  assert.match(ctx._prompts.at(-1).content[0].text, /新的公开视频/, '重名的新视频仍可分享')
+  ctx.setPromptHandler(req => {
+    if (req.content.some(part => part.type === 'image')) throw new Error('MODEL_DOES_NOT_SUPPORT_IMAGES')
+  })
+  await fire(2)
+  ctx.setPromptHandler(null)
+  await fire(true)
+  await fire(false)
+  await emitRaw(kernel, groupAtEvent({ messageId: 109, at: false, text: '新入站' }))
+  await fire(true)
+  history = []
+  await fire(true)
+  await fire(true)
+})
+
 test('主动接话诊断覆盖准备、宿主准入、消费和发送确认且不回显正文或账号', async t => {
   const h = await triggerColdChat(t)
   const status = async () => (await h.kernel.handleAdminRpc('status')).recentReplies[0]
@@ -643,4 +804,79 @@ test('面板默认值是 60 秒，范围 0~600', async () => {
   assert.equal(f.min, 0)
   assert.equal(f.max, 600)
   assert.equal(f.scale, undefined, '不能再留 scale:1000 —— 子插件项不做换算，留着只会误导')
+})
+
+test('提前收尾只适用于普通私聊明确完成的单次发送，多工具及等待中的插话均可继续', async t => {
+  const h = await boot(t)
+  const target = 'private:' + ADMIN_QQ
+  const name = 'mcp__qq__send_message'
+  const sendRaw = h.kernel.onebot.sendMessage
+  let id = 8100
+  for (const mode of ['完成', '继续', '并行', '前一步', '插话', '未确认', '旧宿主', '群聊']) {
+    let ends = 0
+    const group = mode === '群聊'
+    await emitRaw(h.kernel, (group ? groupAtEvent : privateEvent)({ text: mode + '请求', messageId: ++id }))
+    const req = h.ctx._prompts.at(-1)
+    const session = { id: req.sessionId }
+    start(h, req)
+    const step = (...names) => h.ctx.emit('session/event', session, { type: 'assistant/message', data: {
+      message: { content: names.map((n, i) => ({ type: 'tool-call', name: n, id: 'call' + i })) } } })
+    if (mode === '前一步') step('mcp__qq__browse_groups')
+    step(name, ...(mode === '并行' ? ['mcp__qq__watch_video'] : []))
+    if (mode === '插话') await emitRaw(h.kernel, privateEvent({ text: '我接着说', messageId: ++id }))
+    h.kernel.onebot.sendMessage = mode === '未确认' ? async () => null : sendRaw
+    const exec = { agent: { session }, callId: 'call0', ...(mode !== '旧宿主' ? { concludeTurn() { ends++ } } : {}) }
+    const request = h.ctx.dispatchTool(name, { target: group ? chat : target, text: '答复', final: mode !== '继续' }, exec)
+    if (mode === '未确认') await assert.rejects(request, /确认|消息ID/)
+    else assert.equal((await request).ok, true)
+    assert.equal(ends, Number(mode === '完成'), mode)
+    if (mode === '插话') consumed(h, h.ctx._prompts.at(-1))
+    if (mode === '继续' || mode === '并行') {
+      await h.ctx.dispatchTool('mcp__qq__get_current_time', {}, exec)
+      assert.equal((await h.ctx.dispatchTool(name, { target, text: '我还有一句' }, exec)).ok, true)
+    }
+    end(h, req)
+  }
+})
+
+test('多人插话后明确引用原提问者，只给被回答者续窗，归属不能借最后一句的主人权限', async t => {
+  const h = await boot(t)
+  await emitRaw(h.kernel, groupAtEvent({ userId: MEMBER_QQ, text: '甲的问题', messageId: -881 }))
+  const a = h.ctx._prompts[0]
+  start(h, a)
+  await emitRaw(h.kernel, groupAtEvent({ userId: ADMIN_QQ, text: '乙的补充', messageId: 882 }))
+  consumed(h, h.ctx._prompts[1])
+  const exec = { agent: { session: { id: a.sessionId } } }
+  const call = (name, args) => h.ctx.dispatchTool('mcp__qq__' + name, args, exec)
+  await call('send_message', { target: chat, text: '我在回甲', reply_to: -881 })
+  assert.match(h.sent.at(-1).wire, /reply,id=-881/)
+  assert.equal(h.kernel.conversation.capture(event(MEMBER_QQ)), true)
+  assert.equal(h.kernel.conversation.capture(event(ADMIN_QQ)), false)
+  assert.equal((await call('set_alarm', { note: '喝水', delaySeconds: 600 })).ok, false)
+  const set = await call('set_alarm', { note: '喝水', delaySeconds: 600, request_id: '-881' })
+  assert.equal(set.alarm.ownerQq, String(MEMBER_QQ))
+  assert.equal((await call('cancel_alarm', { id: set.alarm.id, request_id: '882' })).ok, false)
+  await assert.rejects(call('sing', { request_id: '883', song: '虚构' }), /已读请求/)
+  end(h, a)
+})
+
+test('普通插话不让同一网页重复查询，下一轮重新查询', async t => {
+  const h = await boot(t)
+  const hook = h.ctx._listeners.get('tools/execute')[0]
+  let queries = 0
+  const definition = {}
+  const lookup = req => hook({ name: 'web_search', definition, agent: { session: { id: req.sessionId } },
+    arguments: { queries: ['同一公开关键词'] } }, async () => {
+    queries++
+    return { isError: false, value: { sources: [{}], truncated: false }, content: [] }
+  })
+  for (let i = 0; i < 3; i++) {
+    await emitRaw(h.kernel, groupAtEvent({ text: '测试' + i, messageId: 911 + i }))
+    const req = h.ctx._prompts.at(-1)
+    if (i === 1) consumed(h, req)
+    else start(h, req)
+    await lookup(req)
+    assert.equal(queries, i === 2 ? 2 : 1)
+    if (i !== 0) end(h, req)
+  }
 })

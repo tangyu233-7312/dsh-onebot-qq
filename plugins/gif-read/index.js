@@ -134,11 +134,13 @@ export default {
         })
         data = await res.json()
       } catch (e) {
+        if (history) ev._scratch.historyUncertain = true
         bot.log.warn?.('[看动图] 侧车请求失败：' + String(e?.message || e))
         tell(ev, '看动图的服务没连上')
         return
       }
       if (!data?.ok) {
+        if (history) ev._scratch.historyUncertain = true
         bot.log.info?.('[看动图] 侧车拒绝：' + String(data?.code || '') + ' ' + String(data?.error || ''))
         tell(ev, data?.code === 'too_long' ? '这张动图太长，暂时看不了' : '这张动图没抽出画面')
         return
@@ -159,6 +161,7 @@ export default {
         }
       }
       if (!parts.length) {
+        if (history) ev._scratch.historyUncertain = true
         tell(ev, '这张动图的画面没读出来')
         return
       }

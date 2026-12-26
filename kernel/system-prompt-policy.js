@@ -142,6 +142,11 @@ function callPolicy(tools, toolPrefix) {
     qq('send_image') && `已有图片用 ${qq('send_image')}`].filter(Boolean)
   if (senders.length) rules.push('向 QQ 投递时，' + senders.join('，')
     + '。内部正文、Markdown 图片和本地路径不能代替发送；工具已直接投递的内容不重复发送，没有文件发送能力时如实说明。')
+  if (qq('send_message')) {
+    const actions = [qq('browse_groups') && '翻群', (qq('watch_now') || qq('watch_video')) && '看视频', '补充回复']
+    rules.push('一次唤醒可以先发话再' + actions.filter(Boolean).join('、')
+      + '。仅普通私聊的一句完整答复、确定无需再行动时才可填 final:true。')
+  }
   const network = TOOL_GUIDE.filter(([key]) => !key.startsWith('qq:') && names.has(key)).map(([key]) => key)
   if (network.length) {
     const lookup = network.some(key => !['web_fetch', 'weather', 'research', 'free_search_test'].includes(key))

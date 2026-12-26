@@ -663,7 +663,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     pending.clear()
   }
 
-  // ── 静默合批（与旧版同一套语义，别动） ──────────────────────
+  // ── 静默合批 ────────────────────────────────────────────────
   /**
    * 把一轮"已唤醒"的提交推迟 windowMs，窗口内的后续唤醒消息并进来。
    * @param {object} ev 已唤醒事件（ev.wake 有值）
@@ -688,8 +688,12 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     const baseWait = gap > 0 && gap <= num(c.activeGapMs, 15000)
       ? num(c.windowActiveMs, 4000)
       : num(c.windowMs, 800)
+    // 只加快有正文的明确呼叫。宽松群里的普通消息也可能标作 at，须核对真实提及。
+    const direct = slot.evs.length === 1 && String(ev.text || '').trim()
+      && (ev.wake?.kind === 'quote' || (ev.wake?.kind === 'at' && ev.mentionedSelf))
+    const cap = num(c.directWindowMs, MERGE_DEFAULTS.directWindowMs)
     const waited = nowMs() - slot.firstAt
-    const wait = Math.max(0, Math.min(baseWait, num(c.maxWaitMs, 6000) - waited))
+    const wait = Math.max(0, Math.min(baseWait, direct && cap > 0 ? cap : Infinity, num(c.maxWaitMs, 6000) - waited))
     slot.timer = setTimeout(() => flush(key), wait)
     slot.timer.unref?.()
     pending.set(key, slot)
@@ -847,6 +851,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed, pause,
     markProactiveSent: markSent,
     submit, flush,
+    pendingBatches: () => pending.size,
     pendingQuote: (chatKey, id) => pending.get(String(chatKey))?.quotes.get(String(id)),
     consider,
     interestFor,

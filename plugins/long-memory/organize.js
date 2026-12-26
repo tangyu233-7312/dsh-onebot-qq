@@ -505,6 +505,6 @@ export function createOrganizer({
   return {
     run,
     organizeOne,
-    isRunning: () => Boolean(running),
+    isRunning: () => Boolean(running) || scopeRuns.size > 0,
   }
 }

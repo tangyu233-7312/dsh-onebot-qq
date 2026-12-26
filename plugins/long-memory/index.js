@@ -494,12 +494,23 @@ export default {
         ev.hint.push(block)
         ev._scratch.memoryCount = included.length
         if (shown instanceof Map) for (const memory of included) shown.set(memory.id, memoryVersion(memory))
-        const record = () => {
-          recordRecall(included, userTurn)
-          recordAwakeSeed(extras, included, userTurn)
+        if (typeof delta?.defer === 'function') {
+          delta.defer(() => {
+            recordRecall(included, userTurn)
+            recordAwakeSeed(extras, included, userTurn)
+          })
+        } else {
+          // 普通轮只在宿主实际消费时记账。入队后被取消、跳过、改掉的旧版本都不续期。
+          const versions = included.map(m => [m.id, memoryVersion(m)])
+          ;(ev._scratch.onConsumed ||= []).push(() => {
+            if (!autoAllowed(chatKey)) return
+            const rows = resolveDeadlines(versions.map(([id]) => store.get(id)).filter(Boolean), bot.shared.alarms)
+            const expected = new Map(versions)
+            const valid = rows.filter(m => m.scope === chatKey && !m.forgottenAt && memoryVersion(m) === expected.get(m.id))
+            recordRecall(valid, userTurn)
+            recordAwakeSeed(extras, valid, userTurn)
+          })
         }
-        if (typeof delta?.defer === 'function') delta.defer(record)
-        else record()
         if (ev._scratch) ev._scratch['long-memory:injected'] = true
         log.debug?.(`[long-memory] 注入 ${chatKey}：${hits.length} 条候选，${block.length} 字`)
       } catch (e) {
@@ -567,7 +578,7 @@ export default {
           if (!scopeAllowed(scope)) return { ok: false, count: 0, items: [], reason: '这个会话不在「存储范围」里' }
           const limit = num(a.limit, 5, 1, 20)
           const query = String(a.query || '').trim()
-          if (!query && (turn.wakeKind === 'proactive' || turn._wakeKind === 'proactive')) return { ok: true, count: 0, items: [], note: '主动开口时请提供具体话题' }
+          if (!query && turn.wakeKind === 'proactive') return { ok: true, count: 0, items: [], note: '主动开口时请提供具体话题' }
           const { hits } = recall(scope, { text: query, qqList: [String(a.qq || adminQq())], topK: limit })
           const options = decayOpts()
           recordRecall(hits.map((hit) => hit.memory), turn.memoryRecallTurn, 'tool')
@@ -675,6 +686,7 @@ export default {
 
     // ── 给控制台用的能力（`bot.shared.longMemory`；与旧插件的 shared 槽完全无关）──
     bot.shared.longMemory = {
+      running: organizer.isRunning,
       // 空间仅使用当前群允许自动召回的内容，不让旧事件日志绕开权限、修订或期限。
       publicGroupRows() {
         const now = Date.now()

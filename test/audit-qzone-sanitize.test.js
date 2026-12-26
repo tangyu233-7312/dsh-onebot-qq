@@ -54,3 +54,26 @@ test('脱敏后为空 → 拒绝发送（不能发一条空白说说出去）', 
   assert.equal(r2.ok, false)
   assert.match(r2.msg, /不能为空/)
 })
+
+test('空间发布只承认可信成功和明确拒绝，异常响应不自动重发也不回显原文', async () => {
+  for (const [status, data, expected] of [
+    [200, { status: 'ok', retcode: 0 }, 'ok'],
+    [200, { status: 'failed', retcode: 100, message: '拒绝请求' }, 'rejected'],
+    [200, { status: 'failed', retcode: 100, message: '超时' }, 'uncertain'],
+    [502, { status: 'ok' }, 'uncertain'],
+    [200, {}, 'uncertain'],
+    [0, null, 'uncertain'],
+  ]) {
+    const a = fakeAdapter()
+    let attempts = 0
+    a._post = async () => {
+      attempts++
+      if (!status) throw new Error('模拟响应原文')
+      return { status, data: { ...data, detail: '模拟响应原文' } }
+    }
+    const result = await a.sendQzoneMsg({ content: '测试内容' })
+    assert.equal(result[expected], true)
+    assert.doesNotMatch(JSON.stringify(result), /模拟响应原文/)
+    assert.equal(attempts, 1)
+  }
+})

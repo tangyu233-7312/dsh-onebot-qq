@@ -148,10 +148,13 @@ export function createConversationWindow({ config, clock = Date.now, log = conso
     if (!duration()) return skip('窗口已关闭（groupFollowUpMs=0 或插件停用）')
     if (!Array.isArray(turn.participants) || !turn.participants.length) return skip('本轮没有可识别的参与者')
     // Only a delivered reply renews the windows. An internal [不发] answer cannot.
-    for (const qq of turn.participants || []) open(rec.target, qq)
+    if (turn.chatKey && rec.target !== turn.chatKey) return
+    const focus = rec.replyTo != null ? turn._replyAuthors?.get(String(rec.replyTo)) : null
+    for (const qq of focus ? [focus] : turn.participants) open(rec.target, qq)
     return undefined
   }
   return { open, capture, current, submit, flush, hasOpen, clear, noteReply,
+    pendingBatches: () => buffers.size,
     stop() { stopped = true; clear() },
   }
 }

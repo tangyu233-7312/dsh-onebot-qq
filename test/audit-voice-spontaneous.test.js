@@ -320,3 +320,34 @@ test('插件热关：persona-voice.enabled=false → pick() 返回空，调用�
   await waitFor(() => h.sent.length >= 1, { label: 'poke 兜底句' })
   assert.ok(String(h.sent[0].wire).trim().length > 0, '句池关闭不哑火（gate-wake 内置兜底）')
 })
+
+test('拆条必须等上一段确认，拒绝、未知及取消均停止，部分成功不整段重发', async t => {
+  const h = await boot(t, { pacing: { merge: { enabled: false }, reply: { style: {
+    splitEnabled: true, splitProbability: 1, splitMinLen: 6, splitDelayMs: 0, splitMaxParts: 3 } } } })
+  for (const mode of ['ok', 'reject', 'unknown', 'cancel', 'partial']) {
+    const gate = Promise.withResolvers()
+    const controller = new AbortController()
+    const sent = []
+    h.kernel.onebot.sendMessage = async (to, wire) => {
+      sent.push(wire)
+      if (sent.length === 1) {
+        await gate.promise
+        if (mode === 'reject') throw Object.assign(Error('拒绝'), { code: 'delivery_rejected', deliveryOutcome: 'rejected' })
+        if (mode === 'unknown') return null
+        if (mode === 'cancel') controller.abort()
+      }
+      if (mode === 'partial' && sent.length === 2) return null
+      return sent.length
+    }
+    const result = h.kernel.deliver('private:' + ADMIN_QQ, '先发第一条。接着第二条。最后第三条。',
+      { fromTool: true, signal: controller.signal })
+    await waitFor(() => sent.length > 0)
+    await sleep(20)
+    assert.equal(sent.length, 1)
+    gate.resolve()
+    if (mode === 'ok') assert.deepEqual((await result).messageIds, [1, 2, 3])
+    else await assert.rejects(result, err => ['cancel', 'partial'].includes(mode)
+      ? err.deliveryOutcome === 'partial' && err.confirmedMessageIds.length === 1 : true)
+    assert.equal(sent.length, mode === 'ok' ? 3 : mode === 'partial' ? 2 : 1)
+  }
+})

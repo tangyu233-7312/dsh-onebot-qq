@@ -82,8 +82,10 @@ export function createQQWebLookupPolicy({ resolveTurn, now = Date.now, ttlMs = 6
     try { key = requestKey(name, exec.arguments) } catch { return next() }
     if (!key) return next()
     if (exec.signal?.aborted) throw abortReason(exec.signal)
-    let entries = turns.get(turn)
-    if (!entries) { entries = new Map(); turns.set(turn, entries) }
+    // 普通插话换归属快照，但共享本轮效果。自由时间的每批输入仍独立。
+    const owner = turn.awakeEpoch ? turn : (turn._effects ?? turn)
+    let entries = turns.get(owner)
+    if (!entries) { entries = new Map(); turns.set(owner, entries) }
     // DSH 0.3 的执行记录直接带本轮解析到的 definition，不再有 toolSet；旧形状留作兼容。
     let definition = exec.definition
     if (!definition) {

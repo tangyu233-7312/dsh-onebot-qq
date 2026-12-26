@@ -102,6 +102,11 @@ export const CORE_CONTROLS = [
     hint: '上一条离得比较久（不是连发）时，单条只等这么久就发车。',
   },
   {
+    key: 'pacing.merge.directWindowMs', group: '消息设置', type: 'int', label: '明确提问首条等待上限', unit: '毫秒',
+    min: 0, max: 10000, step: 100, default: 1000,
+    hint: '群里单独 @ 或引用机器人并带文字时，首条最多等这么久。连续补充恢复常规合批。0 沿用原等待时间。',
+  },
+  {
     key: 'pacing.merge.windowActiveMs', group: '消息设置', type: 'int', label: '合批等待（对话进行中）', unit: '毫秒',
     min: 0, max: 10000, step: 100, default: 4000,
     hint: '上一条消息来得近（正在聊）时多等一会儿，把 3~5 秒内的几条收成一轮再答。',

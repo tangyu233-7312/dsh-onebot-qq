@@ -25,6 +25,25 @@ function promptTools(ctx, context) {
   }
 }
 
+const REQUEST_TOOLS = new Set(['sing', 'watch_video', 'set_alarm', 'update_alarm', 'cancel_alarm', 'list_alarms', 'remember'])
+
+// 只从本轮已消费的消息中选择请求者。不修改其他并发工具的归属，不赋予额外权限。
+function selectRequester(turn, tool, requestId, adminQq) {
+  if (!turn?.isGroup || turn.awakeEpoch || turn.alarmId || !turn._replyAuthors?.size || !REQUEST_TOOLS.has(tool)) return turn
+  if (!requestId) {
+    if ((tool === 'sing' || tool === 'watch_video') && new Set(turn._replyAuthors.values()).size > 1) {
+      throw new Error('本轮有多人参与，请用 request_id 指明发起请求的消息')
+    }
+    return turn
+  }
+  const owner = turn._replyAuthors.get(String(requestId))
+  if (!owner) throw new Error('请使用本轮已读请求的消息 ID')
+  return Object.assign(Object.create(turn), {
+    _selectedRequest: true, senderQq: Number(owner), triggerMsgId: Number(requestId),
+    participants: [owner], isMaster: turn.isMaster === true && Number(owner) === Number(adminQq),
+  })
+}
+
 export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRuntime }) {
   const { log, replyTrace } = kernel
   // 工具只认宿主给出的会话，不继承其它调用的上下文。
@@ -63,7 +82,7 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
           name: `${prefix}${toolName}`,
           description: def.description,
           parameters: { ...(def.parameters ?? {}), request_id: { type: 'string',
-            description: '自由时间可选：实际请求的消息ID' } },
+            description: '自由时间或多人任务可填本轮已读请求的消息ID' } },
           output: {
             // DSH JSON Schema 子集要求 object 根必须显式声明 additionalProperties: true/false
             schema: { type: 'object', additionalProperties: true },
@@ -80,10 +99,16 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
               throw new Error('「' + scope.label + '」只允许调用 ' + [...scope.tools].join(' / ') + '（这里不能调用 ' + toolName + '）')
             }
             const turn = resolveToolTurn(exec)
-            const turnCtx = kernel.awake?.toolTurn(turn, args, exec) ?? turn
-            if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId)) {
+            const turnCtx = turn?.awakeEpoch
+              ? kernel.awake.toolTurn(turn, args, exec)
+              : selectRequester(turn, toolName, args?.request_id, kernel.adminQq)
+            if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId, turnCtx)) {
               if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
               throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
+            }
+            if (turnCtx?.alarmId && kernel.shared.alarms?.needsMention(turnCtx)
+              && ['speak', 'sing', 'generate_image', 'send_image', 'send_sticker', 'send_file'].includes(toolName)) {
+              throw new Error('群提醒须原生提及请求者，直接用 send_message 发完整文字提醒')
             }
             if (turnCtx?._alarmConflict && !['read_persona', 'list_alarms', 'cancel_alarm'].includes(toolName)) {
               throw new Error('闹钟与其他输入意外混入同一模型轮，已阻止本轮副作用；请等待下一轮用户消息')

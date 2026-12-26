@@ -28,7 +28,7 @@ test('观看及查历史的原生工具回执带图片，关闭画面与附件�
     },
   } : get(name)
   const sid = 'video-output-session'
-  h.kernel.turnBySession.set(sid, { chatKey: 'private:' + ADMIN_QQ, isMaster: true, _triggeredBy: 'master' })
+  h.kernel.turnBySession.set(sid, { chatKey: 'private:' + ADMIN_QQ, isMaster: true })
   const exec = { agent: { session: { id: sid } } }
   const now = h.ctx._registeredTools.get('mcp__qq__watch_now')
   const read = h.ctx._registeredTools.get('mcp__qq__watch_read')

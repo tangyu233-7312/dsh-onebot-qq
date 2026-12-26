@@ -50,12 +50,6 @@ export function createProactiveTurn({ kernel, conversation, proactiveContext, ru
     }
     replyTrace.mark([traceId], 'prepared', 'prepared')
     ev.turnCtx = createTurnContext(ev)
-    // 2026-10-30：给工具留一个"这一轮是谁起的"的标记。
-    // watch_video 靠它区分「它自己起的念头（占额度）」和「主人叫的（不占额度）——
-    // 不给这个标记，工具只能一律当"对话里自己看"，就会出现
-    // 「自己看了 2 个、主人叫了 1 个，可额度显示 3/7」的矛盾。
-    ev.turnCtx._wakeKind = ev.wake?.kind || 'proactive'
-    log.info('[主动接话] 候选入站 → 交模型判断接不接')
     return state.serialize(ev.chatKey, () => {
       if (pacing.pause.paused(chatKey) || (groupChat && !pacing.groupProactiveAllowed(groupId, reason))) {
         replyTrace.mark([traceId], 'suppressed', 'proactive_suppressed')

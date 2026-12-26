@@ -92,6 +92,7 @@ export default {
     const requesterOf = turn => Number(turn?.senderQq) > 0
       ? Number(turn.senderQq) : Number(turn?.voiceRequesterQq) || 0
     const isMasterQq = qq => Number(qq) > 0 && Number(qq) === Number(bot.core?.adminQq)
+    const masterRequest = turn => turn?.isMaster !== false && isMasterQq(requesterOf(turn))
     // 路径全部可配；留空时回落「PATH 里的 python」与「<dataDir>/singing-pack」，
     // 不再写死任何一台机器的绝对路径（原版这里硬编码了开发机的 E:/ D:/ 路径）
     //
@@ -321,7 +322,7 @@ export default {
     }
 
     /** 说话：text → TTS wav → RVC → atempo → mp3。 */
-    async function makeSpeech(text) {
+    async function makeSpeech(text, signal) {
       const { display, tts } = splitText(text, true)
       const n = display.replace(/\s/g, '').length
       if (!n) return { ok: false, reason: '没有能念的字' }
@@ -333,17 +334,18 @@ export default {
       const tag = `sp-${Date.now()}`
 
       // ① 配了 PC 算力网关就先问 PC（NAS 算不动，RVC 还带 GPU 依赖）
-      if (remoteCfg() && await remoteAlive()) {
-        // 不传 apiKey：Key 只存在 PC 的网关配置里，NAS 这边什么都不用配
+      if (remoteCfg() && await remoteAlive({ signal })) {
+        // 密钥只存在 PC 端。
         const enq = await remoteCall('/tts', {
           text: tts, voice: String(cfg().ttsVoice || '冰糖'),
           instruct: String(cfg().ttsInstruct || DEFAULT_INSTRUCT),
           backend: 'mimo-builtin',
           ...modelRequest('tts'),
-        }, { timeoutMs: 20_000 })
+        }, { timeoutMs: 20_000, signal })
         // /tts 是排队接口：先回 job id，要轮询到 done 才有 wav。
         // 之前直接把 job 响应当成 wav 判断，所以永远「没给出 wav」。
-        const rr = enq.ok && enq.job ? await remoteWait(enq.job, { timeoutMs: 600_000 }) : enq
+        const rr = enq.ok && enq.job ? await remoteWait(enq.job, { timeoutMs: 600_000, signal }) : enq
+        signal?.throwIfAborted()
         if (rr.ok && (rr.wav || rr.mp3)) {
           // PC 全包：TTS 合成 + RVC 音色转换都在那边做完（模型也在那边）。
           // 这里只落盘，然后交给 sendAsVoice 转 silk 发出去。
@@ -617,7 +619,7 @@ export default {
         turn.voiceSpoke = sent + 1
         let delivered = false
         try {
-          const r = await makeSpeech(args?.text ?? '')
+          const r = await makeSpeech(args?.text ?? '', exec?.signal)
           if (!r.ok) { log.warn(`[语音] 合成失败（降级为文字）: ${r.reason}`); return r }
           const s = await sendAsVoice(target, r.audio, args?.caption || '', { signal: exec?.signal, turn, free })
           fsp.unlink(r.audio).catch(() => {})
@@ -626,6 +628,9 @@ export default {
           if (!free && turn.wakeKind === 'proactive') turn.proactiveMessages = (Number(turn.proactiveMessages) || 0) + 1
           log.info(`[语音] 发出 ${s.seconds}s / ${s.bytes}B → ${target}`)
           return { ok: true, target, seconds: s.seconds }
+        } catch (error) {
+          if (exec?.signal?.aborted) return { ok: false, cancelled: true, reason: '本次语音已取消' }
+          throw error
         } finally {
           if (!delivered) turn.voiceSpoke = Math.max(0, (Number(turn.voiceSpoke) || 0) - 1)
         }
@@ -654,7 +659,7 @@ export default {
         const free = bot.shared?.freeTime?.active(turn) === true
         if (exec?.signal?.aborted || turn._finished || (turn.awakeEpoch && !free)) return { ok: false, cancelled: true, reason: '本次唱歌已取消' }
         const who = requesterOf(turn)
-        const masterFree = !free && isMasterQq(who) && cfg().singMasterFree !== false
+        const masterFree = !free && masterRequest(turn) && cfg().singMasterFree !== false
         const cap = Math.max(0, Number(cfg().singPerTurn))
         if (free && cap <= 0) return { ok: false, reason: '配置不允许主动唱歌' }
         const sang = Number(turn.voiceSang) || 0
@@ -677,7 +682,7 @@ export default {
           const query = String(args?.song ?? '')
           const turnSnapshot = {
             chatKey: target, sessionId: String(turn.sessionId || ''), senderQq: who,
-            isMaster: isMasterQq(who), isGroup: turn.isGroup === true,
+            isMaster: masterRequest(turn), isGroup: turn.isGroup === true,
             groupId: Number(turn.groupId) || (target.startsWith('group:') ? Number(target.slice(6)) : null),
             subType: String(turn.subType || (target.startsWith('group:') ? 'normal' : 'friend')),
             wakeKind: String(turn.wakeKind || ''),
@@ -763,7 +768,7 @@ export default {
         return voiceJobs.cancel(args.taskId, {
           chatKey: turn.chatKey,
           requesterQq: requesterOf(turn),
-          isMaster: isMasterQq(requesterOf(turn)),
+          isMaster: masterRequest(turn),
         })
       },
     })
@@ -775,7 +780,7 @@ export default {
         const turn = bot.currentTurn()
         if (!turn?.chatKey) return { ok: false, reason: '没有可信的当前会话' }
         return { ok: true, tasks: voiceJobs.list({ chatKey: turn.chatKey,
-          requesterQq: requesterOf(turn), isMaster: isMasterQq(requesterOf(turn)) }) }
+          requesterQq: requesterOf(turn), isMaster: masterRequest(turn) }) }
       },
     })
 

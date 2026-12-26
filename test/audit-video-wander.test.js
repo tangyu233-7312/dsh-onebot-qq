@@ -145,8 +145,6 @@ function setup(over = {}) {
     // 2026-10-30：投递改成走插件自己的 bot.deliver（内核会按 target 找回它那一轮，
     // 只出站不插话）。这里两个名字都记，测试断言要看全。
     async deliver(to, text) { delivered.push({ to, text }); pluginDelivered.push({ to, text }) },
-    // 2026-10-30：watch_video 现在按 _wakeKind 区分「自己起的念头(self)」和「主人叫的(master)」。
-    // 默认给 null = 主人叫的（不占额度）；要测 self 通道就在 over.turnCtx 里传 { _wakeKind: 'proactive' }
     currentTurn() { return over.turnCtx || null },
     registerTool(name, def) { tools[name] = def },
     registerCommand(name, def) { (shared.commands ??= {})[name] = def },
@@ -378,15 +376,17 @@ test('watch_video：对话里能自己触发一次观看，立刻返回', async 
 test('自主观看只在确认投递后提供公开标题，安静期间只保留观看记录', async t => {
   for (const mode of ['正常', '安静', '关闭标题', '主动跳过']) await t.test(mode, async () => {
     const shares = []
-    const s = setup({ turnCtx: { _wakeKind: 'proactive', chatKey: 'private:10001' },
+    const s = setup({ turnCtx: { wakeKind: 'proactive', chatKey: 'private:10001' },
       cfg: { sendTitle: mode !== '关闭标题' }, skipReason: mode === '主动跳过' ? '没话说' : '',
       shared: { recordPublicVideo: item => shares.push({ item, delivered: s.delivered.length }) } })
     try {
       s.bot.pacing = { pause: { paused: target => mode === '安静' && target === 'private:10001' } }
       const r = await s.tools.watch_video.execute({}, { agent: { session: { id: 'normal' } } })
       assert.equal(r.ok, true)
+      assert.equal(s.shared.watchRunning(), true, '主回合可以结束，重启检查仍须看到观看任务')
       const end = Date.now() + 5000
       while (s.shared.videoWanderStatus().running && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(s.shared.watchRunning(), false)
       assert.equal(s.selfLogRows.length, 1)
       assert.equal(s.delivered.length, ['正常', '关闭标题'].includes(mode) ? 1 : 0)
       assert.equal(shares.length, mode === '正常' ? 1 : 0)
@@ -426,7 +426,7 @@ test('两条路的配额互不占用：定时器刚看过，对话里照样能�
 
 test('对话那条路有自己的冷却（chatCooldownMin），不看定时器的', async () => {
   // 2026-10-30：额度只对「它自己起的念头」生效，所以这里要模拟 proactive 轮
-  const s = setup({ turnCtx: { _wakeKind: 'proactive' }, cfg: { autoEnabled: true, chatCooldownMin: 30 } })
+  const s = setup({ turnCtx: { wakeKind: 'proactive' }, cfg: { autoEnabled: true, chatCooldownMin: 30 } })
   try {
     const r1 = await s.tools.watch_video.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r1.ok, true)
@@ -438,7 +438,7 @@ test('对话那条路有自己的冷却（chatCooldownMin），不看定时器�
 })
 
 test('对话那条路有自己的每日上限（chatMaxPerDay）', async () => {
-  const s = setup({ turnCtx: { _wakeKind: 'proactive' }, cfg: { autoEnabled: true, chatCooldownMin: 0, chatMaxPerDay: 1 } })
+  const s = setup({ turnCtx: { wakeKind: 'proactive' }, cfg: { autoEnabled: true, chatCooldownMin: 0, chatMaxPerDay: 1 } })
   try {
     const r1 = await s.tools.watch_video.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r1.ok, true)
@@ -450,7 +450,7 @@ test('对话那条路有自己的每日上限（chatMaxPerDay）', async () => {
 })
 
 test('chatMaxPerDay=0：对话里完全不允许，定时器不受影响', async () => {
-  const s = setup({ turnCtx: { _wakeKind: 'proactive' }, cfg: { autoEnabled: true, chatMaxPerDay: 0 } })
+  const s = setup({ turnCtx: { wakeKind: 'proactive' }, cfg: { autoEnabled: true, chatMaxPerDay: 0 } })
   try {
     const r = await s.tools.watch_video.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, false)
@@ -843,7 +843,7 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
     const recordsDir = path.join(s.dir, 'state', 'video-wander', 'history', 'records')
     assert.equal(fs.readdirSync(recordsDir).length, 2)
     s.shared.videoWanderReload()
-    s.bot.currentTurn = () => ({ _wakeKind: 'at' })
+    s.bot.currentTurn = () => ({ wakeKind: 'at' })
     assert.equal((await s.tools.watch_now.execute({}, { agent: { session: { id: 'private-test' } } })).ok, true)
     assert.ok(fs.existsSync(oldFrame), '重载、查询和观看均不清理过期帧')
     const status = s.shared.videoWanderStatus()
@@ -904,7 +904,7 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
 test('watch_now：抽到的帧随当前工具回执返回，不换会话', async () => {
   const s = setup({ cfg: { autoEnabled: true } })
   try {
-    const turnCtx = { _wakeKind: 'at' }
+    const turnCtx = { wakeKind: 'at' }
     s.bot.currentTurn = () => turnCtx
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, true)
@@ -914,20 +914,6 @@ test('watch_now：抽到的帧随当前工具回执返回，不换会话', async
     assert.ok(r.frames > 0)
     assert.ok(r.url.includes('bilibili'))
     assert.match(r.message, /你现在就把看到的说出来/, '要明确让它自己开口，而不是等转述')
-  } finally { s.restore() }
-})
-
-test('watch_now：主人在对话里叫它看 → 不占它自己的额度', async () => {
-  const s = setup({ cfg: { autoEnabled: true, chatMaxPerDay: 1 } })
-  try {
-    const turnCtx = { _wakeKind: 'at' }
-    s.bot.currentTurn = () => turnCtx
-    const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
-    assert.equal(r.ok, true)
-    assert.equal(r.channel, 'master')
-    const st = s.shared.videoWanderStatus()
-    assert.equal(st.self.todayCount, 0, '主人叫的不该占自己那份额度')
-    assert.equal(st.master.todayCount, 1)
   } finally { s.restore() }
 })
 
@@ -944,30 +930,24 @@ test('watch_now：不在任何一轮对话里 → 明确拒绝（它只能聊天
 test('watch_now：自己起的念头受 chatMaxPerDay 限制', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatMaxPerDay: 0 } })
   try {
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
+    s.bot.currentTurn = () => ({ wakeKind: 'proactive' })
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, false)
     assert.match(r.reason, /主动接话观看每日上限.*设成 0/)
   } finally { s.restore() }
 })
 
-// ── 2026-10-30 线上：「看来冷却也管着本鱼自己点的」─────────────────
-test('回归：主人说话触发的普通轮 → master 通道，不吃自己的冷却/额度', async () => {
+test('普通点看连续两次仍用点看额度，不受自主观看冷却影响', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatCooldownMin: 30, chatMaxPerDay: 1 } })
   try {
-    // 普通轮：_wakeKind 为空（只有合成轮才有），_triggeredBy = master
-    const turnCtx = { _triggeredBy: 'master' }
-    s.bot.currentTurn = () => turnCtx
-    const r1 = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
-    assert.equal(r1.ok, true)
-    assert.equal(r1.channel, 'master')
-    // 立刻再叫它看一次：同类上限 20 很宽，冷却不该拦
-    const turnCtx2 = { _triggeredBy: 'master' }
-    s.bot.currentTurn = () => turnCtx2
-    const r2 = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
-    assert.equal(r2.ok, true, '主人叫的第二次不该被"刚看过一个"挡住')
+    for (const wakeKind of ['at', 'private']) {
+      s.bot.currentTurn = () => ({ wakeKind, isMaster: true })
+      const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
+      assert.equal(r.ok, true)
+      assert.equal(r.channel, 'master')
+    }
     const st = s.shared.videoWanderStatus()
-    assert.equal(st.self.todayCount, 0, '一次都不该记进它自己的额度')
+    assert.equal(st.self.todayCount, 0)
     assert.equal(st.master.todayCount, 2)
   } finally { s.restore() }
 })
@@ -975,7 +955,7 @@ test('回归：主人说话触发的普通轮 → master 通道，不吃自己�
 test('回归：主动接话起的轮才是 self（这条才占额度）', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatMaxPerDay: 1 } })
   try {
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
+    s.bot.currentTurn = () => ({ wakeKind: 'proactive' })
     const r = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     assert.equal(r.ok, true)
     assert.equal(r.channel, 'self')
@@ -988,10 +968,10 @@ test('重置额度：只清「自己起的念头」的次数与冷却，不动�
   const s = setup({ cfg: { autoEnabled: true, chatCooldownMin: 30, chatMaxPerDay: 1 } })
   try {
     // 自己看一次（占额度）
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
+    s.bot.currentTurn = () => ({ wakeKind: 'proactive' })
     await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     // 主人叫看一次（不占额度）
-    s.bot.currentTurn = () => ({ _triggeredBy: 'master' })
+    s.bot.currentTurn = () => ({ wakeKind: 'private', isMaster: true })
     await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     let st = s.shared.videoWanderStatus()
     assert.equal(st.self.todayCount, 1)
@@ -1009,7 +989,7 @@ test('重置额度：只清「自己起的念头」的次数与冷却，不动�
 test('重置后：本来被冷却挡住的自看又能看了', async () => {
   const s = setup({ cfg: { autoEnabled: true, chatCooldownMin: 30 } })
   try {
-    s.bot.currentTurn = () => ({ _wakeKind: 'proactive' })
+    s.bot.currentTurn = () => ({ wakeKind: 'proactive' })
     await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
     // 冷却中：再自看会被挡
     const blocked = await s.tools.watch_now.execute({}, { agent: { session: { id: 's1' } } })
@@ -1023,7 +1003,7 @@ test('重置后：本来被冷却挡住的自看又能看了', async () => {
 })
 
 test('watch_now 传 url：直接看这条，不挑热门；非 B 站链接如实拒绝', async () => {
-  const s = setup({ turnCtx: { _wakeKind: 'master' } })
+  const s = setup({ turnCtx: { wakeKind: 'private' } })
   try {
     const exec = { agent: { session: { id: 'sess-test' } } }
     const r = await s.tools.watch_now.execute({ url: 'https://www.bilibili.com/video/BV1GJ411x7h7?spm_id_from=333' }, exec)

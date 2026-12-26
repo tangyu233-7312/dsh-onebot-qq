@@ -243,8 +243,9 @@ export function createDshDriver(opts) {
    */
   function classifyImageFailure(e) {
     const text = [e?.code, e?.details?.reason, e?.message].filter(Boolean).join(' ')
-    if (/MODEL_DOES_NOT_SUPPORT_IMAGES|image input/i.test(text)) return 'unsupported'
+    if (/MODEL_DOES_NOT_SUPPORT_IMAGES|(?:does not support|unsupported) image input/i.test(text)) return 'unsupported'
     if (/exceeds the configured|too large|attachment-invalid|TOO_MANY_IMAGES|IMAGES_TOO_LARGE/i.test(text)) return 'size'
+    if (/image input/i.test(text)) return 'unsupported'
     return ''
   }
 
@@ -255,7 +256,7 @@ export function createDshDriver(opts) {
     return text ? `\n\n${text}` : ''
   }
 
-  /** 统一入口：失败先丢图重发纯文本的降级策略，底层提交走 sessionController。 */
+  /** 仅对宿主拒绝附件的情况分级降级，底层提交走 sessionController。 */
   async function prompt(sessionId, promptText, imageParts, submission = {}) {
     submission = { ...submission, requestId: submission.requestId || crypto.randomUUID() }
     const content = contentOf(promptText, imageParts)
@@ -263,8 +264,30 @@ export function createDshDriver(opts) {
     try {
       await submitPrompt(sessionId, content, submission)
     } catch (e) {
-      const kind = imageCount > 0 ? classifyImageFailure(e) : ''
+      let kind = imageCount > 0 ? classifyImageFailure(e) : ''
       if (!kind) throw e
+      submission.onImageFallback?.()
+      // 只在宿主明确拒收附件时依次缩减。每档必须真的减少图片，不因网络错误重提。
+      if (kind === 'size') {
+        let remaining = imageParts.filter(im => im?.data && im.mediaType)
+        for (const [omit, missing] of [
+          [/^qq-history:/, '群历史画面'],
+          [/^(?:video|link)-frame@/, '视频画面'],
+        ]) {
+          const reduced = remaining.filter(im => !omit.test(im.name))
+          if (!reduced.length || reduced.length === remaining.length) continue
+          remaining = reduced
+          try {
+            const notice = '\n[附件超限，' + missing + '未送达。画面以实际所附为准，忽略前文未附的图或时间轴。]'
+            await submitPrompt(sessionId, contentOf(promptText + notice, remaining), submission)
+            return true
+          } catch (retry) {
+            kind = classifyImageFailure(retry)
+            if (!kind) throw retry
+            if (kind !== 'size') break
+          }
+        }
+      }
       log.warn(`${kind === 'size' ? '图片超出 DSH 限额' : '本会话模型不支持图片'}, 丢图重发纯文本 (${sessionId}): ${e.message}`)
       await submitPrompt(sessionId, [
         { type: 'text', text: promptText + degradeSuffix(kind, imageCount) },
@@ -400,6 +423,11 @@ export function createDshDriver(opts) {
         if (state.lastContextId === previous) state.lastContextId = next
       }
       const header = promptText('history.groupHeader').trim()
+      // 文字只给增量，判断群主动轮是否重复要看原始窗口。查不到历史或缺消息 ID 时不作相同判定。
+      if (ev.wake?.kind === 'proactive' && list.every(m => m?.message_id != null && Number(m.time) > 0
+        && (m.message != null || m.raw_message != null))) {
+        ev._scratch.proactiveHistory = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex')
+      }
       if (!lines.length) return ''
       return header ? `\n${header}\n${lines.slice(-count).join('\n')}` : `\n${lines.slice(-count).join('\n')}`
     } catch (e) {
@@ -427,6 +455,12 @@ export function createDshDriver(opts) {
       follows: sessions.size,
       sessions: sessions.size,
     }
+  }
+
+  // 只看宿主已有的运行态，不恢复冷会话，也不据此给工具绑定身份。
+  function agentStatus(sessionId) {
+    try { return (ctx.get?.('agents') ?? ctx.agents)?.get?.(sessionId)?.status }
+    catch { return undefined }
   }
 
   function loadAutoTitles() {
@@ -654,6 +688,7 @@ export function createDshDriver(opts) {
       return () => set.delete(fn)
     },
     fetchGroupContext,
+    agentStatus,
     syncSessionTitles,
     health,
     close,

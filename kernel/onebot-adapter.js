@@ -106,6 +106,9 @@ function recallFailureText(raw, timedOut = false) {
 }
 
 export class OneBotAdapter {
+  // 部分协议的私聊 get_msg 只给发送人。仅以已确认的回执补收件人，不保存正文或落盘。
+  #privateTargets = new Map()
+
   /**
    * @param {{wsUrl?: string, wsToken?: string, httpUrl: string, httpToken?: string, selfId?: number|string|null, log?: object,
    *          avatarDir?: string, avatarCacheHours?: number}} cfg
@@ -381,7 +384,15 @@ export class OneBotAdapter {
           { action, reason, cause })
       }
       const result = deliveryResponse(action, response)
-      if (!result.error) return result.messageId
+      if (!result.error) {
+        const id = String(result.messageId)
+        this.#privateTargets.delete(id)
+        if (this.selfId && chatKey.startsWith('private:')) {
+          this.#privateTargets.set(id, { self: this.selfId, peer: params.user_id, at: Date.now() })
+          if (this.#privateTargets.size > 512) this.#privateTargets.delete(this.#privateTargets.keys().next().value)
+        }
+        return result.messageId
+      }
       const error = result.error
       const clientRejected = response?.status >= 400 && response.status < 500
       if (error.code !== 'delivery_rejected' || clientRejected || attempt >= retries) throw error
@@ -451,20 +462,19 @@ export class OneBotAdapter {
     const { text: safe, hits } = sanitizeSensitive(content || '')
     if (hits.length) this.log.warn(`[空间] 说说里有敏感内容，已隐去 ${hits.join('/')}`)
     const text = String(safe || '').trim()
-    if (!text) return { ok: false, msg: '说说内容不能为空' }
+    if (!text) return { ok: false, rejected: true, msg: '说说内容不能为空' }
     const params = { content: text }
     const list = (Array.isArray(images) ? images : [images]).filter(Boolean).map(String)
     if (list.length) params.images = list.slice(0, 9)
     try {
-      const { data } = await this._post('send_qzone_msg', params, 30000)
-      if (data.status === 'ok') return { ok: true }
-      const raw = String(data?.wording || data?.message || data?.retcode || '')
-      this.log.warn(`[空间] 发说说失败: ${raw.slice(0, 300) || '（无原文）'}`)
-      return { ok: false, raw, msg: raw || '协议端返回失败' }
-    } catch (e) {
-      const raw = String(e?.message || e)
-      this.log.warn(`[空间] 发说说请求异常: ${raw.slice(0, 300)}`)
-      return { ok: false, raw, msg: e?.name === 'TimeoutError' ? '发说说超时' : raw }
+      const response = await this._post('send_qzone_msg', params, 30000)
+      const { data, status, bodyError } = response
+      if (!bodyError && (status == null || (status >= 200 && status < 300))
+        && data?.status === 'ok' && (data.retcode == null || [0, '0'].includes(data.retcode))) return { ok: true }
+      const rejected = deliveryResponse('send_qzone_msg', response).error?.code === 'delivery_rejected'
+      return { ok: false, rejected, uncertain: !rejected, msg: rejected ? '协议端明确拒绝发布' : '空间发布回执不明确' }
+    } catch {
+      return { ok: false, uncertain: true, msg: '空间发布未收到可靠回执' }
     }
   }
 
@@ -518,7 +528,12 @@ export class OneBotAdapter {
   async msgById(messageId) {
     try {
       const { data } = await this._post('get_msg', { message_id: Number(messageId) }, 6000)
-      return data?.status === 'ok' && data?.data ? data.data : null
+      const msg = data?.status === 'ok' ? data.data : null
+      const receipt = this.#privateTargets.get(String(messageId))
+      if (receipt && receipt.self === this.selfId && Date.now() - receipt.at < 86400000
+        && msg?.message_type === 'private' && msg.target_id == null && msg.peer_id == null
+        && Number(msg.sender?.user_id ?? msg.user_id) === this.selfId) return { ...msg, target_id: receipt.peer }
+      return msg ?? null
     } catch (e) {
       this.log.debug(`get_msg 失败 (${messageId}): ${e.message}`)
       return null
@@ -551,9 +566,11 @@ export class OneBotAdapter {
    * 返回的 `file` 可能是 `file://` URL 或原生路径 → 统一经 from协议端FileRef() 归一成本地路径，
    * 调用方（入站文件/表情采集）就不用各写一份 URL 解析。
    */
-  async getFile(fileId) {
+  async getFile(fileId, { deadline = Infinity } = {}) {
     try {
-      const { data } = await this._post('get_file', { file_id: String(fileId) }, 10000)
+      const budget = Math.min(10000, Math.ceil(deadline - Date.now()))
+      if (budget <= 0) return null
+      const { data } = await this._post('get_file', { file_id: String(fileId) }, budget)
       const hit = data?.status === 'ok' && data?.data ? { ...data.data } : null
       if (hit && typeof hit.file === 'string') hit.file = fromOneBotFileRef(hit.file)
       return hit
@@ -593,7 +610,9 @@ export class OneBotAdapter {
     }
     for (const [action, params] of tries) {
       try {
-        const { data } = await this._post(action, params, 15000)
+        const budget = Math.min(15000, Math.ceil((ctx.deadline ?? Infinity) - Date.now()))
+        if (budget <= 0) return null
+        const { data } = await this._post(action, params, budget)
         const url = String(data?.data?.url ?? '')
         if (data?.status === 'ok' && /^https?:\/\//i.test(url)) return url
         this.log.debug(`${action} 没拿到直链: ${String(data?.wording || data?.message || '').slice(0, 120)}`)

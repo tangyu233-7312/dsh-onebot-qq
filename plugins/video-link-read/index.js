@@ -9,9 +9,7 @@
  * 为什么拆成两个插件：
  *   · `video-link-read` 要在 **order 45** 拦链接 —— 那里 `ev.wake` 已经由 gate-wake(10) 判完了，
  *     而且必须**早于** `link-parser`(70)、`persona-voice`(40) 已过，才能干净地把"链接"这条支线截住；
- *   · `video-read` 必须在 **order < 45** 把群文件视频抽成帧塞进 `ev.imageParts` ——
- *     晚了 `kernel:context`(50) 就不认（它只在 imageParts 为空时自己填）。
- *   两个 order 互相咬死，只能拆。
+ *   · 原生视频先取帧，已有视频画面就不再解析第二个链接视频。内核随后补当前图和引用图。
  *
  * 这个插件干的事：消息里有 B 站链接、**并且这条消息是在叫它** →
  *   先问侧车 `/read`，抽几帧塞进 `ev.imageParts`（模型于是"真的看过"这条视频）。

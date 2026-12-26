@@ -68,7 +68,10 @@ export default {
     const keepDays = () => Math.max(1, Math.min(365, Math.round(num(cfg().historyKeepDays, 3))))
     const scopeOptions = (closed = false) => ({ externalTools: { names: ['web_search', 'web_fetch'], maxCalls: researchLimit() }, closed })
     const history = createWatchHistory({ dataDir, dsh, selfLog: bot.selfLog, log })
+    const lifetime = new AbortController()
     let running = false
+    // 无需读取最近观看列表或磁盘记录。涵盖自主、定时、手动和对话点看。
+    bot.shared.watchRunning = () => running
     const jobs = createMediaJobs(bot, 'watch')
     let timer = null
     let cleanupTimer = null
@@ -132,7 +135,7 @@ export default {
     const turnChannelOf = () => {
       const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
       if (bot.shared?.freeTime?.active(turn) === true) return 'leisure'
-      return String(turn?._wakeKind || '') === 'proactive' ? 'self' : 'master'
+      return turn?.wakeKind === 'proactive' ? 'self' : 'master'
     }
 
 
@@ -409,7 +412,7 @@ export default {
     // ── 一次完整的「自己看视频」 ─────────────────────────────
     async function runOnce(reason, trigger = 'timer', job) {
       if (!pluginOn()) return { ok: false, reason: '看视频功能没启用' }
-      const signal = job?.signal
+      const signal = job ? AbortSignal.any([job.signal, lifetime.signal]) : lifetime.signal
       if (running) return { skipped: 'running' }
       running = true
       pending = null
@@ -561,8 +564,10 @@ export default {
           log.info('[看视频的地方] 目标私聊临时安静，保留感想，不主动投递')
           return { ok: true, sent: false, reason: 'paused' }
         }
+        signal.throwIfAborted()
         job?.sending()
-        await bot.deliver(to, text, job?.delivery ?? (autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {}))
+        const delivery = job?.delivery ?? (autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {})
+        await bot.deliver(to, text, { ...delivery, signal })
         history.put({ ...row, sent: true })
         if (autonomous && cfg().sendTitle !== false && pluginOn()) {
           bot.shared.recordPublicVideo?.({ bvid: video.bvid, title: video.title, channel: trigger })
@@ -933,12 +938,7 @@ export default {
         if (!String(cfg().sidecarUrl || '').trim()) return { ok: false, reason: '侧车没配，看不了' }
         if (turnChannelOf() === 'leisure') return inlineWatch.execute(args, exec)
         if (running) return { ok: false, reason: '正在看别的，等这次看完' }
-        // ── 这一轮是谁起的念？（2026-10-30）──────────────────────
-        // 三条通道必须分开算账，否则会出现「自己看了 2 个、主人叫了 1 个，可额度显示 3/7」的矛盾：
-        //   self   = 主动接话那套推出来的念头（pacing 起的轮）→ 占额度、受冷却
-        //   master = 主人在对话里让它看（正常被唤醒的轮）      → 不占额度、不受冷却
-        // 判据来自 TurnContext 的 _wakeKind（内核在 runProactiveTurn 里贴的），
-        // 拿不到就按 master 处理（宁可多让它看，也别把主人叫的挡掉）。
+        // 普通点看、自主观看分别计数，自由时间已交给 inlineWatch。
         const channel = turnChannelOf()
 
         const st = state()
@@ -1191,7 +1191,11 @@ export default {
     }
 
     start()
-    bot.onDispose?.(() => { try { stop() } catch { /* ignore */ } })
+    bot.onDispose?.(() => {
+      stop()
+      lifetime.abort()
+      if (activeWatch?.sessionId) void Promise.resolve(dsh.cancel?.(activeWatch.sessionId)).catch(() => {})
+    })
 
     // 控制台 / 其他插件可以手动触发一次，也能查状态
     bot.shared.videoWanderRunNow = (note) => runOnce(String(note || '手动触发'), 'manual')

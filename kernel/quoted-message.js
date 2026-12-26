@@ -19,19 +19,61 @@ export function batchQuoteText(ev, seen) {
   return `消息 ${id}\n${text}`
 }
 
-export function loadQuotedMessage(ev, onebot) {
-  if (!ev.replyToId) return Promise.resolve(null)
+// 有些协议只返回消息类型和发送者。群号缺失时用当前群历史中的同一条消息，
+// 不把“没查到”当成同一会话，也不把裸 get_msg 的其他附件拼进已核实的历史。
+function ownership(ev, message, onebot) {
+  if (!message) return 'unknown'
+  const id = message.message_id ?? message.messageId
+  if (id != null && String(id) !== String(ev.replyToId)) return 'conflict'
+  if (message.message_type && message.message_type !== (ev.isGroup ? 'group' : 'private')) return 'conflict'
+  const group = message.group_id ?? message.groupId
+  if (ev.isGroup) {
+    if (group == null) return 'unknown'
+    return String(group) === String(ev.groupId) ? 'same' : 'conflict'
+  }
+  if (group != null && Number(group) !== 0) return 'conflict'
+  const self = String(onebot?.selfId || '')
+  const peer = String(ev.sender?.qq || '')
+  const sender = String(message.sender?.user_id ?? message.user_id ?? '')
+  const user = String(message.user_id ?? '')
+  if (!peer || !self || !sender || message.message_type !== 'private') return 'unknown'
+  if (sender !== peer && sender !== self || user && user !== peer && user !== self) return 'conflict'
+  if (sender === peer) {
+    if (message.target_id != null && String(message.target_id) !== self) return 'conflict'
+    return 'same'
+  }
+  const to = String(message.target_id ?? message.peer_id ?? '')
+  if (to) return to === peer ? 'same' : 'conflict'
+  return user === peer ? 'same' : 'unknown'
+}
+
+export async function loadQuotedMessage(ev, onebot) {
+  if (!/^-?[1-9]\d*$/.test(String(ev.replyToId ?? ''))) return null
   const scratch = ev._scratch ??= {}
   const cache = scratch.contextBatch?.quotes ?? scratch.awakeMemoryState?.quotes
   const key = String(ev.replyToId)
-  // 唤醒阶段可能已查过。共享查询结果，授权仍由各条消息分别检查。
   const result = scratch.quotedMessage ?? cache?.get(key) ?? scratch.lookupQuote?.(ev, query) ?? query()
   scratch.quotedMessage = result
   cache?.set(key, result)
-  return result
+  const message = await result
+  return ownership(ev, message, onebot) === 'same' ? message : null
 
   async function query() {
-    return await onebot?.msgById?.(ev.replyToId) || null
+    let hit
+    try { hit = await onebot?.msgById?.(ev.replyToId) } catch { /* 尝试同群历史 */ }
+    const match = ownership(ev, hit, onebot)
+    if (match !== 'unknown') return match === 'same' ? hit : null
+    if (!ev.isGroup || !ev.groupId || !onebot?.groupHistory) return null
+    const batch = scratch.contextBatch
+    const context = (batch ?? scratch).groupContext
+    if (context) await context
+    const recent = (batch?.snapshot?._scratch ?? scratch)['media:historyMessages']
+    const find = list => list?.find(item => String(item?.message_id ?? item?.messageId) === key)
+    let m = find(recent)
+    // 有命中但缺群号，或唤醒判定早于历史准备时，才扩大反查窗口。
+    if (!m && (hit || !context)) m = find(await onebot.groupHistory(ev.groupId, 50))
+    if (!m || ownership(ev, m, onebot) === 'conflict') return null
+    return { ...m, message_type: 'group', group_id: ev.groupId }
   }
 }
 

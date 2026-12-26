@@ -230,7 +230,7 @@ function stubNapcat(kernel) {
   kernel.onebot.groupList = async () => [{ id: GROUP_ID, name: '测试群', group_id: GROUP_ID, group_name: '测试群' }]
   kernel.onebot.friendList = async () => [{ user_id: ADMIN_QQ, nickname: '主人' }]
   kernel.onebot.memberInfo = async (_gid, qq) => ({ user_id: Number(qq), nickname: Number(qq) === ADMIN_QQ ? '主人' : '新人' })
-  kernel.onebot.msgById = async (id) => ({ message_id: Number(id), sender: { user_id: ADMIN_QQ, nickname: '主人' }, message: '被引用的消息' })
+  kernel.onebot.msgById = async (id) => ({ group_id: GROUP_ID, message_type: 'group', message_id: Number(id), sender: { user_id: ADMIN_QQ, nickname: '主人' }, message: '被引用的消息' })
   kernel.onebot.recall = async () => ({ ok: true })
   kernel.onebot.poke = async () => ({ ok: true })
   kernel.onebot.sendQzoneMsg = async () => ({ ok: true })

@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { isMasterPrivate } from '../contracts.js'
+import { localDateOf } from '../platform/device-time.js'
 
 const WINDOW = 2 * 3600000
 
@@ -6,6 +8,38 @@ const WINDOW = 2 * 3600000
 export function createProactiveContext(promptText) {
   let latest = null
   const seen = new Map()
+  // 每群仅保留最近一次的摘要。新消息、实际发言或配置重载后，旧回合即使迟到也不能恢复它。
+  const previous = new Map()
+  function invalidate(chatKey) {
+    if (chatKey == null) previous.clear()
+    else previous.delete(chatKey)
+  }
+
+  function duplicate(ev, turn) {
+    if (!ev.isGroup || ev.wake?.kind !== 'proactive') return false
+    const history = ev._scratch.proactiveHistory
+    const old = previous.get(ev.chatKey)
+    if (!history || ev._scratch.historyUncertain || ev.imageParts.some(part => typeof part?.data !== 'string')) {
+      invalidate(ev.chatKey)
+      return false
+    }
+    // 只忽略这次调度自动生成的时间行、图片临时路径。保留原始消息、实际注入的增量、
+    // 当天、接话类型、记忆、提示、图片来源与画面。不同内容即使措辞接近，也交给模型。
+    const hash = createHash('sha256').update(JSON.stringify([
+      turn.sessionId, localDateOf(ev.time), ev.wake, history, ev.historyBlock, ev.text, ev._tail,
+      ev.hint.filter((_, i) => i !== ev._scratch.proactiveClockIndex),
+    ]))
+    for (const part of ev.imageParts) {
+      hash.update(JSON.stringify([part.name, part.sourceMessageId, part.mediaType, part.data.length]))
+      hash.update(part.data)
+    }
+    const digest = hash.digest('hex')
+    if (old?.completed && old.digest === digest) return true
+    const sample = { digest, completed: false }
+    previous.set(ev.chatKey, sample)
+    turn._proactiveSample = sample
+    return false
+  }
 
   function recordVideo({ bvid, title, channel }) {
     if (!['self', 'timer'].includes(channel) || !/^BV[0-9a-zA-Z]{10}$/.test(bvid)) return
@@ -41,6 +75,8 @@ export function createProactiveContext(promptText) {
     if (!candidate || candidate.reserved || Date.now() >= candidate.expires) return
     const text = promptText('proactive.prompt.experience', { title: JSON.stringify(candidate.title) }).trim()
     if (!text) return
+    // 不同视频可能重名。只要有新的分享机会，就必须让模型判断。
+    invalidate(ev.chatKey)
     candidate.reserved = true
     const slot = ev.hint.push(text) - 1
     return accepted => {
@@ -51,5 +87,5 @@ export function createProactiveContext(promptText) {
     }
   }
 
-  return { recordVideo, prepare, offer }
+  return { recordVideo, prepare, offer, duplicate, invalidate }
 }

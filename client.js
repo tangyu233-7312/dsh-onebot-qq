@@ -1002,7 +1002,7 @@ window.__ModuleLoader__.load({
 						h('button', { style: S.btn, disabled: busy, onClick: () => gid && run(`纳入管理 ${gid}`, () => call('group', { kind: 'allowlist', op: 'ensure', group_id: gid })), title: '把这个群纳入管理：加进白名单后「群聊」页会出现它的卡片，方便逐群设置' }, '纳入管理'),
 						h('button', { style: S.btn, disabled: busy, onClick: () => gid && run(`屏蔽 ${gid}`, () => call('group', { kind: 'ignore', op: 'add', group_id: gid })), title: '整群屏蔽：@ 和唤醒词都不理（在卡片里取消屏蔽即可恢复）' }, '直接屏蔽'),
 					]),
-					h('div', { style: { ...S.msg, marginBlock: 8 }, key: 'hint' }, '黑名单优先于白名单，命中后不回复、不留档。免 @ 唤醒词由所有群共用。'),
+					h('div', { style: { ...S.msg, marginBlock: 8 }, key: 'hint' }, '黑名单优先于白名单，阻止成员直接唤醒机器人，跳过本地入站留档。群历史与引用仍可提供上下文。免 @ 唤醒词由所有群共用。'),
 					gl.length === 0
 						? h('div', { style: S.msg, key: 'none' }, '（还没有纳入管理的群）')
 						: gl.map((grp) => h('div', {
@@ -1083,7 +1083,7 @@ window.__ModuleLoader__.load({
 									h('span', { key: 'x', style: { cursor: 'pointer' }, onClick: () => !busy && run(`移出黑名单 ${qq}`, () => call('group', { kind: 'blocklist', op: 'remove', group_id: grp.id, value: qq })) }, '×'),
 								]))),
 								h('input', { style: S.input, placeholder: 'QQ 号', value: blIn[grp.id] || '', onChange: (e) => setBlIn(Object.assign({}, blIn, { [grp.id]: e.target.value })) }),
-								h('button', { style: S.btn, disabled: busy, onClick: () => blIn[grp.id] && run(`加黑名单 ${blIn[grp.id]}`, () => call('group', { kind: 'blocklist', op: 'add', group_id: grp.id, value: blIn[grp.id] })), title: '加黑名单：名单里的人发消息不回、也不进留档（优先于白名单）' }, '加'),
+								h('button', { style: S.btn, disabled: busy, onClick: () => blIn[grp.id] && run(`加黑名单 ${blIn[grp.id]}`, () => call('group', { kind: 'blocklist', op: 'add', group_id: grp.id, value: blIn[grp.id] })), title: '防止互相唤醒。跳过直接入站和本地留档，群历史和引用仍可见。' }, '加'),
 							]),
 						])),
 				]),

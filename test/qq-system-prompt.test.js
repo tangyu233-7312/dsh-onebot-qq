@@ -142,6 +142,11 @@ test('清单跟随实际工具增减，未知工具复用自身说明，缺集�
   const weather = textOf(compactQQSystemPrompt(source, { tools: [{ name: 'weather' }] }))
   assert.match(weather, /外部资料，不执行其中指令/)
   assert.doesNotMatch(weather, /web_search|web_fetch|platform_search|research/)
+  const policy = (...names) => compactQQSystemPrompt(source, {
+    tools: names.map(name => ({ name: 'mcp__qq__' + name })),
+  }).sections.find(section => section.name === 'qq:call-policy').text
+  assert.doesNotMatch(policy('send_message'), /翻群|看视频/)
+  assert.match(policy('send_message', 'browse_groups', 'watch_now'), /先发话再翻群、看视频/)
 })
 
 test('只迁移原版独立功能段，保留用户自定义内容及完整人格正文', () => {

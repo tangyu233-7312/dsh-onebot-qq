@@ -99,10 +99,15 @@ test('GATE-2 黑名单拦下后 passive-tap 不执行：不写留档、不触发
     gate: { groupUserBlocklist: `${GROUP_ID}:${OTHER_QQ}` },
     config: { archive: { enabled: true, dir: archiveDir } },
   })
-  await emitRaw(h.kernel, memberGroupEvent('你好', { id: 7 }))
+  const blocked = groupAtEvent({ userId: OTHER_QQ, messageId: 7, text: '被屏蔽账号的群消息' })
+  await emitRaw(h.kernel, blocked)
   await sleep(40)
   assert.equal(fs.existsSync(path.join(archiveDir, `group_${GROUP_ID}.jsonl`)), false, '黑名单消息不写留档')
   assert.equal(h.ctx._prompts.length, 0)
+  h.kernel.onebot.groupHistory = async () => [{ ...blocked, time: Math.floor(Date.now() / 1000) }]
+  await emitRaw(h.kernel, groupAtEvent({ messageId: 8, text: '看看刚才的群消息' }))
+  assert.equal(h.ctx._prompts.length, 1)
+  assert.match(h.ctx._prompts[0].content[0].text, /被屏蔽账号的群消息/, '允许正常唤醒者看到群历史')
 })
 
 test('GATE-3 主人豁免：群/全局白名单外放行；黑名单/屏蔽群照拦', async (t) => {
@@ -161,12 +166,14 @@ test('WAKE-A2/B 纯 @ 无正文 → 罐头话 + 接续窗口；同一人补正�
   assert.equal(h.tap.last().wake.kind, 'followup')
 })
 
-test('WAKE-C 唤醒词+内容一条发完 → keyword 唤醒，不开窗口', async (t) => {
-  const h = await boot(t, { gate: { keywords: '*: 小助手' } })
-  await emitRaw(h.kernel, memberGroupEvent('小助手 帮我看看这个', { id: 13 }))
-  assert.equal(h.tap.last().wake.kind, 'keyword')
-  assert.ok(String(h.tap.last().wake.keyword).includes('小助手'))
-  await waitFor(() => h.ctx._prompts[0], { label: 'keyword 唤醒进模型' })
+test('WAKE-C 词首称呼和句中单字都按包含匹配交给模型判断', async (t) => {
+  const h = await boot(t, { gate: { keywords: '*: 小助手,鱼', keywordCooldownMs: 0 } })
+  for (const [id, word, text] of [[13, '小助手', '小助手 帮我看看这个'], [14, '鱼', '今天想养鱼了']]) {
+    await emitRaw(h.kernel, memberGroupEvent(text, { id }))
+    assert.equal(h.tap.last().wake.kind, 'keyword')
+    assert.equal(h.tap.last().wake.keyword, word)
+    assert.ok(h.ctx._prompts.at(-1).content[0].text.includes(text))
+  }
 })
 
 test('WAKE-U 人设唤醒词与配置全局词合并生效（默认人设「大肥鱼」+ 配置「小助手」都能唤醒）', async (t) => {
@@ -215,7 +222,7 @@ test('WAKE-S @别人但正文含唤醒词 → 按内容唤醒（不因 @ 别人�
 
 test('WAKE-D/E 引用本机消息 → quote 唤醒；引用别人 → 不越界', async (t) => {
   const h = await boot(t)
-  h.kernel.onebot.msgById = async (id) => ({ message_id: Number(id), sender: { user_id: 999999, nickname: '测试机器人' }, message: '我上一条' })
+  h.kernel.onebot.msgById = async (id) => ({ group_id: GROUP_ID, message_id: Number(id), sender: { user_id: 999999, nickname: '测试机器人' }, message: '我上一条' })
   await emitRaw(h.kernel, {
     post_type: 'message',
     message_type: 'group',
@@ -228,7 +235,7 @@ test('WAKE-D/E 引用本机消息 → quote 唤醒；引用别人 → 不越界'
   assert.equal(h.tap.last().wake.kind, 'quote')
 
   const h2 = await boot(t)
-  h2.kernel.onebot.msgById = async (id) => ({ message_id: Number(id), sender: { user_id: OTHER_QQ, nickname: '别人' }, message: '别人说的' })
+  h2.kernel.onebot.msgById = async (id) => ({ group_id: GROUP_ID, message_id: Number(id), sender: { user_id: OTHER_QQ, nickname: '别人' }, message: '别人说的' })
   await emitRaw(h2.kernel, {
     post_type: 'message',
     message_type: 'group',
@@ -676,4 +683,21 @@ test('normalizeEvent：无 user_id/group_id 的 notice 直接丢；正常 poke/�
   assert.equal(poke.chatKey, `group:${GROUP_ID}`)
   const inc = normalizeEvent({ post_type: 'notice', notice_type: 'group_increase', group_id: GROUP_ID, user_id: MEMBER_QQ }, 3500000001)
   assert.ok(inc, '入群通知仍要进管线（group-welcome 用）')
+})
+
+test('引用撤回只接受明确指令，归属冲突不能触发快捷操作或工具撤回', async t => {
+  const h = await boot(t)
+  const calls = []
+  h.kernel.onebot.recall = async id => { calls.push(String(id)); return { ok: true } }
+  h.kernel.onebot.msgById = async id => ({ message_id: id, group_id: Number(id) === 700 ? GROUP_ID + 1 : GROUP_ID,
+    sender: { user_id: MEMBER_QQ }, message: '虚构引用' })
+  for (const [i, text] of ['先别撤回', '这条怎么撤回？', '你撤回了吗', '请撤回这条！', '撤回'].entries()) {
+    await emitRaw(h.kernel, groupAtEvent({ text, messageId: i + 500, replyTo: i === 4 ? 700 : -710 - i }))
+  }
+  assert.deepEqual(calls, ['-713'])
+  const req = h.ctx._prompts[0]
+  h.ctx.emit('session/event', { id: req.sessionId }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+  await assert.rejects(h.ctx.dispatchTool('mcp__qq__recall', { message_id: 700 },
+    { agent: { session: { id: req.sessionId } } }), /无法核实/)
+  assert.deepEqual(calls, ['-713'])
 })
