@@ -575,6 +575,10 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         }
       }
       const memory = storedMemory(m)
+      // 同秒新增可能抽到相同短码。写入前查全库（含已遗忘），把最终 ID 一并落盘。
+      const baseId = memory.id
+      if (m.id && view.has(baseId)) return { ok: false, reason: '记忆 ID 已存在，已跳过冲突条目' }
+      for (let n = 2; view.has(memory.id); n++) memory.id = baseId + '_' + n
       append({ op: 'add', at: Date.now(), memory })
       applyEvent({ op: 'add', memory, at: Date.now() })
       return { ok: true, merged: false, id: memory.id }
@@ -862,7 +866,8 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         try {
           if (!m || !String(m.text || '').trim()) { skipped.push('空正文'); continue }
           const r = api.add({ ...m, origin: 'import' })
-          if (!r.merged) added += 1
+          if (!r.ok) skipped.push(r.reason)
+          else if (!r.merged) added += 1
         } catch (e) { skipped.push(String(e?.message || e)) }
       }
       try { snapshot() } catch { /* ignore */ }

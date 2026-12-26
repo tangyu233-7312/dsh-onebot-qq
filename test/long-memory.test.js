@@ -130,6 +130,27 @@ test('注入：带保护前缀与时间，空列表返回空块', () => {
 })
 
 // ── 存储层 ────────────────────────────────────────────────────────────────
+test('同秒新增重号不覆盖已有记忆，导入冲突不覆盖其他会话，重开仍可逐条读取', t => {
+  const dir = tmp('collision')
+  const store = createStore({ dir })
+  t.mock.method(Math, 'random', () => 0.125)
+  const createdAt = Date.now()
+  const add = (scope, text) => store.add({ scope, text, createdAt })
+  const first = add('private:1', '旧偏好')
+  store.forget(first.id, '已暂停')
+  const second = add('group:2', '群里约定')
+  const third = add('group:2', '另一条约定')
+  assert.equal(new Set([first.id, second.id, third.id]).size, 3)
+  const book = createStore({ dir })
+  assert.ok(book.get(first.id).forgottenAt)
+  assert.equal(book.get(second.id).text, '群里约定')
+  assert.equal(book.get(third.id).text, '另一条约定')
+  const imported = book.importJson(JSON.stringify([{ id: second.id, scope: 'private:1', text: '导入内容' }]))
+  assert.equal(imported.added, 0)
+  assert.match(imported.skipped[0], /ID/)
+  assert.equal(createStore({ dir }).get(second.id).text, '群里约定')
+})
+
 test('存储：写→重开一致；重复文本合并；软删/恢复；purge 只留删除记录快照', () => {
   const dir = tmp('store')
   const s1 = createStore({ dir, log: { warn() {} } })
