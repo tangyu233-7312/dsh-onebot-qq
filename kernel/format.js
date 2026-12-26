@@ -9,7 +9,7 @@
  */
 
 import { createEvent } from '../contracts.js'
-import { renderPromptText } from './prompt-texts.js'
+import { PROMPT_TEXT_DEFAULTS, renderPromptText } from './prompt-texts.js'
 
 export { escapeCq, escapeCqText, escapeCqParam } from '../platform/cq-file.js'
 
@@ -592,7 +592,12 @@ export function buildPromptText(ev, opts = {}) {
   const tailId = isSynthTurn
     ? (ev.isGroup ? 'proactive.tail.group' : 'proactive.tail.private')
     : ev.wake?.kind === 'followup' ? 'tail.followup' : 'tail.default'
-  const rawTail = (isSynthTurn && customTail) ? customTail : String(t(tailId)).trim()
+  let rawTail = (isSynthTurn && customTail) ? customTail : String(t(tailId)).trim()
+  // 只替换普通私聊的默认收尾。自定义提示、主动轮、插话和自由时间保持原样。
+  if (ev.wake?.kind === 'private' && !ev.isGroup && ev.turnCtx?.deliveryMode === 'queue'
+    && !ev.turnCtx.awakeEpoch && !ev._scratch?.awakeDelta && rawTail === PROMPT_TEXT_DEFAULTS['tail.default']) {
+    rawTail = '[回话用 send_message，不编造对方信息。一次答完请传 "final":true。还要继续发言、翻群或用工具就省略，等回执后继续。]'
+  }
   // 它自己带了「[提醒: …]」就整句用它，否则补上前缀；**配成空串 = 这轮不带收尾句**（不是悄悄补默认值）
   const tail = rawTail ? (rawTail.startsWith('[') ? '\n' + rawTail : '\n[提醒: ' + rawTail + ']') : ''
   // 双保险：拼好的 prompt 再兜一道合法化 —— 历史里只要带一个孤立代理，上游就整轮 400

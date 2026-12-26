@@ -54,11 +54,17 @@ test('真实 HTTP /read：GIF 保留红蓝顺序且改名不误判，普通和�
   })
   const renamed = path.join(dir, 'qq-renamed.jpg')
   fs.writeFileSync(renamed, GIF)
-  for (const file of [gif, renamed, mp4, sparseMp4]) {
+  const read = async (file, maxSeconds) => {
     const response = await fetch('http://127.0.0.1:' + port + '/read', {
-      method: 'POST', body: JSON.stringify({ url: file, frames: 6, maxSeconds: 10 }), signal: AbortSignal.timeout(20000),
+      method: 'POST', body: JSON.stringify({ url: file, frames: 6, maxSeconds }), signal: AbortSignal.timeout(20000),
     })
-    const result = await response.json()
+    return response.json()
+  }
+  assert.equal((await read(mp4, 0.1)).code, 'too_long')
+  const files = [gif, renamed, mp4, sparseMp4]
+  const videos = await Promise.all([read(mp4, 10), read(sparseMp4, 10)])
+  for (const [i, file] of files.entries()) {
+    const result = i < 2 ? await read(file, 10) : videos[i - 2]
     assert.equal(result.ok, true, JSON.stringify(result) + logs)
     assert.equal(result.frames.length, 6, path.basename(file) + ' 必须真实抽出六张')
     const colors = result.frames.map(frame => {

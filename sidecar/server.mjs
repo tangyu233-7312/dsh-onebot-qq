@@ -425,14 +425,27 @@ function limitOf(body) {
   }
 }
 
-async function extractFrames(file, { frames, framesLong, framesSplitSec, maxSide, outDir }) {
+// 普通视频最多两路定位。所有任务（含 GIF 和连续解码回退）共用进程额度。
+const decodeLimit = Math.max(1, Math.floor(Number(CFG.concurrency) || 1))
+const waitingDecoders = []
+let decoding = 0
+async function decode(args) {
+  if (decoding < decodeLimit) decoding++
+  else await new Promise(resolve => waitingDecoders.push(resolve))
+  try { return await run(FFMPEG, args, { timeout: 60000 }) }
+  finally {
+    const next = waitingDecoders.shift()
+    if (next) next()
+    else decoding--
+  }
+}
+
+async function extractFrames(file, { duration, frames, framesLong, framesSplitSec, maxSide, outDir }) {
   if (!FFMPEG) return { ok: false, code: 'no_ffmpeg', error: '找不到 ffmpeg' }
-  const duration = await probeDuration(file)
   if (!duration) return { ok: false, code: 'no_frames', error: 'ffprobe 读不出时长（不是视频？）' }
   // 帧数按**实际时长**动态选（短视频少、长视频多），不再只看请求里那个固定值
   const n = pickFrames(duration, { frames, framesLong, framesSplitSec })
   const side = Math.max(256, Math.min(2048, Number(maxSide) || 1024))
-  const out = []
   // QQ/CDN 可能把 GIF 改名为 JPG/MP4，按文件头识别，不按扩展名。
   const fd = await fsp.open(file, 'r')
   const header = Buffer.alloc(6)
@@ -444,12 +457,12 @@ async function extractFrames(file, { frames, framesLong, framesSplitSec, maxSide
     await fsp.mkdir(sampleDir, { recursive: true })
     // GIF/稀疏时间轴逐点 seek 可能跳帧或无输出；单次解码再均匀采样。
     // round=up 不把后续画面提前；GIF忽略循环，输出上限和命令超时共同限制工作量。
-    const r = await run(FFMPEG, [
+    const r = await decode([
       '-nostdin', ...(isGif ? ['-ignore_loop', '1'] : []), '-i', file,
       '-vf', 'setpts=PTS-STARTPTS,fps=' + n + '/' + duration + ':start_time=0:round=up,' + "scale='min(" + side + ",iw)':-2",
       '-frames:v', String(n), '-start_number', '0', '-q:v', '3', '-y',
       path.join(sampleDir, '%02d.jpg'), '-hide_banner', '-loglevel', 'error',
-    ], { timeout: 60000 })
+    ])
     if (!r.ok) { log('连续解码抽帧失败: ' + String(r.stderr).slice(0, 120)); return sampled }
     for (let i = 0; i < n; i++) {
       const dest = path.join(sampleDir, String(i).padStart(2, '0') + '.jpg')
@@ -465,24 +478,35 @@ async function extractFrames(file, { frames, framesLong, framesSplitSec, maxSide
     if (!sampled.length) return { ok: false, code: 'no_frames', error: 'GIF 一帧都没抽出来' }
     return { ok: true, durationSec: Math.round(duration), frames: sampled }
   }
-  for (let i = 0; i < n; i++) {
+  async function sample(i) {
     // 长短媒体都按时长均匀采样；短 GIF 不能退化为逐秒，否则时间点会超出片尾。
     const t = Math.min(Math.max(0, duration - 0.001), duration * (i + 0.5) / n)
     const dest = path.join(outDir, `${String(i).padStart(2, '0')}.jpg`)
-    const r = await run(FFMPEG, [
+    const r = await decode([
       '-ss', String(Math.max(0, t).toFixed(3)),
       '-i', file,
       '-frames:v', '1',
       '-vf', `scale='min(${side},iw)':-2`,
       '-q:v', '3', '-y',
       dest, '-hide_banner', '-loglevel', 'error',
-    ], { timeout: 60000 })
-    if (!r.ok) { log(`抽第 ${i} 帧失败: ${String(r.stderr).slice(0, 120)}`); continue }
+    ])
+    if (!r.ok) { log(`抽第 ${i} 帧失败: ${String(r.stderr).slice(0, 120)}`); return null }
     try {
       const st = await fsp.stat(dest)
-      if (st.size > 0) out.push({ path: dest, sec: Math.floor(t * 1000) / 1000, bytes: st.size })
+      if (st.size > 0) return { path: dest, sec: Math.floor(t * 1000) / 1000, bytes: st.size }
     } catch { /* 跳过 */ }
   }
+  // 完成顺序可能不同，按原采样序号组装。多任务共享额度时每个视频只排两个采样点。
+  const results = new Array(n)
+  let nextIndex = 0
+  const lanes = os.availableParallelism() >= 4 && decodeLimit > 1 ? 2 : 1
+  await Promise.all(Array.from({ length: Math.min(n, lanes) }, async () => {
+    while (nextIndex < n) {
+      const i = nextIndex++
+      results[i] = await sample(i)
+    }
+  }))
+  const out = results.filter(Boolean)
   // 稀疏MP4也可能因逐点seek丢失后半段；不足时才作一次有界连续解码，正常视频仍走快速路径。
   if (out.length < n) {
     const sampled = await sampleSequentially()
@@ -522,11 +546,6 @@ async function handleRead(body) {
       const st = await fsp.stat(source)
       if (st.size > CFG.maxMb * 1048576) {
         return { ok: false, code: 'too_big', error: `文件 ${mb(st.size)}MB 超过上限 ${CFG.maxMb}MB` }
-      }
-      const dur = await probeDuration(source)
-      meta.durationSec = dur
-      if (dur > LIM.seconds) {
-        return { ok: false, code: 'too_long', error: `视频 ${Math.round(dur)} 秒，超过上限 ${LIM.seconds} 秒` }
       }
     } else {
       const allow = hostAllowed(url)
@@ -588,7 +607,7 @@ async function handleRead(body) {
     // ② 抽帧
     await fsp.mkdir(jobDir, { recursive: true })
     const ext = await extractFrames(source, {
-      frames: LIM.frames,
+      duration: actualDuration, frames: LIM.frames,
       framesLong: body.framesLong,
       framesSplitSec: body.framesSplitSec,
       maxSide: body.maxSide,

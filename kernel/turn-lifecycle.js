@@ -48,15 +48,28 @@ export function createTurnLifecycle(kernel, prefix) {
     if (!PROGRESS_EVENTS.has(event.type)) return
     const key = String(sessionId)
     if (turnSessionTimers.has(key)) watch(key)
-    if (event.type !== 'assistant/message') return
+    if (event.type !== 'assistant/message' && event.type !== 'tool/result') return
     const turn = kernel.turnBySession.get(key)
     if (!turn || turn._finished) return
+    const message = event.data?.message
+    if (event.type === 'tool/result') {
+      // 首步仅按门禁读正文时，确认对应工具成功，才允许下一步声明完成。
+      if (turn._initialReadId) {
+        turn._readConfirmed = turn._initialReadId === message?.toolCallId && message.isError === false
+          && turn.personaReadKinds?.has('md') === true
+        delete turn._initialReadId
+      }
+      return
+    }
     replyTrace.mark(turn._traceIds, 'modelOutput')
-    const content = event.data?.message?.content
-    const calls = Array.isArray(content) ? content.filter(part => part?.type === 'tool-call') : []
-    // 未收到首步时为 undefined，其余不适合提前结束的情况一律置空。
-    turn._singleSendId = turn._singleSendId === undefined && calls.length === 1
-      && calls[0].name === prefix + 'send_message' ? (calls[0].id ?? null) : null
+    if (turn.wakeKind !== 'private' || turn._steered || turn.awakeEpoch || turn.alarmId) return
+    const calls = Array.isArray(message?.content) ? message.content.filter(part => part?.type === 'tool-call') : []
+    const sole = calls.length === 1 ? calls[0] : null
+    const first = turn._singleSendId === undefined
+    delete turn._initialReadId
+    if (first && turn._personaHinted && sole?.name === prefix + 'read_persona') turn._initialReadId = sole.id
+    turn._singleSendId = (first || turn._readConfirmed) && sole?.name === prefix + 'send_message' ? (sole.id ?? null) : null
+    delete turn._readConfirmed
   }
 
   // 仅在已确认单条文字并且模型明确声明完成后调用。发送期间来了新输入仍继续。

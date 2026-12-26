@@ -709,7 +709,7 @@ export async function apply(ctx, bundleConfig = {}) {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
       reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
-      final: { type: 'boolean', description: '仅普通私聊的一句完整答复且无需再行动时才填 true。省略即可在同一轮继续。' },
+      final: { type: 'boolean', description: '普通私聊已答完且无需其他操作时填 true。要继续做事就省略，发送后仍能使用工具。' },
       sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
     },
     async execute(args = {}, exec) {

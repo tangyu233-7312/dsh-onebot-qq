@@ -812,7 +812,7 @@ test('提前收尾只适用于普通私聊明确完成的单次发送，多工�
   const name = 'mcp__qq__send_message'
   const sendRaw = h.kernel.onebot.sendMessage
   let id = 8100
-  for (const mode of ['完成', '继续', '并行', '前一步', '插话', '未确认', '旧宿主', '群聊']) {
+  for (const mode of ['首次读人设', '完成', '继续', '省略', '并行', '前一步', '插话', '未确认', '旧宿主', '群聊']) {
     let ends = 0
     const group = mode === '群聊'
     await emitRaw(h.kernel, (group ? groupAtEvent : privateEvent)({ text: mode + '请求', messageId: ++id }))
@@ -821,17 +821,28 @@ test('提前收尾只适用于普通私聊明确完成的单次发送，多工�
     start(h, req)
     const step = (...names) => h.ctx.emit('session/event', session, { type: 'assistant/message', data: {
       message: { content: names.map((n, i) => ({ type: 'tool-call', name: n, id: 'call' + i })) } } })
+    if (mode === '首次读人设') {
+      assert.match(req.content[0].text, /"final":true/)
+      const readName = 'mcp__qq__read_persona'
+      h.ctx.emit('session/event', session, { type: 'assistant/message', data: {
+        message: { content: [{ type: 'tool-call', name: readName, id: 'read' }] } } })
+      const read = await h.ctx.dispatchTool(readName, { which: 'md' }, { agent: { session }, callId: 'read' })
+      assert.equal(read.ok, true)
+      h.ctx.emit('session/event', session, { type: 'tool/result', data: {
+        message: { toolCallId: 'read', isError: false } } })
+    }
+    if (group) assert.doesNotMatch(req.content[0].text, /"final":true/)
     if (mode === '前一步') step('mcp__qq__browse_groups')
     step(name, ...(mode === '并行' ? ['mcp__qq__watch_video'] : []))
     if (mode === '插话') await emitRaw(h.kernel, privateEvent({ text: '我接着说', messageId: ++id }))
     h.kernel.onebot.sendMessage = mode === '未确认' ? async () => null : sendRaw
     const exec = { agent: { session }, callId: 'call0', ...(mode !== '旧宿主' ? { concludeTurn() { ends++ } } : {}) }
-    const request = h.ctx.dispatchTool(name, { target: group ? chat : target, text: '答复', final: mode !== '继续' }, exec)
+    const request = h.ctx.dispatchTool(name, { target: group ? chat : target, text: '答复', ...(mode === '省略' ? {} : { final: mode !== '继续' }) }, exec)
     if (mode === '未确认') await assert.rejects(request, /确认|消息ID/)
     else assert.equal((await request).ok, true)
-    assert.equal(ends, Number(mode === '完成'), mode)
+    assert.equal(ends, Number(['完成', '首次读人设'].includes(mode)), mode)
     if (mode === '插话') consumed(h, h.ctx._prompts.at(-1))
-    if (mode === '继续' || mode === '并行') {
+    if (mode === '继续' || mode === '省略' || mode === '并行') {
       await h.ctx.dispatchTool('mcp__qq__get_current_time', {}, exec)
       assert.equal((await h.ctx.dispatchTool(name, { target, text: '我还有一句' }, exec)).ok, true)
     }
