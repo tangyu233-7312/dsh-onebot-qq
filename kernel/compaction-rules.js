@@ -49,31 +49,61 @@ export function readRules(raw) {
   return snapshots.get(raw)
 }
 
-export function sessionPolicy(kernel, sessionId) {
+export function sessionRule(kernel, sessionId, uniform) {
+  const fallback = { source: 'unified', pair: uniform }
   const dsh = kernel?.runtime?.dsh
   if (!sessionId || dsh?.agentPreset !== 'qq-chat' || dsh.compaction?.mode !== 'byType'
-    || kernel.scopedSessions?.has(sessionId)) return null
+    || kernel.scopedSessions?.has(sessionId)) return fallback
   const key = kernel.dsh?.findChatKeyBySession(sessionId)
-  if (!/^(private|group):[1-9]\d{0,11}$/.test(key)) return null
+  if (!/^(private|group):[1-9]\d{0,11}$/.test(key)) return fallback
   const rules = readRules(dsh.compaction)
-  if (!rules) return null
+  if (!rules) return fallback
   const override = rules.overrides[key]
-  if (override === 'active') return rules.profiles.active
-  if (override) return override
-  if (key.startsWith('group:')) return rules.profiles.group
-  return rules.profiles[isMasterPrivate(key, kernel.adminQq) ? 'owner' : 'private']
+  if (override && override !== 'active') return { source: 'custom', pair: override }
+  const source = override === 'active' ? 'active' : key.startsWith('group:') ? 'group'
+    : isMasterPrivate(key, kernel.adminQq) ? 'owner' : 'private'
+  return { source, pair: rules.profiles[source] }
 }
 
-// 只覆盖统一参数。保留 DSH 对具体模型的显式设置、引用配置和安全余量。
-export function fitPolicy(base, pair, target, window) {
-  if (!Number.isFinite(window) || window <= 0 || base.retainTail === false) return base
+export function sessionPolicy(kernel, sessionId) {
+  return sessionRule(kernel, sessionId, null).pair
+}
+
+// 0.3 的上限扣除输出预留和压缩余量，0.4 只扣压缩余量。执行、监控共用一份结果。
+// 返回的 config 只供宿主使用。控制台只能发送 display 中的计量数字与规则来源。
+export function compactionPlan(base, rule, target, window, reserved, modern) {
   const model = base.modelPolicies?.find(m => m.provider === target.provider && m.model === target.model)
-  if (model?.retainTail === false || model?.retainRatio != null || model?.retainTokens != null
-    || model?.thresholdRatio != null) return base
-  const thresholdRatio = pair.thresholdPercent / 100
-  const limit = Math.floor(Math.min(window * thresholdRatio, window - (model?.headroomTokens ?? base.headroomTokens ?? 0)))
-  if (limit <= 1) return base
-  // 小窗口留出空间给摘要、系统提示和后续对话，绝不把自动调低的值写回配置。
-  const retainTokens = pair.retainTokens >= limit ? Math.floor(limit / 2) : pair.retainTokens
-  return { ...base, thresholdRatio, retainTokens }
+  const quote = modern && (model?.retainTail ?? base.retainTail) !== true
+  const explicit = model?.retainTail === false || model?.retainRatio != null || model?.retainTokens != null
+    || model?.thresholdRatio != null
+  const pair = !explicit && !quote && base.retainTail !== false && rule?.pair
+  const ratio = pair ? pair.thresholdPercent / 100 : model?.thresholdRatio ?? base.thresholdRatio ?? 0.9
+  const headroom = model?.headroomTokens ?? base.headroomTokens ?? (modern ? 32768 : 65536)
+  const outputReserve = modern ? 0 : reserved
+  const known = Number.isSafeInteger(window) && window > 0 && Number.isSafeInteger(outputReserve)
+  const limit = known ? Math.floor(Math.min(window * ratio, window - outputReserve - headroom)) : null
+  const byRatio = model?.retainRatio ?? base.retainRatio
+  const amount = model?.retainTokens ?? (model?.retainRatio != null ? null : base.retainTokens)
+  const requested = quote ? 0 : pair ? pair.retainTokens : amount ??
+    (known && Number.isSafeInteger(reserved) && Number.isFinite(byRatio) ? Math.floor((window - reserved) * byRatio) : null)
+  const adjusted = Boolean(pair && limit > 1 && requested >= limit)
+  const retainTokens = adjusted ? Math.floor(limit / 2) : requested
+  const config = pair && limit > 1 ? { ...base, thresholdRatio: ratio, retainTokens } : base
+  // 0.4 同模型生成摘要时还要满足最小输出量，否则宿主拒绝这组参数。
+  const summaryMax = model?.maxTokens ?? base.maxTokens ?? model?.headroomTokens ?? base.headroomTokens ?? 65536
+  const minimum = model?.minSummaryTokens ?? base.minSummaryTokens ?? Math.min(16384, summaryMax)
+  const room = window - limit
+  const canSummarize = !modern || (model?.summarizationProvider ?? base.summarizationProvider)
+    || Math.min(summaryMax, Math.floor(room - Math.min(32768, room / 4))) >= minimum
+  const display = {
+    source: explicit ? 'model' : quote ? 'quote' : pair ? rule.source : 'unified',
+    thresholdPercent: Number((ratio * 100).toFixed(6)), retainTokens, adjusted, requested,
+    quote, headroom, outputReserve,
+    thresholdTokens: canSummarize && limit > 1 && retainTokens != null && retainTokens < limit ? limit : null,
+  }
+  return { config, display }
+}
+
+export function fitPolicy(base, pair, target, window) {
+  return compactionPlan(base, { pair }, target, window, 0, base.retainTail != null).config
 }

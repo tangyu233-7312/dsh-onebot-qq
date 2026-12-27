@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url'
 import { loadConfig, resolveRuntimePaths, validateConfig } from '../kernel/config-store.js'
 import { atomicWriteFileSync } from '../platform/atomic.js'
 import { qqPreset, ruleView } from './qq-preset.js'
+import { createContextMonitor } from './context-monitor.js'
 import { resolveDataPath } from '../platform/paths.js'
 import { activePersona, listPersonas, personaSources, switchPersona } from '../platform/persona-ref.js'
 import { previewPersona } from './persona-preview.js'
@@ -45,7 +46,7 @@ import { createMemoryEndpoints } from './memory.js'
 import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
 /** 端点名（host 的未知端点报错信息也用它）。 */
-export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'action']
+export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'context', 'action']
 
 /** 包版本兜底（优先 kernel.version；内核没给时读自身 package.json）。 */
 const requirePkg = createRequire(import.meta.url)
@@ -267,8 +268,9 @@ function listWelcomeImages(dirRaw, limit = 200) {
  * @returns {{handle:(endpoint:string,payload?:object)=>Promise<object>,
  *            store:object, configPath:string, endpoints:string[], schema:Function, status:Function}}
  */
-export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null, getConfigEditor, getPresetPolicy } = {}) {
+export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null, getConfigEditor, getPresetPolicy, service = () => null } = {}) {
   const store = createConfigStore({ kernel, configPath, dataDir, log })
+  const monitor = createContextMonitor({ kernel, service })
 
   const warn = (m) => { try { log?.warn?.(`[控制台] ${m}`) } catch { /* ignore */ } }
 
@@ -1503,13 +1505,17 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   // 只串行会修改配置的操作，状态探测和耗时的媒体/模型动作不占用保存队列。
   let mutationTail = Promise.resolve()
   const configMutation = fn => payload => {
-    const task = mutationTail.then(() => fn(payload))
+    const task = mutationTail.then(() => fn(payload)).then(result => {
+      if (result?.ok && payload?.op !== 'read') monitor.invalidate()
+      return result
+    })
     mutationTail = task.catch(() => {})
     return task
   }
   const queuedAction = configMutation(action)
   const HANDLERS = {
     schema, status, memory, mem,
+    context: monitor.read,
     set: configMutation(set), module: configMutation(module), group: configMutation(group),
     persona: configMutation(persona),
     preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload, getPresetPolicy?.(), store)),

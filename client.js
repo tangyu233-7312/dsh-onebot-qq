@@ -149,6 +149,23 @@ window.__ModuleLoader__.load({
 			.qq-console .qq-loading,.qq-console .qq-typing circle,.qq-console .qq-skeleton::after{animation:none}
 			.qq-console .qq-skeleton::after{content:none}
 		}
+		.qq-console .qq-usage-row{border-bottom:1px solid var(--qq-line);padding:15px 0}
+		.qq-console .qq-usage-main{display:grid;grid-template-columns:minmax(150px,1fr) minmax(245px,1.35fr) auto;align-items:center;gap:10px 24px}
+		.qq-console .qq-usage-main>div{min-width:0}
+		.qq-console .qq-usage-name{font-weight:600;font-size:15px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+		.qq-console .qq-usage-main small,.qq-console .qq-usage-meta dt{color:var(--qq-muted);font-size:12px}
+		.qq-console .qq-usage-track{height:7px;background:var(--qq-hover);border-radius:3px;overflow:hidden;margin:7px 0}
+		.qq-console .qq-usage-track>div{height:100%;background:var(--meter);border-radius:inherit}
+		.qq-console .qq-usage-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr));gap:12px 20px;margin:4px 0 12px}
+		.qq-console .qq-usage-meta dd{margin:1px 0;font-size:14px;font-weight:500}
+		.qq-console .qq-usage-extra{padding:14px;margin-top:12px;background:var(--qq-hover);border-radius:6px}
+		.qq-console .qq-usage-filter{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-block:10px}
+		.qq-console .qq-usage-filter button[aria-pressed=true]{color:var(--qq-link);font-weight:600;background:var(--qq-hover)}
+		@container qq (max-width:780px){
+			.qq-console .qq-usage-main{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+			.qq-console .qq-usage-progress{grid-column:1 / -1;grid-row:2}
+			.qq-console .qq-usage-meta{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+		}
 		@container qq (max-width:660px){
 			.qq-console .qq-top{flex-direction:column-reverse;align-items:stretch;gap:2px}
 			.qq-console .qq-main{justify-content:space-between;gap:6px}
@@ -1418,13 +1435,14 @@ window.__ModuleLoader__.load({
 			return [
 				{ id: 'overview', label: '总览' },
 				...groups.map((g) => ({ id: 'group:' + g, label: g, group: g })),
+				{ id: 'qq-context', label: '上下文监控' },
 				{ id: 'qq-preset', label: 'QQ 专用预设' },
 				{ id: 'plugins', label: '子插件' },
 			]
 		}
 
 		const NAV = [
-			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置', 'QQ 专用预设'] },
+			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置', '上下文监控', 'QQ 专用预设'] },
 			{ title: '人格', groups: ['人设与语气', '记忆', '提示词'] },
 			{ title: '系统', groups: ['运维', '侧车运维', '其他', '子插件'] },
 			{ title: '能力', groups: [] },
@@ -1452,12 +1470,12 @@ window.__ModuleLoader__.load({
 		}
 
 		// 同一组选择用于群卡片和预设页。高活跃是手选值，任何群默认均跟随普通群聊。
-		function TargetRule({ label, group, value, profiles, change, disabled }) {
+		function TargetRule({ label, group, owner, value, profiles, change, disabled }) {
 			const type = value === 'active' ? 'active' : value ? 'custom' : 'inherit'
 			const options = [['inherit', '跟随分类'], ...(group ? [['active', '高活跃群聊']] : []), ['custom', '自定义']]
 			return h('div', { style: S.row }, [
 				h('select', { key: 'type', style: { ...S.input, width: 'auto' }, disabled, 'aria-label': label + ' 压缩策略', value: type,
-					onChange: e => change(e.target.value === 'custom' ? { ...profiles[group ? 'group' : 'private'] }
+					onChange: e => change(e.target.value === 'custom' ? { ...profiles[group ? 'group' : owner ? 'owner' : 'private'] }
 						: e.target.value === 'active' ? 'active' : null) },
 				options.map(([value, name]) => h('option', { key: value, value }, name))),
 				type === 'custom' ? h(CompressionPair, { key: 'pair', label, disabled, pair: value, change })
@@ -1658,9 +1676,214 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		const tokenText = value => Number.isFinite(value) ? value.toLocaleString('en-US') : '—'
+		const percent = (a, b) => a != null && b > 0 ? (100 * a / b).toFixed(2) + '%' : '—'
+		const timeText = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—'
+		const strategyLabel = { ...profileLabels, custom: '指定会话', unified: '统一设置', model: '模型单独设置', quote: '摘要引用' }
+		const pressureState = { cold: '休眠', running: '处理中', loaded: '已加载', missing: '原会话缺失', unavailable: '读取失败', unbound: '未建会话' }
+		const pressureIssue = { off: '自动压缩已关闭', budget: '模型预算不足或参数不可用', window: '模型窗口未知',
+			external: '使用其他预设', preset: '未确认压缩配置' }
+		const methodLabel = { meter: 'DSH 计量 · 用量校准', estimate: 'DSH 计量 · 估算', projected: '历史投影估算', empty: '空会话', unknown: '暂无可信计量' }
+
+		function ContextDetails({ row, call, openPreset, reload, onSnapshot }) {
+			const [details, setDetails] = react.useState(null)
+			const [view, setView] = react.useState(null)
+			const [value, setValue] = react.useState(null)
+			const [error, setError] = react.useState('')
+			const [saving, setSaving] = react.useState(false)
+			const key = row.chatKey
+			react.useEffect(() => {
+				let ignore = false
+				const read = async () => {
+					try {
+						const [result, preset] = await Promise.all([
+							row.state === 'unbound' ? null : call('context', { op: 'detail', chatKey: key, refresh: true }),
+							call('preset', { op: 'read' }),
+						])
+						if (ignore) return
+						if (result && !result.ok) throw new Error(result.error || '未能读取详情')
+						setDetails(result?.rows?.[0] || row)
+						if (result?.rows?.[0]) onSnapshot(result.rows[0])
+						if (!preset?.ok) throw new Error(preset?.error || '未能读取策略')
+						setValue(preset.rules?.overrides[key] ?? null)
+						setView(preset)
+					} catch (e) { if (!ignore) setError(e.message) }
+				}
+				read()
+				return () => { ignore = true }
+			}, [key, call])
+			const save = async () => {
+				setSaving(true); setError('')
+				try {
+					const res = await call('preset', { op: 'target', chatKey: key, value, rulesRevision: view.rulesRevision })
+					if (!res?.ok) throw new Error(res?.error || '策略未保存，请刷新核对')
+					await reload('已保存指定会话策略')
+				} catch (e) { setError(e.message) } finally { setSaving(false) }
+			}
+			const editing = view?.editable && view.rules?.mode === 'byType' && row.issue !== 'external'
+			const changed = editing && JSON.stringify(view.rules.overrides[key] ?? null) !== JSON.stringify(value)
+			const d = details || row
+			const last = d.history?.last, u = d.totals
+			const summary = last && last.before != null && last.after != null
+				? tokenText(last.before) + ' → ' + tokenText(last.after) : '—'
+			const stats = [
+				['模型窗口占用', percent(d.tokens, d.capacity)], ['压缩触发量', tokenText(d.thresholdTokens)],
+				['近期原文', d.quote ? '摘要引用' : tokenText(d.retainTokens)], ['计量方式', methodLabel[d.method] || pressureState[d.state]],
+				['最近一次请求输入', tokenText(d.prior)], ['累计输入', tokenText(u?.input)], ['累计输出', tokenText(u?.output)],
+				['缓存读取 / 占输入', tokenText(u?.read) + ' / ' + percent(u?.read, u?.input)],
+				['历史摘要次数', tokenText(d.history?.summaries)], ['上次生成摘要', timeText(last?.time)],
+				['替换区原文 → 摘要（估算）', summary], ['最后活动', timeText(d.updatedAt)],
+			]
+			return h('div', { className: 'qq-usage-extra' }, [
+				details && h('dl', { key: 'values', className: 'qq-usage-meta' }, stats.map(([label, value]) =>
+					h('div', { key: label }, [h('dt', { key: 'k' }, label), h('dd', { key: 'v' }, value)]))),
+				!details && !error && h('div', { key: 'wait', role: 'status' }, '正在读取计量详情…'),
+				d.adjusted && h('p', { key: 'fit', style: S.msg }, '原设 ' + tokenText(d.requested) + ' token 超过可用预算，本次已自动调低。'),
+				d.recordedWindow && h('p', { key: 'old', style: S.msg }, '模型窗口采用最近一次请求记录。'),
+				d.switching && h('p', { key: 'switch', style: S.msg }, '已按即将切换的模型重新估算。'),
+				d.thresholdTokens < Math.floor(d.capacity * d.thresholdPercent / 100) && d.thresholdTokens > 0
+					&& h('p', { key: 'reserve', style: S.msg }, '触发量受到宿主安全余量及输出预留限制。'),
+				d.source === 'model' && h('p', { key: 'model', style: S.msg }, '模型专用参数优先于此处的会话设置。'),
+				d.sampledAt && h('div', { key: 'date', style: S.msg }, '读取时间 ' + timeText(d.sampledAt) + ' · 单位为 token，累计输入含缓存。'),
+				editing && h('div', { key: 'edit', style: { ...S.row, marginTop: 10, borderTop: line, paddingTop: 10 } }, [
+					h('strong', { key: 'label' }, '调整策略'),
+					h(TargetRule, { key: 'selection', label: key, group: row.type === 'group', value, profiles: view.rules.profiles,
+						owner: row.type === 'owner', change: setValue, disabled: saving }),
+					h('button', { key: 'save', style: S.btn, disabled: saving || !changed || !!(value && value !== 'active' && invalidPair(value)),
+						onClick: save }, saving ? '保存中…' : '保存此会话'),
+				]),
+				view && h('button', { key: 'all', className: 'qq-plain', onClick: openPreset }, editing ? '编辑分类和统一参数' : '查看 QQ 专用预设'),
+				error && h('div', { key: 'error', role: 'alert', className: 'qq-notice' }, error),
+			])
+		}
+
+		function ContextRow({ row, expanded, toggle, api }) {
+			const { type, chatKey, tokens, capacity, remaining, thresholdTokens: limit } = row
+			const id = chatKey.split(':')[1]
+			const title = row.name || (type === 'group' ? '群聊 ' : type === 'owner' ? '主人 ' : '好友 ') + id
+			const fraction = limit && tokens != null ? tokens / limit : null
+			const near = fraction >= .9
+			const color = near ? 'var(--qq-warn)' : 'var(--qq-link)'
+			const reason = pressureIssue[row.issue] || (['missing', 'unbound', 'unavailable'].includes(row.state)
+				? pressureState[row.state] : '暂无可信计量')
+			const budget = remaining == null ? reason : remaining === 0 ? '已到触发线' : '还差 ' + tokenText(remaining) + ' token'
+			const policy = strategyLabel[row.source]
+			const description = [limit || tokens != null ? pressureState[row.state] : null, row.switching && '切换模型', policy,
+				row.thresholdPercent != null ? row.thresholdPercent + '%' : null,
+				row.quote ? null : row.retainTokens != null ? '保留 ' + tokenText(row.retainTokens) + (row.adjusted ? '（已调低）' : '') : null]
+			return h('article', { className: 'qq-usage-row', 'aria-label': title, style: { '--meter': color } }, [
+				h('div', { key: 'main', className: 'qq-usage-main' }, [
+					h('div', { key: 'identity' }, [
+						h('span', { key: 'name', title, className: 'qq-usage-name' }, title),
+						h('small', { key: 'caption' }, [type === 'group' ? '群聊' : profileLabels[type], row.name && id].filter(Boolean).join(' · ')),
+						h('div', { key: 'policy', style: { fontSize: 13, marginTop: 3 } }, description.filter(Boolean).join(' · ')),
+					]),
+					h('div', { key: 'progress', className: 'qq-usage-progress' }, [
+						h('div', { key: 'head', style: { ...S.row, justifyContent: 'space-between', padding: 0 } }, [
+							h('strong', { key: 'left', style: { color: near ? color : 'inherit', fontWeight: 550 } }, budget),
+							fraction != null && h('span', { key: 'pct', style: { color } }, percent(tokens, limit)),
+						]),
+						h('div', { key: 'track', className: 'qq-usage-track', role: fraction != null ? 'progressbar' : undefined,
+							'aria-label': title + ' 压缩进度', 'aria-valuemin': 0, 'aria-valuemax': 100,
+							'aria-valuenow': fraction == null ? undefined : Math.min(100, Math.round(fraction * 10000) / 100) },
+						fraction != null && h('div', { style: { width: Math.min(100, fraction * 100) + '%' } })),
+						h('small', { key: 'context' }, (['estimate', 'projected'].includes(row.method) ? '估算占用 ' : '占用 ')
+							+ tokenText(tokens) + ' / ' + tokenText(capacity) + ' · 触发量 ' + tokenText(limit)),
+					]),
+					h('button', { key: 'more', style: S.btn, 'aria-expanded': expanded, 'aria-label': title + (expanded ? ' 收起详情' : ' 查看详情'),
+						onClick: toggle }, expanded ? '收起' : '详情与策略'),
+				]),
+				expanded && h(ContextDetails, { key: 'details', row, ...api }),
+			])
+		}
+
+		function ContextMonitor({ call, status, refresh, openPreset }) {
+			const [data, setData] = react.useState(null)
+			const [busy, setBusy] = react.useState(true)
+			const [note, setNote] = react.useState('')
+			const [error, setError] = react.useState('')
+			const [filter, setFilter] = react.useState('all')
+			const [order, setOrder] = react.useState('remaining')
+			const [query, setQuery] = react.useState('')
+			const [open, setOpen] = react.useState('')
+			const epoch = react.useRef(0)
+			const load = async (force = false, message = '') => {
+				const current = ++epoch.current
+				setError(''); setBusy(true); setOpen(''); setNote(message)
+				const rows = new Map()
+				try {
+					let offset = 0
+					do {
+						const result = await call('context', { op: 'list', offset, refresh: force })
+						if (epoch.current !== current) return
+						if (!result?.ok || !Array.isArray(result.rows)) throw new Error(result?.error || '未收到用量信息')
+						for (const row of result.rows) rows.set(row.chatKey, row)
+						if (result.next != null && (!Number.isInteger(result.next) || result.next <= offset)) throw new Error('会话分页异常')
+						offset = result.next
+						setData({ rows: [...rows.values()], total: result.total })
+					} while (offset != null)
+				} catch (e) { if (epoch.current === current) setError(e.message) }
+				finally { if (epoch.current === current) setBusy(false) }
+			}
+			react.useEffect(() => { load(); return () => { epoch.current++ } }, [call])
+			const groups = new Map((status.groupList || []).map(g => ['group:' + g.id, g]))
+			const all = (data?.rows || []).map(row => {
+				const group = groups.get(row.chatKey)
+				groups.delete(row.chatKey)
+				return { ...row, name: group?.name || row.name }
+			})
+			if (!busy && data && !error) {
+				for (const [chatKey, g] of groups) {
+					if (!g.hasLine) all.push({ chatKey, type: 'group', name: g.name, state: 'unbound' })
+				}
+			}
+			const rows = all.filter(r => (filter === 'all' || r.type === filter)
+				&& (r.chatKey + ' ' + (r.name || '')).toLowerCase().includes(query.trim().toLowerCase()))
+			rows.sort((a, b) => order === 'remaining' ? (a.remaining ?? Infinity) - (b.remaining ?? Infinity)
+				: (b[order] ?? -1) - (a[order] ?? -1))
+			const sampled = all.filter(r => r.sampledAt).map(r => r.sampledAt)
+			const near = all.filter(r => r.thresholdTokens && r.tokens >= r.thresholdTokens * .9).length
+			const api = { call, openPreset, reload: message => { void refresh(); return load(true, message) },
+				onSnapshot: fresh => setData(previous => previous && ({
+					...previous, rows: previous.rows.map(r => r.chatKey === fresh.chatKey ? fresh : r),
+				})) }
+			return h('section', { 'aria-label': '上下文监控' }, [
+				h('div', { key: 'head', className: 'qq-heading', style: { flexWrap: 'wrap' } }, [
+					h('h3', { key: 'title' }, '上下文监控'),
+					h('div', { key: 'tools', style: S.row }, [
+						sampled.length > 0 && h('span', { key: 'time' }, '最近读取 ' + new Date(Math.max(...sampled)).toLocaleTimeString('zh-CN', { hour12: false })),
+						h('button', { key: 'refresh', className: 'qq-plain', disabled: busy, onClick: () => load(true) }, [icon('RefreshCw'), '刷新用量']),
+					]),
+				]),
+				h('div', { key: 'info', style: { ...S.row, justifyContent: 'space-between', marginTop: 10 } }, [
+					h('div', { key: 'summary' }, [
+						h('strong', { key: 'count' }, '已关联会话 ' + (data?.total ?? '—')),
+						h('span', { key: 'warn', style: { marginLeft: 12, color: near ? 'var(--qq-warn)' : 'var(--qq-muted)' } }, '接近或达到压缩线 ' + near),
+					]),
+					h('button', { key: 'preset', className: 'qq-plain', onClick: openPreset }, ['压缩设置', icon('ChevronRight')]),
+				]),
+				h('div', { key: 'legend', style: S.msg }, '进度按自动压缩触发量计算。到线后由 DSH 在下一步检查，实际时机受新消息和可压缩内容影响。'),
+				h('div', { key: 'filter', className: 'qq-usage-filter' }, [
+					...['all', 'owner', 'private', 'group'].map(k => h('button', { key: k, style: S.btn, 'aria-pressed': filter === k, onClick: () => setFilter(k) },
+						k === 'all' ? '全部' : k === 'group' ? '群聊' : profileLabels[k])),
+					h('input', { key: 'query', style: { ...S.input, flex: '1 1 170px' }, 'aria-label': '筛选聊天', type: 'search', value: query,
+						placeholder: '群名、昵称或号码', onChange: e => setQuery(e.target.value) }),
+					h('select', { key: 'sort', 'aria-label': '会话排序', style: { ...S.input, width: 'auto' }, value: order,
+						onChange: e => setOrder(e.target.value) }, Object.entries({ remaining: '距压缩最近', tokens: '用量最高', updatedAt: '最近活动' })
+							.map(([value, label]) => h('option', { key: value, value }, label))),
+				]),
+				(busy || note) && h('div', { key: 'wait', role: 'status', style: S.msg }, busy ? '读取用量中…' : note),
+				error && h('div', { key: 'error', role: 'alert', className: 'qq-notice' }, '读取失败，请刷新重试。' + error),
+				!busy && !error && !rows.length && h('p', { key: 'empty', style: S.msg }, all.length ? '没有符合条件的会话' : '暂无群聊或私聊会话'),
+				...rows.map(row => h(ContextRow, { key: row.chatKey, row, api, expanded: open === row.chatKey,
+					toggle: () => setOpen(open === row.chatKey ? '' : row.chatKey) })),
+			])
+		}
+
 		function ControlSearch({ query, api, modified }) {
 			const [limit, setLimit] = react.useState(30)
 			const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+			const contextHit = !modified && words.every(word => '上下文监控 token 占用 进度 距离压缩 剩余 历史摘要 缓存命中率'.includes(word))
 			const presetHit = !modified && words.every(word => 'qq 专用预设 qq-chat 上下文压缩触发比例阈值 近期保留量 近期原文 压缩阈值 主人私聊 普通私聊 普通群聊 高活跃群聊 分类压缩 指定会话 统一设置 token thresholdratio retaintokens'.includes(word))
 			const hits = (api.schema?.controls || []).filter(c => {
 				if (c.type === 'info' || (modified && !c.modified)) return false
@@ -1679,7 +1902,8 @@ window.__ModuleLoader__.load({
 				})),
 			})
 			return h('section', { 'aria-label': '设置搜索结果' }, [
-				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length || presetHit ? `${hits.length + Number(presetHit)} 项匹配` : '未找到匹配的设置'),
+				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length || presetHit || contextHit ? `${hits.length + Number(presetHit) + Number(contextHit)} 项匹配` : '未找到匹配的设置'),
+				contextHit && h('button', { key: 'context', className: 'qq-plain', onClick: api.openContext }, ['上下文监控 · 查看用量', icon('ChevronRight')]),
 				presetHit && h('button', { key: 'preset', className: 'qq-plain', onClick: api.openPreset }, ['QQ 专用预设 · 上下文压缩', icon('ChevronRight')]),
 				...hits.slice(0, limit).map((c, i) => h('div', { key: c.key || i, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6 } }, [
 					h('div', { key: 'in', style: S.group }, [...new Set([groupLabel(c.group), c.section].filter(Boolean))].join(' / ')),
@@ -1933,6 +2157,7 @@ window.__ModuleLoader__.load({
 				go(TABS.find(t => t.group === control.group), control)
 			}
 			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError,
+				openContext: () => go(TABS.find(t => t.id === 'qq-context')),
 				openPreset: () => go(TABS.find(t => t.id === 'qq-preset')) }
 			const search = String(query || '').trim()
 			const activeNav = nav || (curTab.id === 'overview' ? '' : categoryOf(curTab))
@@ -1945,6 +2170,7 @@ window.__ModuleLoader__.load({
 				? !loadError && h(ConsoleLoading, { key: 'loading', hasSchema: Boolean(schema), overview })
 				: search || modified ? h(ControlSearch, { key: `search-${search}-${modified}`, query: search, api, modified })
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
+					: curTab.id === 'qq-context' ? h(ContextMonitor, { key: 'context', ...api })
 					: curTab.id === 'qq-preset' ? h(PresetPanel, { key: 'preset', ...api })
 					: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
 						// 合并后需要「动作按钮 + 自定义交互」的页走专用组件；其余全是通用折叠渲染

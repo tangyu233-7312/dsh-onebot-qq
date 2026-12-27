@@ -45,13 +45,15 @@ export async function apply(ctx) {
     if (fields?.retainTokens) supportsTail = Object.hasOwn(fields, 'retainTail')
   } catch { /* 宿主未提供此模块时保留原始预设 */ }
   if (supportsTail == null) ctx.logger.warn('无法确认宿主的压缩能力，保留 QQ 原始预设')
-  const policy = { supportsTail, byType: false, uniform: null }
+  const policy = { supportsTail, byType: false, uniform: null, base: null }
   ctx.on('internal/config', (fiber, next) => {
     const config = next()
     const row = fiber.entry?.options
     if (row?.id !== 'preset-qq-chat' || row.name !== '@deepseek-ai/dsh-agent-preset') return config
     const preset = adaptQQPreset(config, supportsTail)
     const basic = qqCompaction(preset)
+    // 休眠会话没有 Agent。只保留这份压缩参数，监控读取无需挂载预设或恢复会话。
+    policy.base = basic ?? null
     policy.byType = false
     policy.uniform = null
     // 仅替换预设内存副本中的压缩引擎。宿主编辑器、磁盘预设仍为标准 compaction-basic。
