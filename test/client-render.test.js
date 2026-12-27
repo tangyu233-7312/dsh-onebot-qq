@@ -1,6 +1,31 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeShellReact, loadClient, renderClientPage, findElement, textOfNode, countInputs, bootSchema } from './client-fixture.mjs'
+import { defaultRules } from '../kernel/compaction-rules.js'
+
+test('专用预设只允许手动指定高活跃群，切回统一设置时名单不丢失', async t => {
+  const schema = await bootSchema(t)
+  const rules = defaultRules()
+  const active = { thresholdPercent: 45, retainTokens: 60000 }
+  const panel = { active, defaults: active, editable: true, rules, recommended: defaultRules(), rulesRevision: 'v1' }
+  const view = renderClientPage({ tab: 'qq-preset', schema, page: [panel, rules, active, false] })
+  const control = label => findElement(view.tree, n => n.props?.['aria-label'] === label)
+  const button = label => findElement(view.tree, n => n.type === 'button' && textOfNode(n) === label)
+  const change = (el, value) => { el.props.onChange({ target: { value } }); view.rerender() }
+  assert.match(textOfNode(view.tree), /手动指定 0 个/)
+  assert.equal(control('主人私聊 近期原文').props.value, 100000)
+  change(control('群号'), '20001')
+  button('设为高活跃群').props.onClick()
+  view.rerender()
+  assert.match(textOfNode(view.tree), /手动指定 1 个/)
+  change(control('会话类型'), 'private')
+  assert.equal(button('设为高活跃群'), null)
+  change(findElement(view.tree, n => n.props?.value === 'unified'), 'unified')
+  await button('保存模式与分类').props.onClick()
+  const payload = view.requests.at(-1)[2]
+  assert.equal(payload.rules.mode, 'unified')
+  assert.deepEqual(payload.rules.overrides, { 'group:20001': 'active' })
+})
 
 test('控制台能注册到设置入口，数据未到时能显示加载状态', () => {
   const react = makeShellReact({ shell: [] })

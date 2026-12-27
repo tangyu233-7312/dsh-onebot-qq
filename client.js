@@ -998,9 +998,9 @@ window.__ModuleLoader__.load({
 				h('div', { key: 'gmanage' }, [
 					h('div', { style: S.title, key: 'gt' }, '群聊管理'),
 					h('div', { style: S.row, key: 'add' }, [
-						h('input', { style: S.input, placeholder: '群号', value: gid, onChange: (e) => setGid(e.target.value) }),
-						h('button', { style: S.btn, disabled: busy, onClick: () => gid && run(`纳入管理 ${gid}`, () => call('group', { kind: 'allowlist', op: 'ensure', group_id: gid })), title: '把这个群纳入管理：加进白名单后「群聊」页会出现它的卡片，方便逐群设置' }, '纳入管理'),
-						h('button', { style: S.btn, disabled: busy, onClick: () => gid && run(`屏蔽 ${gid}`, () => call('group', { kind: 'ignore', op: 'add', group_id: gid })), title: '整群屏蔽：@ 和唤醒词都不理（在卡片里取消屏蔽即可恢复）' }, '直接屏蔽'),
+						h('input', { key: 'gid', style: S.input, placeholder: '群号', value: gid, onChange: (e) => setGid(e.target.value) }),
+						h('button', { key: 'include', style: S.btn, disabled: busy, onClick: () => gid && run(`纳入管理 ${gid}`, () => call('group', { kind: 'allowlist', op: 'ensure', group_id: gid })), title: '把这个群纳入管理：加进白名单后「群聊」页会出现它的卡片，方便逐群设置' }, '纳入管理'),
+						h('button', { key: 'ignore', style: S.btn, disabled: busy, onClick: () => gid && run(`屏蔽 ${gid}`, () => call('group', { kind: 'ignore', op: 'add', group_id: gid })), title: '整群屏蔽：@ 和唤醒词都不理（在卡片里取消屏蔽即可恢复）' }, '直接屏蔽'),
 					]),
 					h('div', { style: { ...S.msg, marginBlock: 8 }, key: 'hint' }, '黑名单优先于白名单，阻止成员直接唤醒机器人，跳过本地入站留档。群历史与引用仍可提供上下文。免 @ 唤醒词由所有群共用。'),
 					gl.length === 0
@@ -1055,6 +1055,10 @@ window.__ModuleLoader__.load({
 									h('span', { key: 't' }, '允许入群欢迎'),
 								]),
 							]),
+							status.preset?.mode === 'byType' && h(GroupCompression, {
+								key: 'compress-' + status.preset.rulesRevision, grp, preset: status.preset, run, call, busy,
+							}),
+							status.preset?.mode === 'unified' && h('div', { key: 'uniform', style: S.msg }, '上下文压缩使用统一设置，可在「QQ 专用预设」开启分类。'),
 							grp.behavior ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 214px), 1fr))', gap: '2px 22px', marginBlock: 10 }, key: 'behavior' }, [
 								behaviorSelect(grp, 'proactive', '主动接话档位', [['inherit', '跟随全局'], ['topic', '仅热聊接话'], ['off', '不主动接话']]),
 								behaviorSelect(grp, 'experience', '冷场经历分享'),
@@ -1072,8 +1076,8 @@ window.__ModuleLoader__.load({
 									qq,
 									h('span', { key: 'x', style: { cursor: 'pointer' }, onClick: () => !busy && run(`移出白名单 ${qq}`, () => call('group', { kind: 'allowlist', op: 'remove', group_id: grp.id, value: qq })) }, '×'),
 								])),
-								h('input', { style: S.input, placeholder: 'QQ 号', value: qqIn[grp.id] || '', onChange: (e) => setQqIn(Object.assign({}, qqIn, { [grp.id]: e.target.value })) }),
-								h('button', { style: S.btn, disabled: busy, onClick: () => qqIn[grp.id] && run(`加白名单 ${qqIn[grp.id]}`, () => call('group', { kind: 'allowlist', op: 'add', group_id: grp.id, value: qqIn[grp.id] })), title: '加白名单：只有名单里的人叫它才理（留空 = 谁叫都理）' }, '加'),
+								h('input', { key: 'input', style: S.input, placeholder: 'QQ 号', value: qqIn[grp.id] || '', onChange: (e) => setQqIn(Object.assign({}, qqIn, { [grp.id]: e.target.value })) }),
+								h('button', { key: 'add', style: S.btn, disabled: busy, onClick: () => qqIn[grp.id] && run(`加白名单 ${qqIn[grp.id]}`, () => call('group', { kind: 'allowlist', op: 'add', group_id: grp.id, value: qqIn[grp.id] })), title: '加白名单：只有名单里的人叫它才理（留空 = 谁叫都理）' }, '加'),
 							]),
 							// 黑名单（2026-10-07 主人定）：这些人发的消息**不回、不入站**，且优先于白名单
 							h('div', { style: S.row, key: 'bl' }, [
@@ -1082,8 +1086,8 @@ window.__ModuleLoader__.load({
 									qq,
 									h('span', { key: 'x', style: { cursor: 'pointer' }, onClick: () => !busy && run(`移出黑名单 ${qq}`, () => call('group', { kind: 'blocklist', op: 'remove', group_id: grp.id, value: qq })) }, '×'),
 								]))),
-								h('input', { style: S.input, placeholder: 'QQ 号', value: blIn[grp.id] || '', onChange: (e) => setBlIn(Object.assign({}, blIn, { [grp.id]: e.target.value })) }),
-								h('button', { style: S.btn, disabled: busy, onClick: () => blIn[grp.id] && run(`加黑名单 ${blIn[grp.id]}`, () => call('group', { kind: 'blocklist', op: 'add', group_id: grp.id, value: blIn[grp.id] })), title: '防止互相唤醒。跳过直接入站和本地留档，群历史和引用仍可见。' }, '加'),
+								h('input', { key: 'input', style: S.input, placeholder: 'QQ 号', value: blIn[grp.id] || '', onChange: (e) => setBlIn(Object.assign({}, blIn, { [grp.id]: e.target.value })) }),
+								h('button', { key: 'add', style: S.btn, disabled: busy, onClick: () => blIn[grp.id] && run(`加黑名单 ${blIn[grp.id]}`, () => call('group', { kind: 'blocklist', op: 'add', group_id: grp.id, value: blIn[grp.id] })), title: '防止互相唤醒。跳过直接入站和本地留档，群历史和引用仍可见。' }, '加'),
 							]),
 						])),
 				]),
@@ -1427,8 +1431,141 @@ window.__ModuleLoader__.load({
 		]
 		const categoryOf = tab => NAV.find(entry => entry.groups.includes(tab.label))?.title || '能力'
 
-		function PresetPanel({ call, status, setConfirmBox }) {
+		const compactionFields = [
+			['thresholdPercent', '压缩阈值', '%', 10, 90],
+			['retainTokens', '近期原文', 'token', 1000, 500000],
+		]
+		const profileLabels = { owner: '主人私聊', private: '普通私聊', group: '普通群聊', active: '高活跃群聊' }
+		const invalidPair = pair => compactionFields.some(([key, , , min, max]) =>
+			!Number.isInteger(pair?.[key]) || pair[key] < min || pair[key] > max)
+		const pairText = pair => pair ? pair.thresholdPercent + '% · ' + Number(pair.retainTokens).toLocaleString('en-US') + ' token' : ''
+
+		function CompressionPair({ label, pair, change, disabled }) {
+			return h('div', { style: { ...S.row, gap: '6px 14px' } }, compactionFields.map(([key, title, unit, min, max]) =>
+				h('label', { key, style: { ...S.row, gap: 5, fontSize: 13 } }, [
+					title,
+					h('input', { key: 'number', 'aria-label': label + ' ' + title, disabled, type: 'number', min, max, step: 1,
+						style: { ...S.input, width: key === 'retainTokens' ? 98 : 68 },
+						value: pair[key], onChange: e => change({ ...pair, [key]: e.target.value === '' ? '' : Number(e.target.value) }) }),
+					h('span', { key: 'unit', style: S.msg }, unit),
+				])))
+		}
+
+		// 同一组选择用于群卡片和预设页。高活跃是手选值，任何群默认均跟随普通群聊。
+		function TargetRule({ label, group, value, profiles, change, disabled }) {
+			const type = value === 'active' ? 'active' : value ? 'custom' : 'inherit'
+			const options = [['inherit', '跟随分类'], ...(group ? [['active', '高活跃群聊']] : []), ['custom', '自定义']]
+			return h('div', { style: S.row }, [
+				h('select', { key: 'type', style: { ...S.input, width: 'auto' }, disabled, 'aria-label': label + ' 压缩策略', value: type,
+					onChange: e => change(e.target.value === 'custom' ? { ...profiles[group ? 'group' : 'private'] }
+						: e.target.value === 'active' ? 'active' : null) },
+				options.map(([value, name]) => h('option', { key: value, value }, name))),
+				type === 'custom' ? h(CompressionPair, { key: 'pair', label, disabled, pair: value, change })
+					: group && h('span', { style: S.msg, key: 'pair' }, pairText(profiles[type === 'active' ? 'active' : 'group'])),
+			])
+		}
+
+		function GroupCompression({ grp, preset, run, call, busy }) {
+			const [draft, setDraft] = react.useState(grp.compaction)
+			const dirty = JSON.stringify(grp.compaction) !== JSON.stringify(draft)
+			const save = () => run('保存本群压缩策略', () => call('preset', { op: 'target', chatKey: 'group:' + grp.id,
+				value: draft, rulesRevision: preset.rulesRevision }))
+			return h('div', { style: S.row }, [
+				h('span', { key: 'label', style: { fontWeight: 500 } }, '上下文压缩'),
+				h(TargetRule, { key: 'selection', label: '群 ' + grp.id, group: true, value: draft, profiles: preset.profiles, change: setDraft, disabled: busy }),
+				dirty && h('button', { key: 'save', style: S.btn, disabled: busy || (draft && draft !== 'active' && invalidPair(draft)),
+					onClick: save }, '保存本群策略'),
+			])
+		}
+
+		function TargetRules({ rules, change, status, disabled }) {
+			const [kind, setKind] = react.useState('group')
+			const [id, setId] = react.useState('')
+			const group = kind === 'group'
+			const list = group ? status.groupList || [] : (status.lines?.private || []).map(k => ({ id: String(k).replace(/^private:/, '') }))
+			const label = group ? '群号' : 'QQ 号'
+			const key = kind + ':' + id
+			const overrides = rules.overrides
+			const exists = Object.hasOwn(overrides, key)
+			const set = (chat, value) => {
+				const next = { ...overrides }
+				if (value === null) delete next[chat]
+				else next[chat] = value
+				change({ ...rules, overrides: next })
+			}
+			const add = active => {
+				if (exists || !/^[1-9]\d{0,11}$/.test(id)) return
+				set(key, active ? 'active' : { ...rules.profiles[kind] })
+				setId('')
+			}
+			const canAdd = !disabled && !exists && /^[1-9]\d{0,11}$/.test(id)
+			return h('div', { style: { paddingBlock: 8 } }, [
+				h('h4', { key: 'title', style: S.title }, '指定会话'),
+				h('p', { key: 'hint', style: S.msg }, '默认没有高活跃群，需手动指定。自定义优先于分类。选择「跟随分类」可取消单独设置。'),
+				h('div', { style: S.row, key: 'actions' }, [
+					h('select', { key: 'kind', value: kind, 'aria-label': '会话类型', style: { ...S.input, width: 86 }, disabled,
+						onChange: e => { setKind(e.target.value); setId('') } }, [
+						h('option', { key: 'group', value: 'group' }, '群聊'), h('option', { key: 'private', value: 'private' }, '私聊')]),
+					h('input', { key: 'id', 'aria-label': label, list: 'qq-rule-ids', inputMode: 'numeric', placeholder: '选择或输入' + label,
+						value: id, disabled, style: { ...S.input, width: 174 }, onChange: e => setId(e.target.value.trim()) }),
+					h('datalist', { key: 'ids', id: 'qq-rule-ids' }, list.map(item => h('option', { key: item.id, value: item.id }, item.name || item.id))),
+					group && h('button', { key: 'active', type: 'button', disabled: !canAdd, style: S.btn, onClick: () => add(true) }, '设为高活跃群'),
+					h('button', { key: 'custom', type: 'button', disabled: !canAdd, style: S.btn, onClick: () => add(false) }, '添加自定义'),
+				]),
+				id && !canAdd && !disabled && h('span', { key: 'invalid', style: S.msg }, exists ? '已单独设置，请在下方修改。' : '请输入有效的' + label),
+				...Object.entries(overrides).map(([chat, pair]) => {
+					const [kind, id] = chat.split(':')
+					const group = kind === 'group'
+					const name = group && status.groupList?.find(item => String(item.id) === id)?.name
+					const label = (group ? '群聊 ' : '私聊 ') + (name ? name + ' · ' : '') + id
+					return h('div', { key: chat, style: { ...S.row, borderBottom: line, paddingBlock: 7 } }, [
+						h('strong', { key: 'name', style: { flex: '1 1 140px' } }, label),
+						h(TargetRule, { key: 'change', label, group, value: pair, profiles: rules.profiles, change: val => set(chat, val), disabled }),
+					])
+				}),
+			])
+		}
+		function RuleEditor({ view, rules, change, save, status, pending, dirty }) {
+			const classified = rules.mode === 'byType'
+			const count = Object.values(rules.overrides).filter(item => item === 'active').length
+			const invalid = Object.values(rules.profiles).some(invalidPair)
+				|| Object.values(rules.overrides).some(value => value !== 'active' && invalidPair(value))
+			return h('section', { 'aria-label': '会话压缩策略', style: S.card }, [
+				h('h3', { key: 'head', style: S.title }, '上下文压缩'),
+				h('div', { key: 'modes', style: { ...S.row, gap: 18 }, role: 'radiogroup', 'aria-label': '压缩模式' },
+					[['unified', '统一设置'], ['byType', '按会话类型设置']].map(([mode, label]) =>
+						h('label', { key: mode, style: S.row }, [
+							h('input', { key: 'input', type: 'radio', name: 'qq-compaction', value: mode, checked: rules.mode === mode,
+								disabled: pending, onChange: () => change({ ...rules, mode }) }), label,
+						]))),
+				view.rulesInvalid && h('p', { key: 'warning', role: 'alert', style: { color: 'var(--qq-warn)' } }, '原分类配置无效，当前使用统一参数。请检查后重新保存。'),
+				h('p', { key: 'description', style: S.msg }, classified
+					? '每个会话独立计算用量。达到阈值时自动总结早期内容，保留最近的对话原文。主人在群里发言时使用该群策略。'
+					: '所有聊天使用下方的统一参数。已保存的分类参数和指定会话会保留，切回分类模式即可恢复。'),
+				classified && h('div', { key: 'profiles' }, Object.entries(profileLabels).map(([key, label]) =>
+					h('div', { key, style: { ...S.row, borderBottom: line, paddingBlock: 9 } }, [
+						h('div', { key: 'name', style: { flex: '1 1 140px' } }, [
+							h('strong', { key: 'title' }, label),
+							key === 'active' && h('span', { key: 'count', style: { ...S.chip, marginLeft: 6 } }, '手动指定 ' + count + ' 个'),
+							h('div', { key: 'default', style: S.msg }, '推荐 ' + pairText(view.recommended.profiles[key])),
+						]),
+						h(CompressionPair, { key: 'fields', label, pair: rules.profiles[key], disabled: pending,
+							change: pair => change({ ...rules, profiles: { ...rules.profiles, [key]: pair } }) }),
+					]))),
+				classified && h('p', { key: 'limits', style: S.msg }, '阈值 10%–90%，原文 1,000–500,000 token。若原文预算达到模型触发量，运行时自动调低。模型单独配置优先。'),
+				classified && h(TargetRules, { key: 'overrides', rules, change, status, disabled: pending }),
+				invalid && h('p', { key: 'invalid', role: 'alert', style: { color: 'var(--qq-warn)' } }, '请检查比例和原文保留量，两个值都须为范围内的整数。'),
+				h('div', { key: 'save', style: { ...S.row, justifyContent: 'space-between', paddingBlock: 7 } }, [
+					classified && h('button', { key: 'reset', style: S.btn, disabled: pending, onClick: () => change({ ...rules, profiles: view.recommended.profiles }) }, '恢复四类推荐值'),
+					h('span', { key: 'hint', style: S.msg }, dirty ? '有未保存的更改' : '当前使用' + (classified ? '分类策略' : '统一设置')),
+					h('button', { key: 'apply', style: S.tabOn, disabled: pending || invalid || !dirty, onClick: save }, '保存模式与分类'),
+				]),
+			])
+		}
+
+		function PresetPanel({ call, status, setConfirmBox, refresh }) {
 			const [view, setView] = react.useState(null)
+			const [rules, setRules] = react.useState(null)
 			const [draft, setDraft] = react.useState({})
 			const [pending, setPending] = react.useState(true)
 			const [error, setError] = react.useState('')
@@ -1441,8 +1578,11 @@ window.__ModuleLoader__.load({
 					const result = await call('preset', { op, ...values })
 					if (epoch !== latest.current) return
 					if (!result?.ok) throw new Error(result?.error || '未收到预设数据')
-					setView(result); setDraft(result.active || {})
-					if (op !== 'read') setNote(op === 'reset' ? '已恢复默认设置' : '已保存预设')
+					setView(result); setDraft(result.active || {}); setRules(result.rules || null)
+					if (op === 'rules') {
+						setNote('已保存模式与分类，下次自动压缩检查生效')
+						void refresh?.()
+					} else if (op !== 'read') setNote(op === 'reset' ? '已恢复统一默认值' : '已保存统一参数')
 				} catch (e) {
 					if (epoch === latest.current) setError(e.message)
 				} finally { if (epoch === latest.current) setPending(false) }
@@ -1453,9 +1593,10 @@ window.__ModuleLoader__.load({
 			}, [call])
 			const fields = [
 				['thresholdPercent', '压缩触发比例', '%', 10, 90],
-				['retainTokens', '近期保留量', ' token', 1000, 80000],
+				['retainTokens', '近期保留量', ' token', 1000, 500000],
 			]
 			const dirty = view?.editable && fields.some(([key]) => Number(draft[key]) !== view.active[key])
+			const rulesDirty = rules && (view.rulesInvalid || JSON.stringify(rules) !== JSON.stringify(view.rules))
 			const custom = view?.editable && fields.some(([key]) => view.active[key] !== view.defaults[key])
 			const invalid = fields.find(([key, , , min, max]) => {
 				const n = Number(draft[key])
@@ -1469,16 +1610,20 @@ window.__ModuleLoader__.load({
 				h('div', { key: 'head', className: 'qq-heading' }, [
 					h('h3', { key: 'name' }, 'QQ 专用预设 · qq-chat'),
 					h('button', { key: 'refresh', className: 'qq-plain', disabled: pending, title: '重新读取预设', 'aria-label': '重新读取预设',
-						onClick: () => dirty ? setConfirmBox({ title: '放弃未保存的修改？', lines: [], okLabel: '重新读取', onOk: () => request('read') }) : request('read') }, icon('RefreshCw')),
+						onClick: () => dirty || rulesDirty ? setConfirmBox({ title: '放弃未保存的修改？', lines: [], okLabel: '重新读取', onOk: () => request('read') }) : request('read') }, icon('RefreshCw')),
 				]),
 				h('div', { key: 'scope', style: { ...S.row, marginTop: 8 } }, ['group', 'private'].map(k =>
 					h('span', { key: k, style: S.chip }, `${k === 'group' ? '群聊' : '私聊'} · ${binding?.[k] || '默认预设'}`))),
+				rules && h(RuleEditor, { key: 'rules', view, rules, change: setRules, status, dirty: rulesDirty, pending: pending || dirty,
+					save: () => request('rules', { rules, rulesRevision: view.rulesRevision }) }),
 				view?.editable && h('form', { key: 'form', style: S.card, onSubmit: e => {
 					e.preventDefault()
-					if (!pending && dirty && !invalid) request('save', { revision: view.revision,
+					if (!pending && !rulesDirty && dirty && !invalid) request('save', { revision: view.revision,
 						thresholdPercent: Number(draft.thresholdPercent), retainTokens: Number(draft.retainTokens) })
 				} }, [
-					h('h3', { key: 'title' }, '上下文压缩'),
+					h('h3', { key: 'title' }, rules ? '统一参数与默认值' : '上下文压缩'),
+					rules && h('p', { key: 'usage', style: S.msg }, rulesDirty ? '请先保存或撤销上方修改。' : rules.mode === 'byType'
+						? '独立后台任务和无法识别的会话沿用此处设置。' : '当前对全部 QQ 会话生效。'),
 					h('div', { key: 'mode', style: { ...S.msg, marginBlock: 6 } },
 						view.retention === 'unknown' ? '模型摘要 · 未确认宿主的近期原文保留方式，以下为配置值'
 							: '模型摘要 · 压缩后保留近期对话原文'),
@@ -1487,17 +1632,17 @@ window.__ModuleLoader__.load({
 							h('span', { key: 'values', style: { ...S.msg, display: 'block', marginTop: 4 } }, `当前 ${view.active[key]}${unit === '%' ? '%' : ''} · 默认 ${view.defaults[key]}${unit === '%' ? '%' : ''}`)]),
 						h('span', { key: 'input', className: 'qq-inline' }, [
 							h('input', { key: 'n', 'aria-label': label, style: S.input, type: 'number', min, max, step: 1, required: true,
-								value: draft[key], disabled: pending, onChange: e => { setDraft({ ...draft, [key]: e.target.value }); setNote('') } }),
+								value: draft[key], disabled: pending || !!rulesDirty, onChange: e => { setDraft({ ...draft, [key]: e.target.value }); setNote('') } }),
 							h('span', { key: 'unit', style: { ...S.msg, minWidth: 40 } }, unit),
 						]),
 					])),
 					invalid && h('div', { key: 'invalid', role: 'alert', style: { color: 'var(--qq-warn)' } }, `${invalid[1]}须为 ${invalid[3]} 到 ${invalid[4]} 之间的整数`),
-					!invalid && Number(draft.retainTokens) >= Math.floor(131072 * Number(draft.thresholdPercent) / 100)
+					!rules && !invalid && Number(draft.retainTokens) >= Math.floor(131072 * Number(draft.thresholdPercent) / 100)
 						&& h('p', { key: 'window', style: { color: 'var(--qq-warn)' } }, '使用 128K 或更小窗口时，请调低近期保留量，使其小于压缩触发阈值。'),
-					h('p', { key: 'scope', style: S.msg }, '保存后新加载的 qq-chat 会话使用新值。已加载的会话可能沿用旧值，直到重新加载。'),
+					h('p', { key: 'scope', style: S.msg }, rules ? '原文保留量达到模型触发量时，本次自动压缩会将保留量临时调至触发量的一半。' : '保存后新加载的 qq-chat 会话使用新值。已加载的会话可能沿用旧值，直到重新加载。'),
 					h('div', { key: 'buttons', style: { ...S.row, justifyContent: 'space-between' } }, [
-						h('button', { key: 'reset', type: 'button', className: 'qq-plain', disabled: pending || !custom, onClick: confirmReset }, [icon('RotateCcw', 14), '恢复默认']),
-						h('button', { key: 'save', type: 'submit', style: S.tabOn, disabled: pending || !dirty || !!invalid }, '保存预设'),
+						h('button', { key: 'reset', type: 'button', className: 'qq-plain', disabled: pending || !!rulesDirty || !custom, onClick: confirmReset }, [icon('RotateCcw', 14), '恢复统一默认值']),
+						h('button', { key: 'save', type: 'submit', style: S.tabOn, disabled: pending || !!rulesDirty || !dirty || !!invalid }, '保存统一参数'),
 					]),
 				]),
 				view && !view.editable && h('p', { key: 'readonly', style: S.msg }, view.retention === 'quote'
@@ -1516,7 +1661,7 @@ window.__ModuleLoader__.load({
 		function ControlSearch({ query, api, modified }) {
 			const [limit, setLimit] = react.useState(30)
 			const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-			const presetHit = !modified && words.every(word => 'qq 专用预设 qq-chat 上下文压缩触发比例阈值 近期保留量 token thresholdratio retaintokens'.includes(word))
+			const presetHit = !modified && words.every(word => 'qq 专用预设 qq-chat 上下文压缩触发比例阈值 近期保留量 近期原文 压缩阈值 主人私聊 普通私聊 普通群聊 高活跃群聊 分类压缩 指定会话 统一设置 token thresholdratio retaintokens'.includes(word))
 			const hits = (api.schema?.controls || []).filter(c => {
 				if (c.type === 'info' || (modified && !c.modified)) return false
 				const terms = [c.label, c.group, groupLabel(c.group), c.section, c.key, c.plugin].filter(Boolean).join(' ').toLowerCase()

@@ -45,12 +45,25 @@ export async function apply(ctx) {
     if (fields?.retainTokens) supportsTail = Object.hasOwn(fields, 'retainTail')
   } catch { /* 宿主未提供此模块时保留原始预设 */ }
   if (supportsTail == null) ctx.logger.warn('无法确认宿主的压缩能力，保留 QQ 原始预设')
+  const policy = { supportsTail, byType: false, uniform: null }
   ctx.on('internal/config', (fiber, next) => {
     const config = next()
     const row = fiber.entry?.options
     if (row?.id !== 'preset-qq-chat' || row.name !== '@deepseek-ai/dsh-agent-preset') return config
-    return adaptQQPreset(config, supportsTail)
+    const preset = adaptQQPreset(config, supportsTail)
+    const basic = qqCompaction(preset)
+    policy.byType = false
+    policy.uniform = null
+    // 仅替换预设内存副本中的压缩引擎。宿主编辑器、磁盘预设仍为标准 compaction-basic。
+    if (preset !== config && basic?.auto !== false && basic?.retainTail !== false
+      && Number.isInteger(basic?.retainTokens) && Number.isFinite(basic.thresholdRatio)) {
+      const group = preset.plugins.find(row => row?.id === 'compaction')
+      group.config.find(row => row?.id === 'compaction-basic').name = 'dsh-onebot-qq/compaction'
+      policy.byType = true
+      policy.uniform = { thresholdPercent: basic.thresholdRatio * 100, retainTokens: basic.retainTokens }
+    }
+    return preset
   })
   // Loader 并行装配各行，必须在钩子就绪后才放行预设首次注册。
-  ctx.provide('qqPresetPolicy', { supportsTail })
+  ctx.provide('qqPresetPolicy', policy)
 }

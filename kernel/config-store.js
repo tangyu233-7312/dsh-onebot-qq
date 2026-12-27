@@ -31,6 +31,7 @@ import { resolveDataDir, resolveDataPath } from '../platform/paths.js'
 import { readJsonFile, writeJsonFileSync, backupFileSync, atomicWriteFileSync } from '../platform/atomic.js'
 
 import { REPLY_DEFAULTS, MERGE_DEFAULTS } from './pacing-defaults.js'
+import { defaultRules } from './compaction-rules.js'
 
 // 提示词由独立注册表处理，保留用户未配置和主动清空的区别。
 const { prompts: _prompts, ...replyConfig } = REPLY_DEFAULTS
@@ -88,6 +89,13 @@ export function defaultConfig() {
 }
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+
+/** 只给新装实例开启分类，不能在合并旧配置时悄悄改变其压缩方式。 */
+export function initialConfig() {
+  const raw = defaultConfig()
+  raw.dsh.compaction = defaultRules()
+  return raw
+}
 
 /** 深合并（数组/标量整体覆盖）。 */
 export function deepMerge(base, override) {
@@ -327,7 +335,7 @@ export function loadConfig({ dataDir: configuredDataDir = '', configPath = '', e
   let created = false
   let raw
   if (!fs.existsSync(file)) {
-    raw = defaultConfig()
+    raw = initialConfig()
     if (createIfMissing) {
       writeJsonFileSync(file, raw, { mode: 0o600 })
       created = true

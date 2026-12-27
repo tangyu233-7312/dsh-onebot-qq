@@ -29,7 +29,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, resolveRuntimePaths, validateConfig } from '../kernel/config-store.js'
 import { atomicWriteFileSync } from '../platform/atomic.js'
-import { qqPreset } from './qq-preset.js'
+import { qqPreset, ruleView } from './qq-preset.js'
 import { resolveDataPath } from '../platform/paths.js'
 import { activePersona, listPersonas, personaSources, switchPersona } from '../platform/persona-ref.js'
 import { previewPersona } from './persona-preview.js'
@@ -553,6 +553,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     ])
     const nameByGid = new Map(onebotGroups.map((g) => [g.id, g.name]))
     const lineGids = lines.group.map((k) => String(k).replace(/^group:/, ''))
+    const compression = getPresetPolicy?.()?.byType && (!raw.dsh?.agentPreset || raw.dsh.agentPreset === 'qq-chat')
+      ? ruleView(raw) : null
 
     // 群清单口径（与现网一致）：屏蔽 ∪ 名单 ∪ 唤醒词 ∪ 欢迎群 ∪ 已有群会话
     const gids = [...new Set([
@@ -563,6 +565,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       ...welcomeGroups.filter((g) => g !== '*'),
       ...spontList.map(String),
       ...Object.keys(raw.groupBehavior || {}),
+      ...Object.keys(compression?.rules.overrides || {}).filter(k => k.startsWith('group:')).map(k => k.slice(6)),
       ...lineGids,
     ])].filter((g) => g !== '*' && /^\d+$/.test(g))
     const groupList = gids
@@ -576,6 +579,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
         keywords: keywordMap.get(id) || [],
         spont: spontList.includes(Number(id)),
         behavior: groupBehaviorOf(raw.groupBehavior, id),
+        ...(compression ? { compaction: compression.rules.overrides['group:' + id] ?? null } : {}),
         welcome: welcomeGroups.includes(id) || welcomeGroups.includes('*'),
         hasLine: lineGids.includes(id),
       }))
@@ -683,7 +687,9 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       reply,
       welcome,
       modules,
-      preset: { private: agentPreset, group: agentPreset, builtin: presetStatus },
+      preset: { private: agentPreset, group: agentPreset, builtin: presetStatus,
+        ...(compression ? { mode: compression.rules.mode, rulesRevision: compression.rulesRevision,
+          profiles: compression.rules.profiles } : {}) },
       workspace: qqWorkspace,
       longForward,
     }
@@ -1506,7 +1512,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     schema, status, memory, mem,
     set: configMutation(set), module: configMutation(module), group: configMutation(group),
     persona: configMutation(persona),
-    preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload, getPresetPolicy?.()?.supportsTail)),
+    preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload, getPresetPolicy?.(), store)),
     action: payload => toStr(payload?.id) === 'reply-preset' ? queuedAction(payload) : action(payload),
   }
 

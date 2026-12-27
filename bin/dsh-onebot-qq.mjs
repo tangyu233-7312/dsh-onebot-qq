@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveDataDir, resolveDshHome, resolveTmpDir, ensureDir } from '../platform/paths.js'
 import { readJsonFile, writeJsonFileSync, backupFileSync } from '../platform/atomic.js'
 import {
-  defaultConfig,
+  initialConfig,
   loadConfig,
   migrateLegacyConfig,
   isLegacyShape,
@@ -229,7 +229,7 @@ function cmdInit(flags) {
       const bak = backupFileSync(configPath, 'bak-init')
       console.log(`ℹ️  原配置已备份：${path.basename(bak)}`)
     }
-    writeJsonFileSync(configPath, defaultConfig())
+    writeJsonFileSync(configPath, initialConfig())
     chmodBestEffort(configPath, 0o600)
     console.log(`已写入 ${configPath}（adminQq = 0，请从控制台「总览 → 初始配置」填写）`)
   }

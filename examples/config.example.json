@@ -9,6 +9,16 @@
     },
     "dsh": {
         "agentPreset": "qq-chat",
+        "compaction": {
+            "mode": "byType",
+            "profiles": {
+                "owner": { "thresholdPercent": 45, "retainTokens": 100000 },
+                "private": { "thresholdPercent": 35, "retainTokens": 60000 },
+                "group": { "thresholdPercent": 30, "retainTokens": 50000 },
+                "active": { "thresholdPercent": 25, "retainTokens": 40000 }
+            },
+            "overrides": {}
+        },
         "qqWorkspacePath": "workspace",
         "workspaceTitle": "QQ 聊天",
         "sessionsFile": "state/sessions.json"

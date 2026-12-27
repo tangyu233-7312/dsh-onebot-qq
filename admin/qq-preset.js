@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { adaptQQPreset, qqCompaction } from '../kernel/qq-compaction.js'
+import { checkedPair, checkedRules, defaultRules, readRules } from '../kernel/compaction-rules.js'
 
 const revisionOf = (current, inherited) => createHash('sha256')
   .update(JSON.stringify([current, inherited])).digest('hex')
@@ -40,26 +41,49 @@ function snapshot(editor, supportsTail) {
   return { entry: row.entry, active, defaults, retention, revision: revisionOf(current, row.inherited) }
 }
 
-export async function qqPreset(editor, payload, supportsTail) {
+// 分类规则属于 QQ 实例，统一参数属于 DSH 预设。分开保存，不能让模型或群号进入宿主预设。
+export function ruleView(raw) {
+  const saved = raw.dsh?.compaction
+  const rules = readRules(saved)
+  return {
+    rules: rules ?? defaultRules('unified'),
+    rulesRevision: revisionOf(saved, raw.dsh?.agentPreset),
+    rulesInvalid: !rules,
+  }
+}
+
+export async function qqPreset(editor, payload, policy, store) {
+  const supportsTail = policy?.supportsTail
   const { op = 'read', thresholdPercent, retainTokens, revision } = payload
-  if (!['read', 'save', 'reset'].includes(op)) throw new Error('未知预设操作')
+  if (!['read', 'save', 'reset', 'rules', 'target'].includes(op)) throw new Error('未知预设操作')
   const source = await bundledSource()
   let view = snapshot(editor, supportsTail)
   if (!view?.entry) {
     if (op !== 'read') throw new Error('当前宿主或预设不支持编辑')
     return { ok: true, source, editable: false, retention: view?.retention }
   }
-  if (op !== 'read') {
-    if (revision !== view.revision) throw new Error('预设已变化，请刷新后重试')
-    if (op === 'save') {
-      if (!Number.isInteger(thresholdPercent) || thresholdPercent < 10 || thresholdPercent > 90) {
-        throw new Error('压缩触发比例须为 10 到 90 之间的整数')
-      }
-      if (!Number.isInteger(retainTokens) || retainTokens < 1000 || retainTokens > 80000) {
-        throw new Error('近期保留量须为 1000 到 80000 之间的整数')
-      }
+  const raw = policy?.byType && store?.configPath ? store.read() : null
+  const available = raw && (!raw.dsh?.agentPreset || raw.dsh.agentPreset === 'qq-chat')
+  if (op === 'rules' || op === 'target') {
+    if (!available) throw new Error('当前实例未使用可分类的 qq-chat 预设')
+    const current = ruleView(raw)
+    if (current.rulesRevision !== payload.rulesRevision) throw new Error('分类设置已变化，请刷新后重试')
+    let rules = payload.rules
+    if (op === 'target') {
+      if (current.rules.mode !== 'byType') throw new Error('请先在 QQ 专用预设中启用按会话类型设置')
+      const key = payload.chatKey
+      if (typeof key !== 'string' || !/^(group|private):[1-9]\d{0,11}$/.test(key)) throw new Error('请填写有效的 QQ 号或群号')
+      rules = structuredClone(current.rules)
+      if (payload.value === null) delete rules.overrides[key]
+      else rules.overrides[key] = payload.value
     }
-    const wanted = op === 'reset' ? view.defaults : { thresholdPercent, retainTokens }
+    const next = checkedRules(rules)
+    raw.dsh = { ...raw.dsh, compaction: next }
+    await store.save(raw, { what: 'QQ 会话压缩策略', allowPending: true })
+    if (ruleView(store.read()).rulesRevision !== ruleView(raw).rulesRevision) throw new Error('分类设置回读不一致，请刷新核对')
+  } else if (op !== 'read') {
+    if (revision !== view.revision) throw new Error('预设已变化，请刷新后重试')
+    const wanted = op === 'reset' ? view.defaults : checkedPair({ thresholdPercent, retainTokens })
     let conflict = false
     try {
       // DSH 持锁后再检查版本。保留其他配置，等于继承值时由宿主撤销覆盖。
@@ -81,5 +105,6 @@ export async function qqPreset(editor, payload, supportsTail) {
       throw new Error('保存后预设回读不一致，请刷新核对')
     }
   }
-  return { ok: true, source, editable: true, retention: view.retention, active: view.active, defaults: view.defaults, revision: view.revision }
+  return { ok: true, source, editable: true, retention: view.retention, active: view.active, defaults: view.defaults, revision: view.revision,
+    ...(available ? { ...ruleView(raw), recommended: defaultRules() } : {}) }
 }

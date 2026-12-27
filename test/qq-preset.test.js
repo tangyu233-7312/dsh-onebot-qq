@@ -2,8 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createAdminEndpoints } from '../admin/endpoints.js'
 import { adaptQQPreset, qqCompaction } from '../kernel/qq-compaction.js'
+import { defaultRules, fitPolicy, sessionPolicy } from '../kernel/compaction-rules.js'
+import { bootKernel } from './helpers.mjs'
+import { readFileSync } from 'node:fs'
 
-function setup(supportsTail) {
+function setup(supportsTail, instance = {}) {
   const inherited = { id: 'qq-chat', plugins: [
     { id: 'persona', config: { prefix: '自定义原文' } },
     { id: 'compaction', isolate: { compaction: true }, config: [
@@ -17,8 +20,8 @@ function setup(supportsTail) {
       entry.options.config = change(structuredClone(options.config), structuredClone(inherited))
     },
   }
-  const api = createAdminEndpoints({ getConfigEditor: () => editor, getPresetPolicy: () => ({ supportsTail }), log: {} })
-  return { call: payload => api.handle('preset', payload), options, editor }
+  const api = createAdminEndpoints({ ...instance, getConfigEditor: () => editor, getPresetPolicy: () => ({ supportsTail, byType: true }), log: {} })
+  return { call: payload => api.handle('preset', payload), status: () => api.handle('status', { initial: true }), options, editor }
 }
 
 for (const supportsTail of [false, true]) {
@@ -102,7 +105,7 @@ test('QQ 预设只展示随包原文，保存两个字段、回读并恢复，�
 test('拒绝越界、非整数和过期修改，编辑器加锁时重新检查版本', async () => {
   const { call, options, editor } = setup()
   const before = await call()
-  for (const [thresholdPercent, retainTokens] of [[9, 20000], [91, 20000], [40.1, 20000], [40, 999], [40, 80001], [40, '20000']]) {
+  for (const [thresholdPercent, retainTokens] of [[9, 20000], [91, 20000], [40.1, 20000], [40, 999], [40, 500001], [40, '20000']]) {
     assert.equal((await call({ op: 'save', revision: before.revision, thresholdPercent, retainTokens })).ok, false)
   }
   assert.deepEqual(await call(), before)
@@ -127,4 +130,70 @@ test('缺少宿主编辑器或改用其他压缩器时保留只读原文', async
     assert.match(view.source, /preset-qq-chat/)
     assert.equal((await read({ op: 'save', thresholdPercent: 50, retainTokens: 20000 })).ok, false)
   }
+})
+
+test('已建群聊和私聊按各自策略热更新，切回统一保留手选名单和定制，后台任务沿用预设', async t => {
+  const h = await bootKernel({ config: { dsh: { agentPreset: 'qq-chat' } } })
+  t.after(h.dispose)
+  const { call, status } = setup(true, h)
+  const keys = ['private:10001', 'private:10002', 'group:20001', 'group:20002']
+  const ids = await Promise.all(keys.map(key => h.kernel.dsh.ensureSession(key)))
+  const current = () => ids.map(id => sessionPolicy(h.kernel, id))
+  const before = await call()
+  assert.equal(before.rules.mode, 'unified')
+  assert.deepEqual(current(), ids.map(() => null))
+  const save = (view, rules) => call({ op: 'rules', rulesRevision: view.rulesRevision, rules })
+  const apply = (view, chatKey, value) => call({ op: 'target', rulesRevision: view.rulesRevision, chatKey, value })
+  const recommended = await save(before, before.recommended)
+  const { owner, private: friend, group, active } = recommended.rules.profiles
+  assert.deepEqual(current(), [owner, friend, group, group])
+  assert.equal(sessionPolicy(h.kernel, 'unknown'), null)
+  const [chosen, stale] = await Promise.all([apply(recommended, keys[2], 'active'), apply(recommended, keys[3], 'active')])
+  assert.match(stale.error, /已变化/)
+  assert.deepEqual(current(), [owner, friend, active, group])
+  assert.equal((await status()).groupList.find(g => g.id === '20001').compaction, 'active')
+  const custom = { thresholdPercent: 37, retainTokens: 82000 }
+  const edited = await apply(chosen, keys[1], custom)
+  assert.deepEqual(current(), [owner, custom, active, group])
+  const unified = await save(edited, { ...edited.rules, mode: 'unified' })
+  assert.deepEqual(current(), ids.map(() => null))
+  assert.deepEqual(JSON.parse(readFileSync(h.configPath)).dsh.compaction.overrides, { [keys[1]]: custom, [keys[2]]: 'active' })
+  const again = await save(unified, { ...unified.rules, mode: 'byType' })
+  assert.deepEqual(current(), [owner, custom, active, group])
+  h.kernel.scopedSessions.set(ids[0], {})
+  assert.equal((await apply(again, keys[2], null)).ok, true)
+  assert.deepEqual(current(), [null, custom, group, group])
+  assert.deepEqual(keys.map(key => h.kernel.dsh.sessionOf(key)), ids)
+  assert.deepEqual((await call()).active, before.active)
+})
+
+test('拒绝无效会话、私聊标高活跃、策略越界和冲突写入，引用模式不提供分类编辑', async t => {
+  const h = await bootKernel({ config: { dsh: { agentPreset: 'qq-chat', compaction: defaultRules() } } })
+  t.after(h.dispose)
+  const { call, options } = setup(true, h)
+  const before = await call()
+  const disk = readFileSync(h.configPath, 'utf8')
+  const set = (chatKey, value) => call({ op: 'target', chatKey, value, rulesRevision: before.rulesRevision })
+  for (const [key, pair] of [['group:0', 'active'], ['group:abc', 'active'], ['private:10002', 'active'],
+    ['group:20001', { thresholdPercent: 33, retainTokens: -1 }], ['group:20001', { thresholdPercent: 33.1, retainTokens: 2000 }]]) {
+    assert.equal((await set(key, pair)).ok, false)
+  }
+  qqCompaction(options.config).retainTail = false
+  assert.equal((await call()).editable, false)
+  assert.equal((await set('group:20001', 'active')).ok, false)
+  assert.equal(readFileSync(h.configPath, 'utf8'), disk)
+})
+
+test('按真实模型窗口处理分类预算，不覆盖模型自定策略和宿主原配置', () => {
+  const base = Object.freeze({ thresholdRatio: 0.45, retainTokens: 60000, headroomTokens: 32768 })
+  const target = { provider: 'test', model: 'small' }
+  const group = defaultRules().profiles.group
+  for (const [window, retainTokens] of [[1000000, 50000], [131072, 19660]]) {
+    const policy = fitPolicy(base, group, target, window)
+    assert.equal(policy.thresholdRatio, 0.3)
+    assert.equal(policy.retainTokens, retainTokens)
+  }
+  const explicit = { ...base, modelPolicies: [{ ...target, retainTokens: 15000 }] }
+  assert.equal(fitPolicy(explicit, group, target, 131072), explicit)
+  assert.equal(fitPolicy(base, group, target, undefined), base)
 })
