@@ -15,7 +15,7 @@ function monitor({ modern = true, capacity = 1000000, records, base = {}, rules 
   const services = {
     qqPresetPolicy: { supportsTail: modern, byType: true, uniform: { thresholdPercent: 45, retainTokens: 60000 },
       base: { thresholdRatio: .45, retainTokens: 60000, ...(modern ? { retainTail: true } : {}), ...base } },
-    llm: { async resolveModelInfo() { return { context: { contextWindow: capacity } } } },
+    llm: { async resolveModelInfo() { return { context: { contextWindow: capacity }, defaultMaxTokens: 12000 } } },
     tokenMeter: {
       measure(data) {
         if (data.tokens == null) throw new Error('计量不可用')
@@ -32,7 +32,8 @@ function monitor({ modern = true, capacity = 1000000, records, base = {}, rules 
         const events = record.events || []
         return {
           source: 'prepared', cursor: events.length - 1, [Symbol.dispose]() { closes.push(key) },
-          data: { tokens: record.tokens, getState: name => ({ value: name === 'requestHeader' ? { config } : config }),
+          data: { tokens: record.tokens, getState: name => ({ value: name === 'requestHeader'
+            ? { config, adapterDefaults: record.adapterDefaults } : config }),
             readEvents: async (start, end) => events.slice(start, end) },
           projections: { values: { agentPreset: 'qq-chat', contextPressure: { projectedTokens: record.estimate, pressureTokens: 0 },
             contextBreakdown: { messageTokens: 1200 }, tokenUsage: { uncachedInputTokens: 30, cacheReadTokens: 60, cacheWriteTokens: 10, outputTokens: 25 },
@@ -116,6 +117,16 @@ test('安全空间过小和模型切换时，不拿旧模型的触发量或投�
   assert.equal(r.capacity, 1000000)
   assert.equal(r.switching, true)
   assert.equal(r.remaining, null)
+  // 0.3 切换模型后需要扣除输出预留。旧模型的默认值应更新，手动设置的上限继续有效。
+  const values = { modelSelection: { next: { provider: 'local', model: 'next' } } }
+  for (const [inherited, expected] of [[true, 53536], [false, 45536]]) {
+    const legacy = monitor({ modern: false, capacity: 131072, records: {
+      [key]: { tokens: 10000, values, adapterDefaults: { maxTokens: inherited } },
+    } })
+    const [result] = (await legacy.read()).rows
+    assert.equal(result.thresholdTokens, expected)
+    assert.equal(result.remaining, expected - 10000)
+  }
 })
 
 test('详情只返回摘要计数、替换区估值和累计用量，强制刷新重测，历史正文不出端点', async () => {
@@ -134,6 +145,15 @@ test('详情只返回摘要计数、替换区估值和累计用量，强制刷�
   record.tokens = 7000
   assert.equal((await read(payload)).rows[0].tokens, 3000)
   assert.equal((await read({ ...payload, refresh: true })).rows[0].tokens, 7000)
+  const [summary] = (await read()).rows
+  assert.equal(summary.tokens, 7000)
+  assert(!('history' in summary || 'totals' in summary))
+  const previous = read({ refresh: true })
+  record.error = 'session/not-found'
+  assert.equal((await read({ ...payload, refresh: true })).rows[0].state, 'missing')
+  await previous
+  assert.equal((await read()).rows[0].state, 'missing')
+  assert.equal((await read(payload)).rows[0].state, 'missing')
 })
 
 test('按压缩差额排序，控制台可搜索会话，未知用量不画空进度', async () => {

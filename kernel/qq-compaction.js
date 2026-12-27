@@ -28,8 +28,10 @@ export function adaptQQPreset(preset, supportsTail) {
   const quotes = row => row?.quoteTokens !== undefined || row?.quoteRatio !== undefined
   if (supportsTail && target.retainTail === undefined && Number.isInteger(target.retainTokens) && !quotes(target)) {
     target.retainTail = true
+  }
+  if (supportsTail && target.retainTail === true) {
     for (const model of models) {
-      if (quotes(model) && model.retainTail === undefined) model.retainTail = false
+      if (model && quotes(model) && model.retainTail === undefined) model.retainTail = false
     }
   }
   return copy

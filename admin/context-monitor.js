@@ -1,7 +1,6 @@
 import { isMasterPrivate } from '../contracts.js'
-import { compactionPlan, sessionRule } from '../kernel/compaction-rules.js'
+import { compactionPlan, isQQChat, requestForModel, sessionRule } from '../kernel/compaction-rules.js'
 
-const chatPattern = /^(group|private):[1-9]\d{0,11}$/
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
 const positive = value => count(value) > 0 ? value : null
 const route = value => value?.provider && value?.model ? value : null
@@ -16,18 +15,7 @@ function totals(usage) {
   return { input, output: count(usage.outputTokens), read, write }
 }
 
-// 与宿主切换模型的下一步相同，只替换路由和显式选项，不能带走旧适配器的默认输出上限。
-function nextHeader(header, selection) {
-  if (!route(header?.config) || !route(selection) || same(header.config, selection)) return header
-  const { reasoningEffort, ...config } = header.config
-  config.provider = selection.provider
-  config.model = selection.model
-  if (selection.reasoningEffort !== undefined) config.reasoningEffort = selection.reasoningEffort
-  if (header.adapterDefaults?.maxTokens) delete config.maxTokens
-  return { ...header, config }
-}
-
-// 返回替换区的前后估值。它们使用相同的启发式计价，不冒充全窗口或供应商账单。
+// 替换区域按相同口径估算，只有记录了摘要和对应替换事件才计数。
 async function historyOf(data, end, meter, signal) {
   if (!data?.readEvents || !Number.isSafeInteger(end)) return null
   let summaries = 0, last = null, pending
@@ -128,7 +116,7 @@ export function createContextMonitor({ kernel, service }) {
       }
       const agent = service('agents')?.get?.(id)
       preset = (agent && service('agentPresets')?.composedPreset?.(agent.ctx)) ?? values.agentPreset
-      const selected = nextHeader(header, values.modelSelection?.next)
+      const selected = requestForModel(header, values.modelSelection?.next)
       const switching = selected !== header
       reading = measure(meter, live ?? subject, switching ? selected : undefined, values, switching, !header && end === 0)
       const sampledAt = Date.now()
@@ -161,26 +149,28 @@ export function createContextMonitor({ kernel, service }) {
 
   async function inspect([chatKey, id], detail, force, models) {
     const type = isMasterPrivate(chatKey, kernel.adminQq) ? 'owner' : chatKey.split(':')[0]
-    const key = JSON.stringify([generation, chatKey, id, detail])
+    const version = generation
+    const key = JSON.stringify([version, chatKey, id, type])
     const previous = cache.get(key)
-    let value
-    if (!force && previous?.sampledAt > Date.now() - 15000) value = previous
-    else {
-      if (!pending.has(key)) {
-        const version = generation
-        const task = snapshot(chatKey, id, detail, models).then(data => {
-          if (data.sampledAt && version === generation) {
-            if (cache.size >= 250) cache.delete(cache.keys().next().value)
-            cache.set(key, data)
-            if (detail) cache.delete(JSON.stringify([version, chatKey, id, false]))
-          }
-          return data
-        }).finally(() => pending.delete(key))
-        pending.set(key, task)
-      }
-      value = await pending.get(key)
+    const active = pending.get(key)
+    let task = active && (!detail || active.detail) ? active.promise : null
+    if (!task && !force && previous?.sampledAt > Date.now() - 15000 && (!detail || 'history' in previous)) task = previous
+    if (!task) {
+      // 详情比列表多读历史。只允许最新请求写回，避免失败后旧请求又填回过期读数。
+      cache.delete(key)
+      task = snapshot(chatKey, id, detail, models).then(data => {
+        if (pending.get(key)?.promise !== task) return data
+        pending.delete(key)
+        if (data.sampledAt && version === generation) {
+          if (cache.size >= 250) cache.delete(cache.keys().next().value)
+          cache.set(key, data)
+        }
+        return data
+      })
+      pending.set(key, { detail, promise: task })
     }
-    return { chatKey, type, ...value }
+    const { history, totals, ...summary } = await task
+    return { chatKey, type, ...summary, ...(detail ? { history, totals } : {}) }
   }
 
   return {
@@ -189,17 +179,21 @@ export function createContextMonitor({ kernel, service }) {
       if (!['list', 'detail'].includes(op) || count(offset) == null) throw new Error('无效的上下文请求')
       const mapped = kernel.dsh?.sessions
       if (!(mapped instanceof Map)) throw new Error('QQ 会话映射尚未就绪')
-      const valid = ([key, id]) => chatPattern.test(key) && typeof id === 'string' && id
+      const valid = ([key, id]) => isQQChat(key) && typeof id === 'string' && id
       const detail = op === 'detail'
-      if (detail && (typeof chatKey !== 'string' || !valid([chatKey, mapped.get(chatKey)]))) {
+      if (detail && !valid([chatKey, mapped.get(chatKey)])) {
         throw new Error('该聊天没有已绑定的 QQ 会话')
       }
       const all = detail ? [[chatKey, mapped.get(chatKey)]] : [...mapped].filter(valid)
       const start = detail ? 0 : offset
+      const version = generation
       const page = all.slice(start, start + 6)
       const rows = [], models = new Map()
       for (let i = 0; i < page.length; i += 2) {
         rows.push(...await Promise.all(page.slice(i, i + 2).map(entry => inspect(entry, detail, refresh === true, models))))
+      }
+      if (generation !== version || page.some(([key, id]) => kernel.dsh.sessions.get(key) !== id)) {
+        throw new Error('聊天映射或配置已变化，请刷新用量')
       }
       const next = start + page.length
       return { ok: true, rows, total: all.length, next: next < all.length ? next : null }

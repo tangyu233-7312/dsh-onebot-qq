@@ -1,5 +1,8 @@
 import { isMasterPrivate } from '../contracts.js'
 
+// 排除 desk 等后台会话。三处入口（保存、运行、监控）必须认同同一种键。
+export const isQQChat = key => typeof key === 'string' && /^(group|private):[1-9]\d{0,11}$/.test(key)
+
 const profiles = {
   owner: { thresholdPercent: 45, retainTokens: 100000 },
   private: { thresholdPercent: 35, retainTokens: 60000 },
@@ -31,7 +34,7 @@ export function checkedRules(raw) {
     throw new Error('请检查指定会话列表')
   }
   for (const [key, value] of Object.entries(raw.overrides)) {
-    if (!/^(private|group):[1-9]\d{0,11}$/.test(key)) throw new Error('请填写有效的 QQ 号或群号')
+    if (!isQQChat(key)) throw new Error('请填写有效的 QQ 号或群号')
     if (value === 'active' && key.startsWith('group:')) rules.overrides[key] = value
     else rules.overrides[key] = checkedPair(value)
   }
@@ -41,7 +44,8 @@ export function checkedRules(raw) {
 // 缓存随热加载的配置对象失效。手写错配时统一回退，不能因一个目标的错误中断收发。
 const snapshots = new WeakMap()
 export function readRules(raw) {
-  if (!raw || typeof raw !== 'object') return defaultRules('unified')
+  if (raw === undefined) return defaultRules('unified')
+  if (!raw || typeof raw !== 'object') return null
   if (!snapshots.has(raw)) {
     try { snapshots.set(raw, checkedRules(raw)) }
     catch { snapshots.set(raw, null) }
@@ -55,7 +59,7 @@ export function sessionRule(kernel, sessionId, uniform) {
   if (!sessionId || dsh?.agentPreset !== 'qq-chat' || dsh.compaction?.mode !== 'byType'
     || kernel.scopedSessions?.has(sessionId)) return fallback
   const key = kernel.dsh?.findChatKeyBySession(sessionId)
-  if (!/^(private|group):[1-9]\d{0,11}$/.test(key)) return fallback
+  if (!isQQChat(key)) return fallback
   const rules = readRules(dsh.compaction)
   if (!rules) return fallback
   const override = rules.overrides[key]
@@ -65,8 +69,16 @@ export function sessionRule(kernel, sessionId, uniform) {
   return { source, pair: rules.profiles[source] }
 }
 
-export function sessionPolicy(kernel, sessionId) {
-  return sessionRule(kernel, sessionId, null).pair
+// 模型未切换时沿用原请求。切换时保留用户的显式输出上限，去掉旧适配器填入的默认值。
+export function requestForModel(header, selection) {
+  const previous = header?.config
+  if (!previous?.provider || !previous.model || !selection?.provider || !selection.model
+    || (previous.provider === selection.provider && previous.model === selection.model)) return header
+  const config = { ...previous, provider: selection.provider, model: selection.model }
+  if (selection.reasoningEffort === undefined) delete config.reasoningEffort
+  else config.reasoningEffort = selection.reasoningEffort
+  if (header.adapterDefaults?.maxTokens) delete config.maxTokens
+  return { ...header, config }
 }
 
 // 0.3 的上限扣除输出预留和压缩余量，0.4 只扣压缩余量。执行、监控共用一份结果。
@@ -102,8 +114,4 @@ export function compactionPlan(base, rule, target, window, reserved, modern) {
     thresholdTokens: canSummarize && limit > 1 && retainTokens != null && retainTokens < limit ? limit : null,
   }
   return { config, display }
-}
-
-export function fitPolicy(base, pair, target, window) {
-  return compactionPlan(base, { pair }, target, window, 0, base.retainTail != null).config
 }

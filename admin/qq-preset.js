@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { adaptQQPreset, qqCompaction } from '../kernel/qq-compaction.js'
-import { checkedPair, checkedRules, defaultRules, readRules } from '../kernel/compaction-rules.js'
+import { checkedPair, checkedRules, defaultRules, isQQChat, readRules } from '../kernel/compaction-rules.js'
 
 const revisionOf = (current, inherited) => createHash('sha256')
   .update(JSON.stringify([current, inherited])).digest('hex')
@@ -72,7 +72,7 @@ export async function qqPreset(editor, payload, policy, store) {
     if (op === 'target') {
       if (current.rules.mode !== 'byType') throw new Error('请先在 QQ 专用预设中启用按会话类型设置')
       const key = payload.chatKey
-      if (typeof key !== 'string' || !/^(group|private):[1-9]\d{0,11}$/.test(key)) throw new Error('请填写有效的 QQ 号或群号')
+      if (!isQQChat(key)) throw new Error('请填写有效的 QQ 号或群号')
       rules = structuredClone(current.rules)
       if (payload.value === null) delete rules.overrides[key]
       else rules.overrides[key] = payload.value

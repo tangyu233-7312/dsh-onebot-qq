@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createAdminEndpoints } from '../admin/endpoints.js'
 import { adaptQQPreset, qqCompaction } from '../kernel/qq-compaction.js'
-import { defaultRules, fitPolicy, sessionPolicy } from '../kernel/compaction-rules.js'
+import { defaultRules, compactionPlan, sessionRule } from '../kernel/compaction-rules.js'
 import { bootKernel } from './helpers.mjs'
 import { readFileSync } from 'node:fs'
 
@@ -62,6 +62,11 @@ test('切换宿主时隔离两代专用字段，按模型保留用户的摘要�
   assert.deepEqual(legacy.modelPolicies, [{ provider: 'p', model: 'm', compactionRetries: 1 }, { provider: 'p', model: 'n' }])
   assert.equal(legacy.compactionRetries, 2)
   assert.deepEqual(raw, original)
+  // 已在宿主预设显式开启原文保留时，单模型的引用预算也必须保留。
+  qqCompaction(raw).retainTail = true
+  assert.equal(qqCompaction(adaptQQPreset(raw, true)).modelPolicies[0].retainTail, false)
+  models[0].retainTail = true
+  assert.equal(qqCompaction(adaptQQPreset(raw, true)).modelPolicies[0].retainTail, true)
 })
 
 test('0.4 显式摘要引用不冒充原文保留，也不覆盖其他预设或共享压缩器', async () => {
@@ -138,7 +143,7 @@ test('已建群聊和私聊按各自策略热更新，切回统一保留手选�
   const { call, status } = setup(true, h)
   const keys = ['private:10001', 'private:10002', 'group:20001', 'group:20002']
   const ids = await Promise.all(keys.map(key => h.kernel.dsh.ensureSession(key)))
-  const current = () => ids.map(id => sessionPolicy(h.kernel, id))
+  const current = () => ids.map(id => sessionRule(h.kernel, id, null).pair)
   const before = await call()
   assert.equal(before.rules.mode, 'unified')
   assert.deepEqual(current(), ids.map(() => null))
@@ -147,7 +152,7 @@ test('已建群聊和私聊按各自策略热更新，切回统一保留手选�
   const recommended = await save(before, before.recommended)
   const { owner, private: friend, group, active } = recommended.rules.profiles
   assert.deepEqual(current(), [owner, friend, group, group])
-  assert.equal(sessionPolicy(h.kernel, 'unknown'), null)
+  assert.equal(sessionRule(h.kernel, 'unknown', null).pair, null)
   const [chosen, stale] = await Promise.all([apply(recommended, keys[2], 'active'), apply(recommended, keys[3], 'active')])
   assert.match(stale.error, /已变化/)
   assert.deepEqual(current(), [owner, friend, active, group])
@@ -185,15 +190,16 @@ test('拒绝无效会话、私聊标高活跃、策略越界和冲突写入，�
 })
 
 test('按真实模型窗口处理分类预算，不覆盖模型自定策略和宿主原配置', () => {
-  const base = Object.freeze({ thresholdRatio: 0.45, retainTokens: 60000, headroomTokens: 32768 })
+  const base = Object.freeze({ thresholdRatio: 0.45, retainTokens: 60000, headroomTokens: 32768, retainTail: true })
   const target = { provider: 'test', model: 'small' }
-  const group = defaultRules().profiles.group
+  const rule = { source: 'group', pair: defaultRules().profiles.group }
   for (const [window, retainTokens] of [[1000000, 50000], [131072, 19660]]) {
-    const policy = fitPolicy(base, group, target, window)
-    assert.equal(policy.thresholdRatio, 0.3)
-    assert.equal(policy.retainTokens, retainTokens)
+    const { config, display } = compactionPlan(base, rule, target, window, 0, true)
+    assert.equal(config.thresholdRatio, 0.3)
+    assert.equal(config.retainTokens, retainTokens)
+    assert.equal(display.retainTokens, config.retainTokens)
   }
   const explicit = { ...base, modelPolicies: [{ ...target, retainTokens: 15000 }] }
-  assert.equal(fitPolicy(explicit, group, target, 131072), explicit)
-  assert.equal(fitPolicy(base, group, target, undefined), base)
+  assert.equal(compactionPlan(explicit, rule, target, 131072, 0, true).display.retainTokens, 15000)
+  assert.equal(compactionPlan(base, rule, target, undefined, 0, true).display.thresholdTokens, null)
 })

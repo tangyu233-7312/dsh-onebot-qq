@@ -1454,7 +1454,7 @@ window.__ModuleLoader__.load({
 			['retainTokens', '近期原文', 'token', 1000, 500000],
 		]
 		const profileLabels = { owner: '主人私聊', private: '普通私聊', group: '普通群聊', active: '高活跃群聊' }
-		const invalidPair = pair => compactionFields.some(([key, , , min, max]) =>
+		const invalidPair = pair => compactionFields.find(([key, , , min, max]) =>
 			!Number.isInteger(pair?.[key]) || pair[key] < min || pair[key] > max)
 		const pairText = pair => pair ? pair.thresholdPercent + '% · ' + Number(pair.retainTokens).toLocaleString('en-US') + ' token' : ''
 
@@ -1491,7 +1491,7 @@ window.__ModuleLoader__.load({
 			return h('div', { style: S.row }, [
 				h('span', { key: 'label', style: { fontWeight: 500 } }, '上下文压缩'),
 				h(TargetRule, { key: 'selection', label: '群 ' + grp.id, group: true, value: draft, profiles: preset.profiles, change: setDraft, disabled: busy }),
-				dirty && h('button', { key: 'save', style: S.btn, disabled: busy || (draft && draft !== 'active' && invalidPair(draft)),
+				dirty && h('button', { key: 'save', style: S.btn, disabled: busy || !!(draft && draft !== 'active' && invalidPair(draft)),
 					onClick: save }, '保存本群策略'),
 			])
 		}
@@ -1609,19 +1609,12 @@ window.__ModuleLoader__.load({
 				request('read')
 				return () => { latest.current++ }
 			}, [call])
-			const fields = [
-				['thresholdPercent', '压缩触发比例', '%', 10, 90],
-				['retainTokens', '近期保留量', ' token', 1000, 500000],
-			]
-			const dirty = view?.editable && fields.some(([key]) => Number(draft[key]) !== view.active[key])
+			const dirty = view?.editable && compactionFields.some(([key]) => draft[key] !== view.active[key])
 			const rulesDirty = rules && (view.rulesInvalid || JSON.stringify(rules) !== JSON.stringify(view.rules))
-			const custom = view?.editable && fields.some(([key]) => view.active[key] !== view.defaults[key])
-			const invalid = fields.find(([key, , , min, max]) => {
-				const n = Number(draft[key])
-				return !Number.isInteger(n) || n < min || n > max
-			})
-			const confirmReset = () => setConfirmBox({ title: '恢复 QQ 压缩默认值？',
-				lines: fields.map(([key, label, unit]) => `${label}  ${view.active[key]}${unit} → ${view.defaults[key]}${unit}`),
+			const custom = view?.editable && compactionFields.some(([key]) => view.active[key] !== view.defaults[key])
+			const invalid = invalidPair(draft)
+			const confirmReset = () => setConfirmBox({ title: '恢复统一压缩默认值？',
+				lines: [pairText(view.active) + ' → ' + pairText(view.defaults), '分类和指定会话设置保持不变。'],
 				okLabel: '确认恢复', onOk: () => request('reset', { revision: view.revision }) })
 			const binding = status?.preset
 			return h('section', { 'aria-label': 'QQ 专用预设', style: { minWidth: 0, overflowWrap: 'anywhere' } }, [
@@ -1636,8 +1629,7 @@ window.__ModuleLoader__.load({
 					save: () => request('rules', { rules, rulesRevision: view.rulesRevision }) }),
 				view?.editable && h('form', { key: 'form', style: S.card, onSubmit: e => {
 					e.preventDefault()
-					if (!pending && !rulesDirty && dirty && !invalid) request('save', { revision: view.revision,
-						thresholdPercent: Number(draft.thresholdPercent), retainTokens: Number(draft.retainTokens) })
+					if (!pending && !rulesDirty && dirty && !invalid) request('save', { revision: view.revision, ...draft })
 				} }, [
 					h('h3', { key: 'title' }, rules ? '统一参数与默认值' : '上下文压缩'),
 					rules && h('p', { key: 'usage', style: S.msg }, rulesDirty ? '请先保存或撤销上方修改。' : rules.mode === 'byType'
@@ -1645,17 +1637,11 @@ window.__ModuleLoader__.load({
 					h('div', { key: 'mode', style: { ...S.msg, marginBlock: 6 } },
 						view.retention === 'unknown' ? '模型摘要 · 未确认宿主的近期原文保留方式，以下为配置值'
 							: '模型摘要 · 压缩后保留近期对话原文'),
-					...fields.map(([key, label, unit, min, max]) => h('label', { key, style: { ...S.row, paddingBlock: 10, borderBottom: line } }, [
-						h('span', { key: 'label', style: { flex: '1 1 175px' } }, [label,
-							h('span', { key: 'values', style: { ...S.msg, display: 'block', marginTop: 4 } }, `当前 ${view.active[key]}${unit === '%' ? '%' : ''} · 默认 ${view.defaults[key]}${unit === '%' ? '%' : ''}`)]),
-						h('span', { key: 'input', className: 'qq-inline' }, [
-							h('input', { key: 'n', 'aria-label': label, style: S.input, type: 'number', min, max, step: 1, required: true,
-								value: draft[key], disabled: pending || !!rulesDirty, onChange: e => { setDraft({ ...draft, [key]: e.target.value }); setNote('') } }),
-							h('span', { key: 'unit', style: { ...S.msg, minWidth: 40 } }, unit),
-						]),
-					])),
+					h(CompressionPair, { key: 'uniform', label: '统一', pair: draft, disabled: pending || !!rulesDirty,
+						change: pair => { setDraft(pair); setNote('') } }),
+					h('div', { key: 'values', style: S.msg }, '当前 ' + pairText(view.active) + '，默认 ' + pairText(view.defaults)),
 					invalid && h('div', { key: 'invalid', role: 'alert', style: { color: 'var(--qq-warn)' } }, `${invalid[1]}须为 ${invalid[3]} 到 ${invalid[4]} 之间的整数`),
-					!rules && !invalid && Number(draft.retainTokens) >= Math.floor(131072 * Number(draft.thresholdPercent) / 100)
+					!rules && !invalid && draft.retainTokens >= Math.floor(131072 * draft.thresholdPercent / 100)
 						&& h('p', { key: 'window', style: { color: 'var(--qq-warn)' } }, '使用 128K 或更小窗口时，请调低近期保留量，使其小于压缩触发阈值。'),
 					h('p', { key: 'scope', style: S.msg }, rules ? '原文保留量达到模型触发量时，本次自动压缩会将保留量临时调至触发量的一半。' : '保存后新加载的 qq-chat 会话使用新值。已加载的会话可能沿用旧值，直到重新加载。'),
 					h('div', { key: 'buttons', style: { ...S.row, justifyContent: 'space-between' } }, [
@@ -1721,6 +1707,7 @@ window.__ModuleLoader__.load({
 				} catch (e) { setError(e.message) } finally { setSaving(false) }
 			}
 			const editing = view?.editable && view.rules?.mode === 'byType' && row.issue !== 'external'
+				&& !['missing', 'unavailable'].includes(row.state)
 			const changed = editing && JSON.stringify(view.rules.overrides[key] ?? null) !== JSON.stringify(value)
 			const d = details || row
 			const last = d.history?.last, u = d.totals
@@ -1741,8 +1728,9 @@ window.__ModuleLoader__.load({
 				d.adjusted && h('p', { key: 'fit', style: S.msg }, '原设 ' + tokenText(d.requested) + ' token 超过可用预算，本次已自动调低。'),
 				d.recordedWindow && h('p', { key: 'old', style: S.msg }, '模型窗口采用最近一次请求记录。'),
 				d.switching && h('p', { key: 'switch', style: S.msg }, '已按即将切换的模型重新估算。'),
-				d.thresholdTokens < Math.floor(d.capacity * d.thresholdPercent / 100) && d.thresholdTokens > 0
-					&& h('p', { key: 'reserve', style: S.msg }, '触发量受到宿主安全余量及输出预留限制。'),
+				d.thresholdTokens > 0 && d.thresholdTokens < Math.floor(d.capacity * d.thresholdPercent / 100)
+					&& h('p', { key: 'reserve', style: S.msg }, '原设 ' + d.thresholdPercent + '%，宿主安全余量 ' + tokenText(d.headroom)
+						+ '，另扣输出预留 ' + tokenText(d.outputReserve) + '，实际触发比例 ' + percent(d.thresholdTokens, d.capacity) + '。'),
 				d.source === 'model' && h('p', { key: 'model', style: S.msg }, '模型专用参数优先于此处的会话设置。'),
 				d.sampledAt && h('div', { key: 'date', style: S.msg }, '读取时间 ' + timeText(d.sampledAt) + ' · 单位为 token，累计输入含缓存。'),
 				editing && h('div', { key: 'edit', style: { ...S.row, marginTop: 10, borderTop: line, paddingTop: 10 } }, [
@@ -1768,8 +1756,9 @@ window.__ModuleLoader__.load({
 				? pressureState[row.state] : '暂无可信计量')
 			const budget = remaining == null ? reason : remaining === 0 ? '已到触发线' : '还差 ' + tokenText(remaining) + ' token'
 			const policy = strategyLabel[row.source]
-			const description = [limit || tokens != null ? pressureState[row.state] : null, row.switching && '切换模型', policy,
-				row.thresholdPercent != null ? row.thresholdPercent + '%' : null,
+			const effective = limit > 0 && limit < Math.floor(capacity * row.thresholdPercent / 100)
+				? percent(limit, capacity) : row.thresholdPercent != null ? row.thresholdPercent + '%' : null
+			const description = [limit || tokens != null ? pressureState[row.state] : null, row.switching && '切换模型', policy, effective,
 				row.quote ? null : row.retainTokens != null ? '保留 ' + tokenText(row.retainTokens) + (row.adjusted ? '（已调低）' : '') : null]
 			return h('article', { className: 'qq-usage-row', 'aria-label': title, style: { '--meter': color } }, [
 				h('div', { key: 'main', className: 'qq-usage-main' }, [
@@ -1809,7 +1798,7 @@ window.__ModuleLoader__.load({
 			const epoch = react.useRef(0)
 			const load = async (force = false, message = '') => {
 				const current = ++epoch.current
-				setError(''); setBusy(true); setOpen(''); setNote(message)
+				setError(''); setBusy(true); setOpen(''); setNote(message); setData(null)
 				const rows = new Map()
 				try {
 					let offset = 0
