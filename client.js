@@ -1492,6 +1492,8 @@ window.__ModuleLoader__.load({
 						]),
 					])),
 					invalid && h('div', { key: 'invalid', role: 'alert', style: { color: 'var(--qq-warn)' } }, `${invalid[1]}须为 ${invalid[3]} 到 ${invalid[4]} 之间的整数`),
+					!invalid && Number(draft.retainTokens) >= Math.floor(131072 * Number(draft.thresholdPercent) / 100)
+						&& h('p', { key: 'window', style: { color: 'var(--qq-warn)' } }, '使用 128K 或更小窗口时，请调低近期保留量，使其小于压缩触发阈值。'),
 					h('p', { key: 'scope', style: S.msg }, '保存后新加载的 qq-chat 会话使用新值。已加载的会话可能沿用旧值，直到重新加载。'),
 					h('div', { key: 'buttons', style: { ...S.row, justifyContent: 'space-between' } }, [
 						h('button', { key: 'reset', type: 'button', className: 'qq-plain', disabled: pending || !custom, onClick: confirmReset }, [icon('RotateCcw', 14), '恢复默认']),

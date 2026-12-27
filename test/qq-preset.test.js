@@ -7,7 +7,7 @@ function setup(supportsTail) {
   const inherited = { id: 'qq-chat', plugins: [
     { id: 'persona', config: { prefix: '自定义原文' } },
     { id: 'compaction', isolate: { compaction: true }, config: [
-      { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic', config: { thresholdRatio: 0.4, retainTokens: 20000 } },
+      { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic', config: { thresholdRatio: 0.45, retainTokens: 60000 } },
     ] },
   ] }
   const options = { id: 'preset-qq-chat', name: '@deepseek-ai/dsh-agent-preset', config: structuredClone(inherited) }
@@ -31,7 +31,7 @@ for (const supportsTail of [false, true]) {
     assert.deepEqual(raw, original)
     const first = await call()
     assert.equal(first.retention, supportsTail ? 'tail' : 'legacy')
-    const saved = await call({ op: 'save', revision: first.revision, thresholdPercent: 45, retainTokens: 30000 })
+    const saved = await call({ op: 'save', revision: first.revision, thresholdPercent: 40, retainTokens: 30000 })
     assert.equal(saved.active.retainTokens, 30000)
     assert.equal(Object.hasOwn(qqCompaction(options.config), 'retainTail'), false)
     assert.deepEqual(await call({ op: 'reset', revision: saved.revision }), first)
@@ -86,7 +86,8 @@ test('QQ 预设只展示随包原文，保存两个字段、回读并恢复，�
   const initial = await call()
   assert.equal(initial.editable, true)
   assert.match(initial.source, /^- id: preset-qq-chat/)
-  assert.match(initial.source, /thresholdRatio: 0\.4/)
+  assert.match(initial.source, /thresholdRatio: 0\.45\s+retainTokens: 60000\s*$/m)
+  assert.deepEqual(initial.defaults, { thresholdPercent: 45, retainTokens: 60000 })
   assert.doesNotMatch(initial.source, /configPath|自定义原文/)
   const saved = await call({ op: 'save', revision: initial.revision, thresholdPercent: 55, retainTokens: 21000, source: '替换原文' })
   assert.deepEqual(saved.active, { thresholdPercent: 55, retainTokens: 21000 })
