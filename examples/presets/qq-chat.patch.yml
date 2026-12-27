@@ -14,8 +14,12 @@
 # ⚠️ 本示例把 shell 两个平台都裁掉（纯聊天不需要）；name 必须是 DSH 包里存在的插件名。
 # ─────────────────────────────────────────────────────────────────────────────
 - insert:
+    - id: qq-preset-policy
+      name: 'dsh-onebot-qq/preset-policy'
+
     - id: preset-qq-chat
       name: '@deepseek-ai/dsh-agent-preset'
+      inject: [qqPresetPolicy]
       config:
         id: qq-chat
         name: QQ 聊天

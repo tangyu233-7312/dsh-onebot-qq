@@ -1,6 +1,6 @@
 # dsh-onebot-qq
 
-当前版本 **3.1.0** · [机器人能力汇总](#机器人能力汇总) · [快速安装](#快速安装) · [Windows 安装](docs/Windows安装.md) · [日常使用](#日常使用) · [常见问题](#常见问题) · [子插件一览](#子插件一览) · [完整文档](docs/README.md) · [更新记录](CHANGELOG.md)
+当前版本 **3.2.0** · [机器人能力汇总](#机器人能力汇总) · [快速安装](#快速安装) · [Windows 安装](docs/Windows安装.md) · [日常使用](#日常使用) · [常见问题](#常见问题) · [子插件一览](#子插件一览) · [完整文档](docs/README.md) · [更新记录](CHANGELOG.md)
 
 **dsh-onebot-qq 是一个运行在 DeepSeek Harness（DSH）里的 QQ 机器人插件。** 你可以给它写一套人设，让它在私聊里记住你的偏好，在群里接着上文聊天，也可以把一段视频、一张截图或一份聊天记录发给它一起看。
 
@@ -43,15 +43,17 @@ QQ 协议端负责登录和收发消息，DSH 负责运行模型与工具，本�
 
 ### 1. 准备 DSH 和聊天模型
 
-需要 Node.js、pnpm 和 DSH `>=0.2.1-rc.2 <0.4.0`。本插件要求 Node `>=22`，使用 DSH 0.3.0-rc.3 时还需满足宿主的 `^24.22.3 || >=26.13.1`。可用 `node --version`、`pnpm --version` 和 `dsh --version` 检查。已有兼容环境可跳到下一步。
+需要 Node.js、pnpm 和 DSH `>=0.2.1-rc.2 <0.5.0-0`。本插件要求 Node `>=22`，使用 DSH 0.3.0-rc.3 和 0.4.0-rc.1 时还需满足宿主的 `^24.22.3 || >=26.13.1`。可用 `node --version`、`pnpm --version` 和 `dsh --version` 检查。已有兼容环境可跳到下一步。
 
 ```sh
 npm install -g pnpm
-npm install -g "@deepseek-ai/dsh@>=0.2.1-rc.2 <0.4.0"
+npm install -g "@deepseek-ai/dsh@0.4.0-rc.1"
 dsh web
 ```
 
 首次启动会建立 `web` profile，也就是 Web 版使用的插件和配置环境。按终端提示打开 DSH，配置聊天模型，先在 DSH 里发一句话确认能收到回复。后续命令可以在另一个终端执行。
+
+已有 DSH 0.3 可以继续使用。上面示例指定了 0.4 候选版。QQ 的近期原文保留量自动适配两代宿主，已有自定义值继续生效。手动挂载预设的用户请对照[安装说明](docs/安装与卸载.md#一前置组件)更新。
 
 ### 2. 登录机器人 QQ，开启两个接口
 
@@ -91,7 +93,7 @@ node bin/dsh-onebot-qq.mjs --version
 node bin/dsh-onebot-qq.mjs init
 ```
 
-自定义了 `DSH_HOME` 时，用实际目录替换 `~/.dsh`。也可以在源码仓库执行 `npm pack`，再用 `dsh plugin --profile web add /abs/path/dsh-onebot-qq-3.1.0.tgz` 安装本地包。详见[安装与卸载](docs/安装与卸载.md)和 [Windows 安装](docs/Windows安装.md)。
+自定义了 `DSH_HOME` 时，用实际目录替换 `~/.dsh`。也可以在源码仓库执行 `npm pack`，再用 `dsh plugin --profile web add /abs/path/dsh-onebot-qq-3.2.0.tgz` 安装本地包。详见[安装与卸载](docs/安装与卸载.md)和 [Windows 安装](docs/Windows安装.md)。
 
 ### 4. 填写主人 QQ 和连接信息
 
@@ -171,13 +173,13 @@ node bin/dsh-onebot-qq.mjs init
 ## 升级与数据
 
 - 默认实例数据目录是 `~/.dsh/dsh-onebot-qq`，Windows 下为 `%USERPROFILE%\.dsh\dsh-onebot-qq`。指定 `--data-dir` 时，也要让插件通过 `DSH_QQ_DATA_DIR` 或 `dataDir` 读取同一目录。
-- 升级前备份配置、人设、记忆、会话和任务账本。重启会结束自由时间。从 2.1.0 或 3.0.0 升到 3.1.0 时保留 `config.json` 的 `version: 2`。回退前先核实旧版本能否读取现有数据。见[升级、卸载与回滚](docs/安装与卸载.md#六升级卸载回滚)。
-- **升级到 DSH 0.3** 后，重启宿主并确认插件加载。检查一次普通对话的工具清单、`send_message` 调用和发送回执。若只有内部正文，见[工具排查](docs/排错.md#三模型工具不出现--不调用)。
+- 升级前备份配置、人设、记忆、会话和任务账本。重启会结束自由时间。从 2.1.0、3.0.0 或 3.1.0 升到 3.2.0 时保留 `config.json` 的 `version: 2`。回退前先核实旧版本能否读取现有数据。见[升级、卸载与回滚](docs/安装与卸载.md#六升级卸载回滚)。
+- **升级到 DSH 0.3 或 0.4** 后，重启宿主并确认插件加载。检查一次普通对话的工具清单、`send_message` 调用和发送回执。若只有内部正文，见[工具排查](docs/排错.md#三模型工具不出现--不调用)。
 - 聊天留档默认开启。配置、登录态、记忆和备份可能包含个人信息，请留在实例目录。公开使用前，检查该 profile 中哪些 DSH 工具允许 QQ 会话调用，并按需限制权限。见[权限与门禁](docs/使用说明书.md#511-权限与门禁)。
 
 ## 子插件一览
 
-3.1.0 内置 **26 个子插件**，入口位于 `plugins/<id>/index.js`。控制台按功能归组，同一页可能用到多个插件。主动接话、消息合批和回复诊断由内核协调。
+3.2.0 内置 **26 个子插件**，入口位于 `plugins/<id>/index.js`。控制台按功能归组，同一页可能用到多个插件。主动接话、消息合批和回复诊断由内核协调。
 
 | 模块 | 子插件 | 职责 |
 |---|---|---|

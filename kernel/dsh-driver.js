@@ -29,7 +29,7 @@ import crypto from 'node:crypto'
 import { extractText, clipChars, promptMessageBody, promptSpeakerName } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
-import { normForCompare } from '../platform/paths.js'
+import { findWorkspace } from './dsh-workspace.js'
 
 /** 群上文最多往回看 30 分钟 —— 更老的对话塞进 prompt 只会干扰当前话题。 */
 const GROUP_CONTEXT_MAX_AGE_MS = 30 * 60 * 1000
@@ -199,12 +199,9 @@ export function createDshDriver(opts) {
 
   /** 建会话：优先挂进已注册的 QQ 工作区（GUI 侧栏分组）；未注册则退回 cwd 建并留一条 warn。 */
   async function ipCreateSession() {
-    const registry = ctx.get('workspaceRegistry')
     let workspaceId = String(settings.workspaceId || '')
     if (!workspaceId && settings.workspacePath) {
-      const wanted = normForCompare(path.resolve(settings.workspacePath))
-      // 路径比较跨平台：Windows 文件系统不区分大小写，JS 字符串区分 → 统一走 normForCompare
-      const workspace = registry?.list?.().find((w) => normForCompare(path.resolve(w.path)) === wanted)
+      const workspace = await findWorkspace(ctx.get('workspaceRegistry'), settings.workspacePath)
       if (workspace) workspaceId = String(workspace.id)
       else log.warn(`QQ 工作区未注册（${settings.workspacePath}）：会话将以 cwd 创建，GUI 侧栏不会分组`)
     }
@@ -638,8 +635,11 @@ export function createDshDriver(opts) {
       lastTitleSyncAt = 0
       sessionsReloaded = true
     }
-    if (typeof workspacePath === 'string' && workspacePath.trim()) settings.workspacePath = workspacePath
-    if (typeof workspaceId === 'string' && workspaceId.trim()) settings.workspaceId = workspaceId
+    if (typeof workspacePath === 'string' && workspacePath.trim() && workspacePath !== settings.workspacePath) {
+      settings.workspacePath = workspacePath
+      settings.workspaceId = ''
+    }
+    if (typeof workspaceId === 'string') settings.workspaceId = workspaceId.trim()
     if (typeof agentPreset === 'string') settings.agentPreset = agentPreset
     return { sessionsReloaded }
   }

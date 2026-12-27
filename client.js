@@ -1479,7 +1479,9 @@ window.__ModuleLoader__.load({
 						thresholdPercent: Number(draft.thresholdPercent), retainTokens: Number(draft.retainTokens) })
 				} }, [
 					h('h3', { key: 'title' }, '上下文压缩'),
-					h('div', { key: 'mode', style: { ...S.msg, marginBlock: 6 } }, '模型摘要 · compaction-basic'),
+					h('div', { key: 'mode', style: { ...S.msg, marginBlock: 6 } },
+						view.retention === 'unknown' ? '模型摘要 · 未确认宿主的近期原文保留方式，以下为配置值'
+							: '模型摘要 · 压缩后保留近期对话原文'),
 					...fields.map(([key, label, unit, min, max]) => h('label', { key, style: { ...S.row, paddingBlock: 10, borderBottom: line } }, [
 						h('span', { key: 'label', style: { flex: '1 1 175px' } }, [label,
 							h('span', { key: 'values', style: { ...S.msg, display: 'block', marginTop: 4 } }, `当前 ${view.active[key]}${unit === '%' ? '%' : ''} · 默认 ${view.defaults[key]}${unit === '%' ? '%' : ''}`)]),
@@ -1496,7 +1498,9 @@ window.__ModuleLoader__.load({
 						h('button', { key: 'save', type: 'submit', style: S.tabOn, disabled: pending || !dirty || !!invalid }, '保存预设'),
 					]),
 				]),
-				view && !view.editable && h('p', { key: 'readonly', style: S.msg }, '当前宿主或预设不支持编辑，已切换为只读。'),
+				view && !view.editable && h('p', { key: 'readonly', style: S.msg }, view.retention === 'quote'
+					? '当前预设在摘要中引用近期对话，近期原文保留量不生效。请在宿主预设中调整引用设置。'
+					: '当前宿主或预设不支持编辑，已切换为只读。'),
 				error && h('p', { key: 'error', role: 'alert', style: { color: 'var(--qq-warn)' } }, error),
 				(pending || note) && h('p', { key: 'note', role: 'status', style: S.badge(!pending) }, pending ? '处理中…' : note),
 				view && h('details', { key: 'source' }, [

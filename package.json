@@ -1,11 +1,12 @@
 {
   "name": "dsh-onebot-qq",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "DSH OneBot v11 QQ bot plugin — in-process microkernel + pluggable sub-plugins, install-and-go on Linux / Windows / macOS",
   "type": "module",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./preset-policy": "./kernel/qq-compaction.js",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
@@ -37,7 +38,7 @@
   ],
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.2 <0.4.0"
+    "dsh": ">=0.2.1-rc.2 <0.5.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",

@@ -159,6 +159,7 @@ export async function createAdminHost({ ctx, kernel, configPath = '', dataDir = 
     log,
     ops: opsProvider,
     getConfigEditor: () => serviceOf(ctx, 'configEditor'),
+    getPresetPolicy: () => serviceOf(ctx, 'qqPresetPolicy'),
   })
   const handleRpc = (endpoint, payload = {}) => rpcEnvelope(api, endpoint, payload)
 

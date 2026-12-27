@@ -53,6 +53,8 @@ const REQUIRED = [
   'contracts.js',
   'bin/dsh-onebot-qq.mjs',
   'kernel/config-store.js',
+  'kernel/qq-compaction.js',
+  'kernel/dsh-workspace.js',
   'platform/paths.js',
   'admin/schema.js',
   'ops/provider.js',
@@ -133,6 +135,10 @@ const paths = files.map((f) => String(f.path).split(path.sep).join('/')).sort()
 
 const violations = []
 const readDoc = (name) => readFileSync(path.join(ROOT, name), 'utf8')
+const manifest = JSON.parse(readDoc('package.json'))
+if (!readDoc('README.md').includes(manifest.engines.dsh)) {
+  violations.push({ path: 'README.md', why: '安装说明须列出发布包声明的 DSH 兼容范围' })
+}
 const readmeVersion = readDoc('README.md').match(/^当前版本\s+\*\*([^*]+)\*\*/m)?.[1]
 if (readmeVersion !== info.version) {
   violations.push({ path: 'README.md', why: '当前版本必须与发布包 ' + info.version + ' 一致' })

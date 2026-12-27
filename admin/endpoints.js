@@ -267,7 +267,7 @@ function listWelcomeImages(dirRaw, limit = 200) {
  * @returns {{handle:(endpoint:string,payload?:object)=>Promise<object>,
  *            store:object, configPath:string, endpoints:string[], schema:Function, status:Function}}
  */
-export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null, getConfigEditor } = {}) {
+export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '', log = console, ops = null, getConfigEditor, getPresetPolicy } = {}) {
   const store = createConfigStore({ kernel, configPath, dataDir, log })
 
   const warn = (m) => { try { log?.warn?.(`[控制台] ${m}`) } catch { /* ignore */ } }
@@ -1506,7 +1506,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     schema, status, memory, mem,
     set: configMutation(set), module: configMutation(module), group: configMutation(group),
     persona: configMutation(persona),
-    preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload)),
+    preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload, getPresetPolicy?.()?.supportsTail)),
     action: payload => toStr(payload?.id) === 'reply-preset' ? queuedAction(payload) : action(payload),
   }
 

@@ -1,4 +1,4 @@
-# dsh-onebot-qq bundle patch — 两行：QQ 机器人本体 + 随包声明的「qq-chat」agent preset。
+# dsh-onebot-qq bundle patch — QQ 机器人、压缩兼容处理与 qq-chat 预设。
 # 业务配置在实例 config.json（默认 <dataDir>/config.json），这里只放引导项与 preset 声明。
 - insert:
     - id: dsh-onebot-qq
@@ -10,6 +10,10 @@
         compatServer: false  # 可选 :3971 兼容网关（默认关）
         compatPort: 3971
 
+    # 预设先等兼容处理就绪。保留量跨版通用，retainTail 只在支持它的宿主内存里补齐。
+    - id: qq-preset-policy
+      name: 'dsh-onebot-qq/preset-policy'
+
     # 纯聊天 preset：**随包声明**，安装插件即注册，不用手改 profile 的 cordis.patch.yml。
     # 保留：聊天 / 联网 / 上下文压缩；裁掉：shell（bash+pwsh 都关）、文件、任务、技能、提问卡、插件管理。
     # 配置里没手填 dsh.agentPreset 时，插件会自动把 QQ 线切到这个 preset。
@@ -19,6 +23,7 @@
     # 仅当 profile 里装了这类全局工具插件时才需要。见 docs/安装与卸载.md「可选：QQ 线工具门」。
     - id: preset-qq-chat
       name: '@deepseek-ai/dsh-agent-preset'
+      inject: [qqPresetPolicy]
       config:
         id: qq-chat
         name: QQ 聊天

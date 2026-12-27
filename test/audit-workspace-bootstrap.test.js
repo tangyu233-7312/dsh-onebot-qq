@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { createAdminEndpoints } from '../admin/endpoints.js'
-import { bootKernel, createMockCtx, emitRaw, waitFor, groupAtEvent } from './helpers.mjs'
+import { bootKernel, createMockCtx, emitRaw, waitFor, groupAtEvent, tmpDir } from './helpers.mjs'
 
 const quiet = () => ({ info() {}, warn() {}, error() {}, debug() {} })
 
@@ -48,6 +48,48 @@ test('工作区自举：已注册同路径工作区时复用（不重复创建�
   assert.equal(h.kernel.qqWorkspace.created, false)
   assert.equal(h.kernel.qqWorkspace.id, 'ws-qq')
   assert.equal(h.ctx._workspaceRegistry.created.length, 0)
+})
+
+for (const mode of ['0.3 路径', '0.4 默认环境', '仅有 resolveByPath']) {
+  test(`复用已有 QQ 工作区，不把缺失路径或其他环境当作主目录（${mode}）`, async t => {
+    const dataDir = tmpDir('workspace')
+    const dir = path.join(dataDir, 'workspace')
+    const ctx = createMockCtx()
+    const registry = ctx._workspaceRegistry
+    const workspace = mode === '0.3 路径' ? { id: 'qq', path: dir } : { id: 'qq', defaultEnvironmentId: 'main' }
+    registry.environments = { mainDirectory(id) {
+      if (id === 'gone') throw new Error('环境已删除')
+      return id === 'main' ? dir : dataDir
+    } }
+    registry.workspaces = [{ id: 'blank' }, { id: 'stale', defaultEnvironmentId: 'gone' },
+      { id: 'other', defaultEnvironmentId: 'other', path: dir }, workspace]
+    if (mode === '仅有 resolveByPath') {
+      delete registry.list
+      registry.resolveByPath = async target => target === dir ? workspace : null
+    } else registry.resolveByPath = async () => { throw new Error('解析失败') }
+    const h = await boot(t, { ctx, dataDir })
+    assert.equal(h.kernel.qqWorkspace.id, 'qq')
+    assert.equal(h.kernel.qqWorkspace.path, dir)
+    assert.equal(registry.created.length, 0)
+    await h.kernel.dsh.applyConfig({ workspaceId: '' })
+    const sid = await h.kernel.dsh.ensureSession('group:20001')
+    assert.equal(ctx._sessions.get(sid).workspaceId, 'qq')
+  })
+}
+
+test('热改目录遇到注册失败时新会话退回新 cwd，旧会话继续使用原映射', async t => {
+  const h = await boot(t)
+  const old = await h.kernel.dsh.ensureSession('group:20001')
+  const dir = path.join(h.dataDir, 'new-workspace')
+  h.ctx._workspaceRegistry.create = async () => { throw new Error('暂不可用') }
+  const config = JSON.parse(fs.readFileSync(h.configPath, 'utf8'))
+  config.dsh.qqWorkspacePath = 'new-workspace'
+  fs.writeFileSync(h.configPath, JSON.stringify(config))
+  await h.kernel.reloadConfig()
+  const next = await h.kernel.dsh.ensureSession('private:10001')
+  assert.equal(h.ctx._sessions.get(next).cwd, dir)
+  assert.equal(h.ctx._sessions.get(next).workspaceId, undefined)
+  assert.equal(await h.kernel.dsh.ensureSession('group:20001'), old)
 })
 
 test('QQ 会话挂进自举工作区（建会话带 workspaceId）', async (t) => {

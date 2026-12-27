@@ -11,8 +11,8 @@
 | 组件 | 要求 | 确认命令 |
 |---|---|---|
 | Windows | 10 / 11 x64 | `winver` |
-| Node.js | 插件要求 **>= 22**，DSH 0.3.0-rc.3 要求 `^24.22.3 \|\| >=26.13.1` | `node --version` |
-| DSH | **>= 0.2.1-rc.2 < 0.4.0** | `dsh --version` |
+| Node.js | 插件要求 **>= 22**，DSH 0.3.0-rc.3 和 0.4.0-rc.1 要求 `^24.22.3 \|\| >=26.13.1` | `node --version` |
+| DSH | **>= 0.2.1-rc.2 < 0.5.0-0** | `dsh --version` |
 | OneBot v11 协议端 | 任意近期版本（如 SnowLuma 等实现） | 协议端 WebUI 能打开、QQ 已登录、WS `3001` / HTTP `3000` 可访问 |
 | SnowLuma（可选） | OneBot v11 实现；完整版与 lite 的运行时要求以所选发行包说明为准 | 见 §三末「用 SnowLuma（可选）」 |
 | QQ 账号 | 建议小号 | — |
@@ -25,7 +25,7 @@
 1. 打开 <https://nodejs.org/>，按所用 DSH 的 `engines.node` 和协议端要求选择兼容的受支持 LTS，下载 Windows Installer（`.msi`，x64）。插件 CI 使用的 Node 22 仅用于插件测试。
 2. **重开一个 PowerShell**（让 PATH 生效），确认：
    ```powershell
-   node --version    # 本插件 >=22；DSH 0.3 见上表，记录实际版本
+   node --version    # 本插件 >=22；DSH 0.3 / 0.4 见上表，记录实际版本
    npm --version     # 10.x+
    ```
 3. 如果提示 `node 不是内部或外部命令`：重开终端；还不行就检查安装时是否勾选了 "Add to PATH"。
@@ -33,7 +33,7 @@
 ## 二、安装 DSH 并启动 Web
 
 ```powershell
-npm install -g "@deepseek-ai/dsh@>=0.2.1-rc.2 <0.4.0"
+npm install -g "@deepseek-ai/dsh@0.4.0-rc.1"
 dsh --version
 dsh web          # 首次启动会初始化 web profile（%USERPROFILE%\.dsh\profiles\web）
 ```
@@ -275,7 +275,7 @@ node --test test\e2e.test.js   # 只跑假协议端（fake OneBot）端到端（
 
 ## 十三、完成清单
 
-- [ ] `node --version` >= 22（DSH 0.3 需 `^24.22.3 || >=26.13.1`）；`dsh --version` 在 `>=0.2.1-rc.2 <0.4.0`
+- [ ] `node --version` >= 22（DSH 0.3 / 0.4 需 `^24.22.3 || >=26.13.1`）；`dsh --version` 在 `>=0.2.1-rc.2 <0.5.0-0`
 - [ ] 协议端在线、QQ 已登录；WS 3001 / HTTP 3000 开启（SnowLuma 两个端口都要 token）
 - [ ] 插件装进 `web` profile，重启后日志有「内核就绪」
 - [ ] `config.json` 填好 `adminQq` + 协议端地址/token；`doctor` 无 ❌

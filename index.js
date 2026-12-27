@@ -61,7 +61,8 @@ import { createTextCompletion } from './kernel/llm-text.js'
 import { startCompatServer } from './kernel/compat-server.js'
 import { loadConfig, validateConfig, saveConfig } from './kernel/config-store.js'
 import { renderText, promptTextValue } from './kernel/prompt-texts.js'
-import { ensureDir, resolveTmpDir, normForCompare } from './platform/paths.js'
+import { ensureDir, resolveTmpDir } from './platform/paths.js'
+import { findWorkspace, workspaceDirectory } from './kernel/dsh-workspace.js'
 import { DEFAULT_PERSONA_NAME, ensureDefaultPersona } from './platform/persona-seed.js'
 import { newestVersionOf } from './platform/persona-ref.js'
 import { visibleSelfRows } from './platform/self-visibility.js'
@@ -419,6 +420,8 @@ export async function apply(ctx, bundleConfig = {}) {
   // 已注册则复用（幂等）；宿主没有 workspaceRegistry 时跳过，会话仍按 cwd 建（不影响收发）。
   // 目标：QQ 会话不再散在侧栏「未分组」，而是固定归到一个专属工作区。
   async function ensureQqWorkspace({ quiet = false } = {}) {
+    // 改目录后查找失败也不能沿用旧目录的绑定。
+    kernel.qqWorkspace = undefined
     try {
       // 相对路径一律相对 **dataDir** 解析（配置默认值 `workspace` 就是这么用的）。
       // ⚠️ 别直接 path.resolve()：那会相对 process.cwd()，跑测试时会在仓库根目录里
@@ -429,16 +432,11 @@ export async function apply(ctx, bundleConfig = {}) {
       const registry = (() => {
         try { return typeof ctx?.get === 'function' ? ctx.get('workspaceRegistry') : null } catch { return null }
       })()
-      if (!registry || typeof registry.list !== 'function') {
+      if (!registry) {
         if (!quiet) log.warn('宿主未提供 workspaceRegistry：跳过 QQ 工作区创建（会话以 cwd 创建，侧栏不分组）')
         return null
       }
-      const want = normForCompare(dir)
-      let ws = null
-      if (typeof registry.resolveByPath === 'function') {
-        try { ws = await registry.resolveByPath(dir) } catch { /* 目录不存在/规范化失败：退回 list 比对 */ }
-      }
-      if (!ws) ws = [...registry.list()].find((w) => normForCompare(path.resolve(String(w?.path || ''))) === want) || null
+      let ws = await findWorkspace(registry, dir)
       let created = false
       if (!ws) {
         if (typeof registry.create !== 'function') {
@@ -450,7 +448,7 @@ export async function apply(ctx, bundleConfig = {}) {
       }
       const info = {
         id: String(ws?.id || ''),
-        path: String(ws?.path || dir),
+        path: workspaceDirectory(registry, ws) || dir,
         title: String(ws?.title || title),
         created,
       }
@@ -1497,7 +1495,7 @@ export async function apply(ctx, bundleConfig = {}) {
     await dsh.applyConfig?.({
       sessionsFile: runtime.dsh.sessionsFile,
       workspacePath: runtime.dsh.qqWorkspacePath,
-      workspaceId: wsInfo?.id || kernel.qqWorkspace?.id || '',
+      workspaceId: wsInfo?.id || '',
       agentPreset: runtime.dsh.agentPreset,
     })
     // 路径快照同步（人设目录可能被控制台改过；其余项随 dataDir/配置派生）

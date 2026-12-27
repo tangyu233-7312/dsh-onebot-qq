@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { adaptQQPreset, qqCompaction } from '../kernel/qq-compaction.js'
 
 const revisionOf = (current, inherited) => createHash('sha256')
   .update(JSON.stringify([current, inherited])).digest('hex')
@@ -14,21 +15,12 @@ async function bundledSource() {
   return rows.slice(start, end < 0 ? undefined : end).map(line => line.slice(4)).join('\n').trimEnd()
 }
 
-function policy(preset) {
-  if (preset?.id !== 'qq-chat') return null
-  const group = preset.plugins?.find(row => row.id === 'compaction')
-  if (!group?.isolate?.compaction || group.disabled) return null
-  const engine = group.config?.find(row => row.id === 'compaction-basic')
-  if (engine?.name !== '@deepseek-ai/dsh-compaction-basic' || engine.disabled || engine.config?.auto === false) return null
-  return engine.config
-}
-
 function fields(config) {
-  if (!Number.isFinite(config?.thresholdRatio) || !Number.isInteger(config?.retainTokens)) return null
+  if (config?.auto === false || !Number.isFinite(config?.thresholdRatio) || !Number.isInteger(config?.retainTokens)) return null
   return { thresholdPercent: Number((config.thresholdRatio * 100).toFixed(6)), retainTokens: config.retainTokens }
 }
 
-function snapshot(editor) {
+function snapshot(editor, supportsTail) {
   let row
   try {
     row = editor?.configuration?.().find(({ entry }) => entry.options.id === 'preset-qq-chat'
@@ -38,20 +30,24 @@ function snapshot(editor) {
     throw new Error('无法读取宿主预设配置，请检查当前 profile')
   }
   const current = row?.entry.options.config
-  const active = fields(policy(current))
-  const defaults = fields(policy(row?.inherited))
+  const config = qqCompaction(adaptQQPreset(current, supportsTail))
+  // 显式配置的摘要引用使用 quoteTokens / quoteRatio，不能把 retainTokens 当作生效值。
+  if (config && supportsTail === true && config.retainTail !== true) return { retention: 'quote' }
+  const active = fields(config)
+  const defaults = fields(qqCompaction(row?.inherited))
   if (!active || !defaults || typeof editor?.edit !== 'function') return null
-  return { entry: row.entry, active, defaults, revision: revisionOf(current, row.inherited) }
+  const retention = supportsTail == null ? 'unknown' : supportsTail ? 'tail' : 'legacy'
+  return { entry: row.entry, active, defaults, retention, revision: revisionOf(current, row.inherited) }
 }
 
-export async function qqPreset(editor, payload) {
+export async function qqPreset(editor, payload, supportsTail) {
   const { op = 'read', thresholdPercent, retainTokens, revision } = payload
   if (!['read', 'save', 'reset'].includes(op)) throw new Error('未知预设操作')
   const source = await bundledSource()
-  let view = snapshot(editor)
-  if (!view) {
+  let view = snapshot(editor, supportsTail)
+  if (!view?.entry) {
     if (op !== 'read') throw new Error('当前宿主或预设不支持编辑')
-    return { ok: true, source, editable: false }
+    return { ok: true, source, editable: false, retention: view?.retention }
   }
   if (op !== 'read') {
     if (revision !== view.revision) throw new Error('预设已变化，请刷新后重试')
@@ -72,7 +68,7 @@ export async function qqPreset(editor, payload) {
           conflict = true
           throw new Error('预设已变化')
         }
-        const config = policy(current)
+        const config = qqCompaction(current)
         config.thresholdRatio = wanted.thresholdPercent / 100
         config.retainTokens = wanted.retainTokens
         return current
@@ -80,10 +76,10 @@ export async function qqPreset(editor, payload) {
     } catch {
       throw new Error(conflict ? '预设已变化，请刷新后重试' : '宿主未确认保存，请刷新核对预设')
     }
-    view = snapshot(editor)
-    if (!view || view.active.thresholdPercent !== wanted.thresholdPercent || view.active.retainTokens !== wanted.retainTokens) {
+    view = snapshot(editor, supportsTail)
+    if (!view?.active || view.active.thresholdPercent !== wanted.thresholdPercent || view.active.retainTokens !== wanted.retainTokens) {
       throw new Error('保存后预设回读不一致，请刷新核对')
     }
   }
-  return { ok: true, source, editable: true, active: view.active, defaults: view.defaults, revision: view.revision }
+  return { ok: true, source, editable: true, retention: view.retention, active: view.active, defaults: view.defaults, revision: view.revision }
 }
