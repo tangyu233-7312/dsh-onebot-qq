@@ -121,14 +121,43 @@ test('逐条记忆区分实际引用和批次来源，排除虚构编号、管�
   rows[2].dir = 'out'
   rows[3].text = '/memory correct old 未确认的修正'
   rows[4].text = '你记错了，我不喜欢这个了'
-  const answer = JSON.stringify([{ text: '第一条', sourceMsgIds: [2, '2', 3, 4, 5, 99, {}] }, { text: '第二条', sourceMsgIds: [99] }])
+  rows.push({ ts: 1005, dir: 'in', messageId: 6, text: '[表情:兰花]' })
+  const answer = JSON.stringify([
+    { text: '第一条', sourceMsgIds: [2, '2', 3, 4, 5, 99, {}] },
+    { text: '无有效依据', sourceMsgIds: [3, 4, 5, 6, 99] },
+    { text: '错误类型', sourceMsgIds: '2' },
+    { text: '没有支持来信', sourceMsgIds: [] },
+    { text: '旧格式省略编号' },
+  ])
   const result = await organizerOf(store, answer, calls).organizeOne({ scope: 'private:1', rows })
   assert.equal(result.ok, true)
   const prompt = calls[0].messages.at(-1).content
   assert.match(prompt, /\[2\] 对方: 消息2/)
-  assert.doesNotMatch(prompt, /未确认的修正|我不喜欢这个了/)
+  assert.doesNotMatch(prompt, /未确认的修正|我不喜欢这个了|兰花/)
+  assert.equal(result.added, 2)
+  assert.equal(store.watermarkOf('private:1'), rows[2].ts)
   const entries = createStore({ dir, log: quiet }).all()
   assert.deepEqual(entries.map(m => [m.sourceKind, m.sourceMsgIds]), [['cited', [2]], ['batch', [1, 2]]])
+})
+
+test('纯媒体不触发提炼，混合文字保留编号，手动转历史的计划不再交给整理模型', async t => {
+  const store = createStore({ dir: fixture(t), log: quiet })
+  const scope = 'private:1'
+  const id = store.add({ scope, text: '旧展览计划', memoryType: 'plan' }).id
+  store.setLifecycle(id, 'history')
+  const calls = []
+  const org = organizerOf(store, JSON.stringify({ update: [{ id, state: 'completed' }] }), calls)
+  const rows = rowsOf().map(row => ({ ...row, text: '[图片][视频]' }))
+  rows[0] = { ...rows[0], dir: 'out', text: '机器人的推断' }
+  await org.organizeOne({ scope, rows })
+  assert.equal(calls.length, 0)
+  rows[2].text = '[图片]新画册到了'
+  const result = await org.organizeOne({ scope, rows })
+  assert.equal(result.ok, true)
+  assert.equal(result.updated, 0)
+  const prompt = calls[0].messages.at(-1).content
+  assert.match(prompt, /\[3\] 对方: 新画册到了/)
+  assert.doesNotMatch(prompt, /旧展览计划|\[图片\]|\[视频\]/)
 })
 
 test('跨午夜整理按原消息确定日期，跳过日常与低分见闻，保留明示请求和限时事实', async t => {

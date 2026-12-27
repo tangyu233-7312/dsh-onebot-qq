@@ -16,6 +16,7 @@ import path from 'node:path'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { isMemoryFile } from './instance-files.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const IS_WIN = process.platform === 'win32'
@@ -136,19 +137,35 @@ const paths = files.map((f) => String(f.path).split(path.sep).join('/')).sort()
 const violations = []
 const readDoc = (name) => readFileSync(path.join(ROOT, name), 'utf8')
 const manifest = JSON.parse(readDoc('package.json'))
-if (!readDoc('README.md').includes(manifest.engines.dsh)) {
+const readme = readDoc('README.md')
+if (!readme.includes(manifest.engines.dsh)) {
   violations.push({ path: 'README.md', why: '安装说明须列出发布包声明的 DSH 兼容范围' })
 }
-const readmeVersion = readDoc('README.md').match(/^当前版本\s+\*\*([^*]+)\*\*/m)?.[1]
+const readmeVersion = readme.match(/^当前版本\s+\*\*([^*]+)\*\*/m)?.[1]
 if (readmeVersion !== info.version) {
   violations.push({ path: 'README.md', why: '当前版本必须与发布包 ' + info.version + ' 一致' })
 }
-for (const doc of ['README.md', 'docs/安装与卸载.md']) {
-  for (const match of readDoc(doc).matchAll(/dsh-onebot-qq-[\w.+-]+\.tgz/g)) {
+// 首页的使用场景和子插件清单面向不同读者。精简文档时两者都要能从导航到达。
+const [intro, capabilities] = readme.split(/^## 能力一览[ \t]*\r?$/m)
+const overview = capabilities?.split(/^## /m)[0]
+if (!intro.includes('](#能力一览)') || intro.includes('## 快速安装') || !overview || !/^\| \[.+\]\(.+\) \| .+\|/m.test(overview)) {
+  violations.push({ path: 'README.md', why: '请在快速安装前保留能力一览表和顶部导航' })
+}
+const modules = readme.split(/^## 子插件一览\s*$/m)[1]?.split(/^## /m)[0] || ''
+const pluginIds = paths.map(p => p.match(/^plugins\/([^/]+)\/index\.js$/)?.[1]).filter(Boolean)
+if (!readme.includes('](#子插件一览)') || pluginIds.some(id => !modules.includes('`' + id + '`'))) {
+  violations.push({ path: 'README.md', why: '子插件一览须能从首页访问，并列出安装包中的全部子插件' })
+}
+for (const [doc, content] of [['README.md', readme], ['docs/安装与卸载.md', readDoc('docs/安装与卸载.md')]]) {
+  for (const match of content.matchAll(/dsh-onebot-qq-[\w.+-]+\.tgz/g)) {
     if (match[0] !== info.filename) {
       violations.push({ path: doc, why: '安装示例应使用 ' + info.filename })
     }
   }
+}
+if (paths.some(isMemoryFile)) {
+  console.error('[check-pack] 发布包中含有记忆或聊天留档，路径已隐藏')
+  process.exit(1)
 }
 for (const p of paths) {
   for (const rule of FORBIDDEN) {

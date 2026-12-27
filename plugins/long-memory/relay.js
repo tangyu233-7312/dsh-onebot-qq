@@ -1,16 +1,17 @@
-/**
- * plugins/long-memory/relay.js — 整理模型的**接口薄封装**（自有实现，不依赖 dcp / 宿主 llm）。
- *
- * 为什么直连而不是借宿主 `bot.llm`：
- *   · 记忆整理是后台高频小任务，用户要能**自己选便宜的模型和接口**（和生图一样的口径）；
- *   · 借宿主默认模型 = 和主对话抢限流，且别人装完不一定配了默认模型。
- * 但不填接口也不能整功能死掉 —— 调用方见到 `{ok:false, code:'not_configured'}` 就只降级（记忆照样能读能查）。
- *
- * 协议：OpenAI 兼容（`chat/completions`，也支持 Responses 风格的 `/responses` 时走 completions 兜底）。
- * 安全：baseUrl 只允许 http/https；Key 只在请求头里，日志永不打印。
- */
+/** 独立整理接口。状态、测试和回退请求使用同一组面板字段。 */
 
 const DEFAULT_TIMEOUT_MS = 60000
+
+export function llmConfigOf(cfg = {}) {
+  return {
+    protocol: cfg.llmProtocol || 'openai-chat',
+    baseUrl: cfg.llmBaseUrl || '',
+    apiKey: cfg.llmApiKey || '',
+    model: cfg.llmModel || '',
+    reasoningEffort: cfg.llmReasoningEffort || '',
+    timeoutMs: cfg.llmTimeoutMs,
+  }
+}
 
 /** 拼出最终的 completions 地址：用户填到 /v1 或填到 /chat/completions 都认。 */
 export function completionsUrl(baseUrl) {

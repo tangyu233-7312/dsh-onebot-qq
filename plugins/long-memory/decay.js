@@ -13,7 +13,7 @@
 import { dayOf, dateOf, referenceAt, validity } from './validity.js'
 import { beijingTime } from '../../platform/device-time.js'
 
-export const DECAY_DEFAULTS = Object.freeze({ graceDays: 5, halfLifeDays: 6, weightRelevance: 0.6 })
+export const DECAY_DEFAULTS = Object.freeze({ graceDays: 5, halfLifeDays: 9, weightRelevance: 0.6 })
 const DAY = 86400 * 1000
 
 /** 夹到 [0,1]（NaN / 非数一律当 0）。 */
@@ -28,7 +28,7 @@ const nowOf = (o) => (Number.isFinite(Number(o?.now)) ? Number(o.now) : Date.now
 
 /**
  * 衰减后的有效重要性。
- *   age = now - max(createdAt, lastReinforcedAt) ← 真正想起 = 重新计时
+ *   age = now - max(referenceAt, lastReinforcedAt, restoredAt)
  *   age' = max(0, age - grace)                  ← 宽限期内不衰减
  *   effective = importance * 0.5 ** (age' / halfLife)
  *
@@ -70,7 +70,13 @@ export function isForgettable(m, o = {}) {
 
 const isCjk = (ch) => /[\u3400-\u9fff]/.test(ch)
 const isAlnum = (ch) => /[0-9a-zA-Z]/.test(ch)
-const GENERIC_LINKS = new Set(['主人', '我', '本鱼', '机器人', '自己', '日常', '事情', '东西', '生活', '聊天', '记录'])
+const GENERIC_LINKS = new Set(['主人', '我', '本鱼', '机器人', '自己', '日常', '事情', '东西', '生活', '聊天', '记录',
+  '表情', '图片', '语音', '视频', '游戏', '喜欢'])
+
+// 去掉协议层的媒体标记，保留同一消息的文字说明。留档和手动检索仍使用原文。
+export function memoryText(text) {
+  return String(text ?? '').replace(/\[(?:表情(?::[^\]\r\n]*)?|图片|语音|视频)\]/gu, ' ').trim()
+}
 
 /**
  * 切成“可比较的片段”：中文按二元组，拉丁/数字按整词（≥2 字）。
@@ -123,7 +129,7 @@ export function diceCoefficient(a, b) {
  *   · 二元组重叠：综合整体 Dice 相似度和查询词覆盖率，避免短关键词被长记忆稀释
  *
  * @param {object} m 记忆
- * @param {{text?:string, qqList?:string[]}} ctx 本轮查询
+ * @param {{text?:string}} ctx 本轮查询
  * @returns {{relevance:number, why:string[]}}
  */
 export function relevanceOf(m, ctx = {}) {
@@ -242,7 +248,7 @@ export function buildInjection(list, o = {}) {
 const COMMON_CUES = new Set([...GENERIC_LINKS, '今天', '昨天', '明天', '今晚', '昨晚', '最近', '现在', '这个', '那个', '好了', '好的', '知道', '记得', '结束', '开始', '收工', '洗漱', '上床', '睡觉', '早安', '晚安', '刚刚', '怎么', '什么', '然后', '已经'])
 const genericTurn = /^(?:结束|收工|结束了|好了|好的|知道了|收到|嗯+|好+|行|晚安|早安|睡了|下了|没事|回来了|继续|是的|哈哈+|今天|昨天|明天|现在)$/
 export function hasTopic(text) {
-  const value = String(text || '').trim().replace(/[\s\p{P}\p{S}]+/gu, '')
+  const value = memoryText(text).replace(/[\s\p{P}\p{S}]+/gu, '')
   return value.length >= 2 && !genericTurn.test(value) && !COMMON_CUES.has(value)
 }
 
@@ -253,9 +259,9 @@ function concreteMatch(m, query, words) {
   return shared.length >= 2 || (shared.length === 1 && (query.trim() === shared[0] || /^[a-z][a-z0-9]+$/.test(shared[0])))
 }
 export function userMentionsMemory(memory, text) {
-  const words = [...grams(text)].filter((word) => word.length >= 2 && !COMMON_CUES.has(word))
+  const query = memoryText(text).toLowerCase()
+  const words = [...grams(query)].filter((word) => word.length >= 2 && !COMMON_CUES.has(word))
   if (!words.length) return false
-  const query = text.toLowerCase()
   if ((memory.tags || []).some((tag) => {
     const term = String(tag).trim().toLowerCase()
     return term.length >= 2 && !COMMON_CUES.has(term) && (/^[a-z0-9]+$/.test(term) ? words.includes(term) : query.includes(term))
@@ -263,14 +269,14 @@ export function userMentionsMemory(memory, text) {
   const body = grams(memory.text)
   const shared = words.filter((word) => body.has(word))
   return shared.some((word) => /^[a-z][a-z0-9]+$/.test(word))
-    || (shared.length >= 2 && relevanceOf(memory, { text }).relevance >= 0.15)
+    || (shared.length >= 2 && relevanceOf(memory, { text: query }).relevance >= 0.15)
 }
 
 /**
  * 按作用域过滤 + 打分 + 取前 K。**纯函数**：不写 recall 事件（那是 store 的事）。
  *
  * @param {Array<object>} memories
- * @param {{scope:string, text?:string, qqList?:string[], topK?:number, excludeForgotten?:boolean, now?:number,
+ * @param {{scope:string, text?:string, topK?:number, excludeForgotten?:boolean, now?:number,
  *   graceDays?:number, halfLifeDays?:number, forgetThreshold?:number,
  *   weightRelevance?:number, weightFresh?:number, weightImportance?:number, relevanceFloor?:number,
  *   maxSeeds?:number, maxHops?:number, maxNodes?:number, hopDecay?:number, minAssociation?:number,
@@ -287,8 +293,8 @@ export function rankMemories(memories, o = {}) {
     if (o.excludeForgotten !== false && Number(m.forgottenAt) > 0) return false
     return true
   })
-  const ctx = { text: o.text || '', qqList: o.qqList || [] }
-  const hasQuery = String(o.text || '').trim().length > 0
+  const ctx = { text: o.currentOnly ? memoryText(o.text) : String(o.text || '') }
+  const hasQuery = ctx.text.trim().length > 0
   const directFloor = Math.max(0, Number(o.relevanceFloor ?? (hasQuery ? 0.15 : 0)))
   if (o.currentOnly && !hasTopic(ctx.text)) return []
   const query = String(ctx.text).trim().toLowerCase()
@@ -299,8 +305,6 @@ export function rankMemories(memories, o = {}) {
     .filter((m) => !terminal(m) || (!o.currentOnly && (hasQuery || o.excludeTerminal === false)))
     .filter(m => !o.currentOnly || concreteMatch(m, query, words))
     .map((memory) => ({ memory, ...scoreMemory(memory, ctx, o) }))
-  const pool = direct.map(hit => hit.memory).filter(m => !terminal(m))
-  const poolById = new Map(pool.filter((m) => m.id).map((m) => [String(m.id), m]))
   const seeds = direct.filter((x) => !terminal(x.memory) && x.relevance >= directFloor)
     .sort((a, b) => b.relevance - a.relevance || b.score - a.score)
     .slice(0, Math.max(1, Math.min(20, Number(o.maxSeeds) || 20)))
@@ -308,6 +312,8 @@ export function rankMemories(memories, o = {}) {
   const directSeeds = new Set(seeds.map((x) => String(x.memory.id || '')))
 
   if (hasQuery && o.allowRelated !== false && seeds.length) {
+    const pool = direct.map(hit => hit.memory).filter(m => !terminal(m))
+    const poolById = new Map(pool.filter(m => m.id).map(m => [String(m.id), m]))
     const linkIndex = new Map()
     for (const memory of pool) {
       for (const token of relationTokens(memory)) {

@@ -17,6 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { isMemoryFile, isMemoryExport } from './instance-files.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** --with-tests：把 test/ 也纳入扫描（测试会进 git，同样不能带真实号）。 */
@@ -92,7 +93,7 @@ function collectFiles() {
   const out = new Set()
   const addFile = (abs) => {
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return
-    if (!TEXT_EXTS.has(path.extname(abs).toLowerCase()) && path.basename(abs) !== 'LICENSE') return
+    if (!TEXT_EXTS.has(path.extname(abs).toLowerCase()) && path.basename(abs) !== 'LICENSE' && !isMemoryFile(abs)) return
     out.add(abs)
   }
   const walk = (dir) => {
@@ -140,7 +141,7 @@ function collectHistory(range) {
       const name = row.slice(tab + 1)
       const rel = commit.slice(0, 12) + ':' + name
       // 路径禁令不随内容去重，空 Cookie 文件也必须报错。
-      if (type === 'blob' && /^sidecar\/cookies[^/]*\.txt$/i.test(name)) sources.push({ rel, buf: Buffer.alloc(0) })
+      if (type === 'blob' && (isMemoryFile(name) || /^sidecar\/cookies[^/]*\.txt$/i.test(name))) sources.push({ rel, buf: Buffer.alloc(0) })
       else if (type === 'blob' && !blobs.has(oid)) blobs.set(oid, rel)
     }
   }
@@ -261,12 +262,20 @@ const privateNames = String(process.env.QQ_BOT_PRIVATE_NAMES || '')
   .filter(Boolean)
 
 for (const { rel, buf } of files) {
+  if (isMemoryFile(rel.replace(/^[0-9a-f]{12}:/, ''))) {
+    addHit('[实例数据路径已隐藏]', 1, 'private:memory-file', '记忆库、修订、待提交批次和聊天留档不得发布')
+    continue
+  }
   if (/^(?:[0-9a-f]{12}:)?sidecar\/cookies[^/]*\.txt$/i.test(rel)) {
     addHit(rel, 1, 'credential:cookie-file', '侧车 Cookie 文件属于实例数据，不应位于发布源码中')
     continue
   }
   if (buf.includes(0)) continue // 二进制（图标等）跳过
   const text = buf.toString('utf8')
+  if (isMemoryExport(text)) {
+    addHit('[导出文件名已隐藏]', 1, 'private:memory-export', '检测到记忆导出，请从发布范围移除')
+    continue
+  }
 
   for (const { lineNo, line } of iterLines(text)) {
     for (const rule of LINE_RULES) {

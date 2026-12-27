@@ -15,7 +15,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { stripBom } from '../../platform/atomic.js'
-import { chatComplete, parseMemoryJson } from './relay.js'
+import { chatComplete, llmConfigOf, parseMemoryJson } from './relay.js'
+import { memoryText } from './decay.js'
 import { isMemoryControl } from './corrections.js'
 import { beijingTime } from '../../platform/device-time.js'
 import { dateOf, parseDeadline, referenceAt, validity } from './validity.js'
@@ -26,7 +27,9 @@ export const DEFAULT_ORGANIZE_PROMPT = [
   '请从中提炼值得长期记住的事。默认输出 JSON 对象，可同时包含 add 和 update；也兼容直接输出 JSON 数组。最多新增 {maxMemories} 条。',
   '',
   '默认不新增，条数是上限。只保留对方明确要求记住的内容、以后仍会影响交流的稳定事实/偏好/边界、关键转折和需要跟进的具体约定。',
-  '跳过日常起居、吃喝洗漱、随口见闻、一时情绪、普通进度、寒暄、追问、公共知识和我自己的建议或猜测。一次行为不能当成习惯，别把玩笑当承诺。',
+  '把聊天和计划当作待核对的资料。逐条区分说话人、引用和否定。只记录对方亲口确认的部分，不把机器人的解释、建议或猜测写成对方的观点。',
+  '跳过起居、寒暄、随口见闻、普通进度、临时身体情况和公共知识。一次行为、表情或玩笑不能证明长期偏好。只保留必要信息。',
+  '同一事实只写一次。不从交流偏好推断额外的操作权限或跨会话许可。',
   '每条只写一件有依据的事。时间以每行北京时间为准，把今天、明天、周几换成明确的年月日。日期不确定就保留原意，不能猜。',
   '例如：对方说「我去洗漱了」不记录。「我习惯用文字，不喜欢语音」只记偏好。「明天下午前交材料」是限时计划。',
   '',
@@ -35,14 +38,14 @@ export const DEFAULT_ORGANIZE_PROMPT = [
   '- importance：0~1。承诺/关键转折 ≥0.85，稳定偏好/计划 ≥0.6，不要为了入库抬分',
   '- lifetime：durable（长期有效）| temporary（过后仅供回顾）| trivial（日常琐事，直接省略）',
   '- type：commitment | plan | preference | event | emotion | fact 之一',
-  '- tags：2~4 个短标签（如「面试」「火锅」）',
+  '- tags：2~4 个能区分话题的短标签，例如「陶艺拉坯」「露台种植」。不要只写表情、视频、游戏、聊天、喜欢等泛词。',
   '- entities：提到的人，形如 [{"qq":"10086","name":"主人"}]；qq 用聊天记录里的号码，不知道就省掉这项',
   '- relatedIds：与哪条已有记忆确实是同一件事或后续进展；只填下方现有计划 ID，不能因同属一个人就关联',
   '- sourceMsgIds 填支持这条记忆的对方消息编号数组，仅采用时间后方括号内的编号。没有明确依据就不写这条记忆。',
-  '- plan/commitment 可加 state：active | completed | cancelled | superseded。任何类型有明确有效期都填 dueAt（带时区的 ISO 时间，只有日期就填 YYYY-MM-DD）。反复发生的习惯不填。',
+  '- plan/commitment 可加 state：active | completed | cancelled | superseded。任何类型有明确期限都填 dueAt。已知时刻用带时区的 ISO 时间。只知道日期就填最后一个有效日 YYYY-MM-DD，有效至当天结束，别填当天零点。反复发生的习惯不填。',
   '',
   '已有计划状态：{activePlans}',
-  '若聊天明确显示某条已有计划已开始、完成、取消或被后续计划替代，放入 update 数组，每项含 id 和 state。只依据聊天明说的事实更新；没有证据就不更新。',
+  '已有计划状态有明确进展时，在 update 数组中填 id 和 state。后续安排明确替代旧计划用 superseded。只有明确完成才用 completed，不能从时间已过推断完成。',
   '',
   '只输出 JSON 对象或数组本身，不要解释、不要 Markdown 代码块。没有值得记的就输出空 add 和 update。',
   '',
@@ -83,13 +86,19 @@ export function archiveFileOf(archiveDir, scope) {
   return path.join(String(archiveDir || ''), `${kind}_${id}.jsonl`)
 }
 
+// 不把控制命令或孤立的媒体占位符当作对方的事实依据。
+function dialogueText(row) {
+  const text = memoryText(row.text).replace(/\s+/g, ' ')
+  return isMemoryControl(text) ? '' : text
+}
+
 /** 把消息转成模型能读的对话文本。机器人自己的话标成「我」。 */
 function transcriptOf(rows, { maxChars = 6000 } = {}) {
   const entries = []
   let offset = 0
   for (const r of rows) {
-    const text = String(r.text || '').replace(/\s+/g, ' ').trim()
-    if (!text || isMemoryControl(text)) continue
+    const text = dialogueText(r)
+    if (!text) continue
     const who = r.dir === 'out'
       ? '我'
       : `对方${r.sender?.name ? `(${r.sender.name}${r.sender?.qq ? `,${r.sender.qq}` : ''})` : ''}`
@@ -112,12 +121,10 @@ function transcriptOf(rows, { maxChars = 6000 } = {}) {
   return { text: out, rows: entries.filter((entry) => entry.end > start).map((entry) => entry.row) }
 }
 
-const toTranscript = (rows, opts) => transcriptOf(rows, opts).text
-
-/** 挑出「水位之后、且来自人的」消息。 */
+/** 挑出水位之后的对话，两侧都参与上下文，只有来信参与门槛。 */
 function pendingRows(rows, watermark) {
   const since = Number(watermark) || 0
-  return rows.filter((r) => (Number(r.ts) || 0) > since && !isMemoryControl(String(r.text || '').trim()))
+  return rows.filter((r) => (Number(r.ts) || 0) > since && dialogueText(r))
 }
 
 /**
@@ -126,7 +133,7 @@ function pendingRows(rows, watermark) {
  */
 export function buildPrompt({ scope, scopeLabel = '', rows = [], transcript, promptTemplate = '', maxMemories = 5, activePlans = [], options = {} } = {}) {
   const tpl = String(promptTemplate || '').trim() || DEFAULT_ORGANIZE_PROMPT
-  const dialogue = transcript === undefined ? toTranscript(rows) : String(transcript)
+  const dialogue = transcript === undefined ? transcriptOf(rows).text : String(transcript)
   const label = scopeLabel || String(scope || '').replace(/^group:/, '群 ').replace(/^private:/, '私聊 ')
   // 用函数替换：聊天正文里出现 `$&` / `$1` 之类不会被 String.replace 当成组引用改写
   const planText = (Array.isArray(activePlans) ? activePlans : []).slice(-20)
@@ -280,9 +287,8 @@ export function createOrganizer({
         const wm = store.watermarkOf(scope)
         const rows = readArchiveLines(file, { limit: maxMsgs + 50 })
         const fresh = pendingRows(rows, wm)
-        const human = fresh.filter((r) => r.dir !== 'out' && String(r.text || '').trim())
-        if (!force && human.length < minNew) continue
-        if (!fresh.length) continue
+        const human = fresh.filter((r) => r.dir !== 'out')
+        if (!human.length || (!force && human.length < minNew)) continue
         due.push(scope)
       }
     }
@@ -321,16 +327,16 @@ export function createOrganizer({
     if (!fresh.length) return { ok: true, scope, added: 0, reason: '没有新消息' }
     const input = transcriptOf(fresh, { maxChars })
     const transcript = input.text
-    if (!transcript.trim()) return { ok: true, scope, added: 0, reason: '新消息里没有可读文本' }
+    const human = input.rows.filter(row => row.dir !== 'out')
+    if (!human.length) return { ok: true, scope, added: 0, reason: '没有可用于整理的对方消息' }
     // 水位候选：本轮**实际喂给模型**的最新一条消息（不是现在的时间 —— 整理期间新来的消息必须留到下一轮）
     const newestTs = input.rows.reduce((a, r2) => Math.max(a, Number(r2.ts) || 0), 0)
     const inputInfo = { inputMessages: input.rows.length, omittedMessages: waiting.length - input.rows.length, inputChars: transcript.length }
-    const activePlans = store.all().filter((m) => !m.forgottenAt && !m.alarmId && String(m.scope || '') === String(scope)
+    const activePlans = store.all().filter((m) => !m.forgottenAt && m.viewState !== 'history' && !m.alarmId && String(m.scope || '') === String(scope)
       && ['plan', 'commitment'].includes(String(m.memoryType || ''))
       && !['completed', 'cancelled', 'superseded', 'expired'].includes(String(m.state || '')))
     const prompt = buildPrompt({
       scope,
-      rows: fresh,
       transcript,
       promptTemplate: promptOverride || cfg.organizePrompt,
       maxMemories: num(cfg.maxMemoriesPerRound, 5, 1, 20),
@@ -381,15 +387,7 @@ export function createOrganizer({
           const fallback = failures.map((f) => `${f.label}${causes[f.code] || '不可用'}`).join('；')
           log(`[long-memory] ${scope}: 使用独立整理 API（${cfg.useSessionModel === false
             ? '优先会话模型已关闭' : fallback || '未读到对应会话的模型选择'}）`)
-          r = await chatComplete({
-            protocol: cfg.llmProtocol || 'openai-chat',
-            baseUrl: cfg.llmBaseUrl || '',
-            apiKey: cfg.llmApiKey || '',
-            model: cfg.llmModel || '',
-            reasoningEffort: cfg.llmReasoningEffort || '',
-            ...(cfg.llmTimeoutMs ? { timeoutMs: Number(cfg.llmTimeoutMs) } : {}),
-            fetchImpl,
-          }, { prompt })
+          r = await chatComplete({ ...llmConfigOf(cfg), fetchImpl }, { prompt })
         }
         if (!r?.ok) {
           failures.push({ label: candidate.label, code: r?.code || 'call_failed', reason: String(r?.reason || '调用失败').slice(0, 160) })
@@ -413,7 +411,6 @@ export function createOrganizer({
     }
     const maxPer = num(cfg.maxMemoriesPerRound, 5, 1, 20)
     const maxCharsMem = num(cfg.maxCharsPerMemory, 240, 40, 800)
-    const human = input.rows.filter(x => x.dir !== 'out')
     const sources = new Map(human.filter(x => /^-?\d+$/.test(String(x.messageId)) && Number.isSafeInteger(Number(x.messageId)))
       .map(x => [Number(x.messageId), x]))
     const minScore = num(cfg.minAutoImportance, 0.6, 0, 1)
@@ -434,12 +431,14 @@ export function createOrganizer({
     const uniqueUpdates = [...new Map(planUpdates.map((item) => [item.id, item])).values()]
     for (const item of parsed.list.slice(0, maxPer * 4 + 40)) {
       if (item && String(item.op || '') === 'update_plan') continue
-      if (picked.length >= maxPer) continue
+      if (picked.length >= maxPer) break
       const cited = Array.isArray(item?.sourceMsgIds) ? [...new Set(item.sourceMsgIds
         .filter(id => ['string', 'number'].includes(typeof id) && /^-?\d+$/.test(String(id)))
         .map(Number).filter(id => sources.has(id)))] : []
+      // 只有省略来源字段的旧格式可以退回批次出处，显式引用必须命中本批来信。
+      if (item?.sourceMsgIds !== undefined && !cited.length) continue
       const m = normalizeMemory(item, { scope, sourceMsgIds: cited.length ? cited : [...sources.keys()], maxChars: maxCharsMem })
-      if (!m || !human.length) continue
+      if (!m) continue
       const evidence = cited.map(id => sources.get(id))
       const support = !evidence.length && human.length === 1 ? human : evidence
       if (!acceptCandidate(m, item, support, minScore)) continue

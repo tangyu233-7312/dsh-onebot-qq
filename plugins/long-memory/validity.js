@@ -54,7 +54,10 @@ function autoWindow(m, options) {
   if (!at) return null
   const text = String(m.text || '')
   const plan = ['plan', 'commitment'].includes(m.memoryType)
-  if (!daily.test(text) && (plan || m.lifetime !== 'durable')) {
+  // 周期描述可能只是背景。明确指向某一周的安排按原周计算，保留“从下周一起”等周期起点。
+  const datedWeek = plan && /[上下这本](?:周|星期|礼拜)[一二三四五六日天](?!\s*(?:起|开始))/.test(text)
+  const recurring = daily.test(text) && !datedWeek
+  if (!recurring && (plan || m.lifetime !== 'durable')) {
     const dates = text.match(/\b\d{4}-\d{2}-\d{2}\b/g) || []
     const days = text.match(/前天|昨天|昨晚|今天|今晚|今早|今夜|明天|明早|明晚|后天/g) || []
     const end = Math.max(0, ...days.map(day => endOfDay(at, relativeDays[day])), ...dates.map(parseDeadline),
@@ -64,7 +67,7 @@ function autoWindow(m, options) {
   }
   if (m.lifetime === 'durable' && !plan) return null
   if (m.lifetime !== 'temporary' && (m.origin !== 'organize' || ['corrected', 'edited', 'moved'].includes(m.sourceKind))) return null
-  if (daily.test(text) && m.lifetime !== 'temporary') return null
+  if (recurring && m.lifetime !== 'temporary' && !['event', 'emotion'].includes(m.memoryType)) return null
   if (!plan && /正在|临时/.test(text)) return [endOfDay(at, 0), '当日状态']
   if (plan) return [Math.max(at, Number(m.stateUpdatedAt) || 0) + (options.planReviewDays ?? 14) * DAY, '计划未确认']
   if (m.lifetime === 'temporary' || ['event', 'emotion'].includes(m.memoryType) ||

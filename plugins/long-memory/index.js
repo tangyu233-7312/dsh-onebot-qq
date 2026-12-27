@@ -1,23 +1,4 @@
-/**
- * plugins/long-memory/index.js — 长期记忆（id: 'long-memory'，order: 46）
- *
- * 一句话：**它记得住人**，不靠压缩、不靠 dcp、不靠任何外部插件。
- *
- * 和「短期记忆」的分界（命名就来自这条）：
- *   · 短期 = DSH 自带的会话窗口（同一个 QQ 会话里最近几十条）。会话一换 / 被压缩，它就没了；
- *   · 长期 = 这个插件。**存盘**的事件库 + 按相关/新鲜/重要打分后每轮现查现注入，
- *     换会话、重启、隔一个月回来，该想起的还能想起来。
- *
- * 四条纪律（改之前先读）：
- *   ① **每轮现算**：`before-turn` 里重新检索；持续模式只省略当前代次已经展示的同版内容。
- *      旧实现把“提示过没”记在会话状态里，换个会话就全丢 —— 那是它在别人机器上“等于没有”的主因。
- *   ② **注入必须带保护前缀**：记忆正文进 `ev.hint`，模型只会当成“系统信息、非用户发言”。
- *      不加前缀，模型会把记忆当成群友说的话（旧插件 2026-10-30 踩过）。
- *   ③ **隐私按作用域硬隔离**：群聊只查本群、私聊只查本人。跨作用域检索**不可能**发生（先过滤再打分）。
- *   ④ **任何失败都不许影响聊天**：检索/整理/记账全部 try/catch，失败只写一行日志。
- *
- * 读取与存储不依赖 dcp、向量库或旧 group-memory；整理按配置使用宿主会话模型或独立 API。
- */
+/** 长期记忆按聊天隔离。只在宿主消费本轮输入后记账，手动检索可查历史。 */
 import path from 'node:path'
 import { resolveDataPath } from '../../platform/paths.js'
 import { createStore } from './store.js'
@@ -27,43 +8,17 @@ import { memoryDeadline, resolveDeadlines } from './deadlines.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
 import { DECAY_DEFAULTS, rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText, hasTopic } from './decay.js'
 import { validity, dateOf, referenceAt } from './validity.js'
-import { chatComplete, normalizeLlmConfig } from './relay.js'
+import { chatComplete, llmConfigOf, normalizeLlmConfig } from './relay.js'
 
 /** 记忆库默认目录（相对数据目录，与其它状态文件同处一地）。 */
 const DEFAULT_DIR = 'long-memory'
-/** 占位模板（控制台「恢复默认」用；真值在 configSchema.default）。 */
-export { DEFAULT_ORGANIZE_PROMPT }
+export { DEFAULT_ORGANIZE_PROMPT, llmConfigOf }
 
 const num = (v, d, min, max) => {
   const n = Number(v)
   const base = Number.isFinite(n) ? n : d
   return Math.max(min, Math.min(max, base))
 }
-
-/**
- * 整理接口的配置从哪取（**唯一入口**，别处不要再自己拼）。
- *
- * 历史坑（2026-11-10）：同一个插件的接口字段曾经两处各读各的 ——
- * `status()` 读拍平的 `cfg.llmBaseUrl`（对），`testLlm()` / `/memory status` 读嵌套的 `cfg.llm`（错，永远是空），
- * 结果状态灯说「未配置」、而用户明明填了。现在统一走这里：**扁平键优先**，老配置里的嵌套 `llm` 兜底。
- */
-function llmConfigOf(cfg = {}) {
-  const nested = (cfg && typeof cfg.llm === 'object' && cfg.llm) || {}
-  const pick = (k) => {
-    const flat = cfg ? cfg[k] : undefined
-    return String(flat !== undefined && flat !== null && flat !== '' ? flat : (nested[k] || ''))
-  }
-  return {
-    protocol: pick('llmProtocol') || 'openai-chat',
-    baseUrl: pick('llmBaseUrl'),
-    model: pick('llmModel'),
-    apiKey: pick('llmApiKey'),
-    reasoningEffort: pick('llmReasoningEffort'),
-  }
-}
-
-// 控制台状态灯也会调这里（测试与「记忆」页顶部都要用），所以导出。
-export { llmConfigOf }
 
 export default {
   id: 'long-memory',
@@ -74,41 +29,7 @@ export default {
   description: '存盘的长期记忆：自动提炼要点、按相关/新鲜/重要打分、每轮注入；不依赖压缩插件。',
 
   configSchema: {
-    // ── ① 状态（纯说明块：现算，不落盘）───────────────────────────────
-    statusInfo: {
-      type: 'info', group: '记忆', label: '现状', text: (kernel) => {
-        const fn = kernel?.shared?.longMemory?.status
-        if (typeof fn !== 'function') return '长期记忆插件没加载（看「子插件」页有没有加载失败）。'
-        try {
-          const s = fn()
-          const n = s.llm || {}
-          // 状态灯不再只看一个布尔：把「地址 / 模型 / Key」三项**各自读到的值**说清楚，
-          // 这样「填了但没读到」和「根本没填」一眼能分开（2026-11-10 就是栽在分不清这两者）。
-          const filled = n.filled || {}
-          const lamp = (ok) => (ok ? '✅' : '❌')
-          const detail = `地址 ${lamp(filled.baseUrl)} 模型 ${lamp(filled.model)} Key ${lamp(filled.apiKey)}`
-          const org = s.organize || {}
-          const orgText = org.at
-            ? `${new Date(org.at).toLocaleString()}${org.ok === false ? '（失败）' : ''}`
-            : '还没跑过'
-          return [
-            `已记 ${s.entries} 条（已遗忘 ${s.forgotten} 条，可找回）｜范围：${s.scopeSummary || '—'}`,
-            n.configured
-              ? `整理接口：✅ 已配置（${n.model || '未填模型'}）｜${detail}`
-            : `独立整理接口：❌ 未配置（${detail}${(n.missing || []).length ? `，缺 ${n.missing.join(' / ')}` : ''}）`
-              + (cfg.useSessionModel !== false
-                ? ' —— 会话模型仍会尝试；独立接口未配置时，会话模型失败后没有备用'
-                : ' —— 优先使用会话模型已关闭，自动整理需要配置独立接口'),
-            `上次整理：${orgText}` + (org.error ? `｜原因：${String(org.error).slice(0, 90)}` : ''),
-            `目录：${s.dir}`,
-          ].join('\n')
-        } catch (e) {
-          return `读取状态失败：${e?.message || e}`
-        }
-      },
-    },
-
-    // ── ② 存储范围 ────────────────────────────────────────────────────
+    // 顶部状态卡由 mem.status 提供。这里仅注册可编辑配置。
     privateAll: {
       type: 'bool', default: true, group: '记忆', section: '存储范围',
       label: '记所有私聊',
@@ -135,14 +56,8 @@ export default {
       hint: '「群聊记忆 = 只记下面列出的群」时生效。一行一个群号。',
     },
 
-    // ── ③ 整理模型（照生图那套：接口 + 模型 + Key，可测）──────────────
-    // ⚠️ 这五项必须显式写 `configPath`（2026-11-10 踩过）：
-    //    控制台存子插件字段的默认路径是 `pluginConfig.<插件id>.<字段>`，而**读**的时候插件这里是
-    //    `bot.cfg.llmBaseUrl`（内核 buildPluginCfg 拍平的）。不写 configPath 就会出现
-    //    「控制台显示填了、插件里全是空」——状态灯一路报「未配置」，实际是存了个插件读不到的位置。
     llmProtocol: {
       type: 'enum', default: 'openai-chat', group: '记忆', section: '整理模型',
-      configPath: ['pluginConfig', 'long-memory', 'llmProtocol'],
       label: '接口协议',
       options: [
         { value: 'openai-chat', label: 'OpenAI 兼容（chat/completions）' },
@@ -152,31 +67,26 @@ export default {
     },
     useSessionModel: {
       type: 'bool', default: true, group: '记忆', section: '整理模型',
-      configPath: ['pluginConfig', 'long-memory', 'useSessionModel'],
       label: '优先使用会话模型',
       hint: '开：先用该 QQ/群对应会话当前选择的模型；调用失败或输出格式不对时，再用下方通用独立整理接口。不会尝试 DSH 其他默认模型。关：只用下方独立整理接口。',
     },
     llmBaseUrl: {
       type: 'str', default: '', group: '记忆', section: '整理模型',
-      configPath: ['pluginConfig', 'long-memory', 'llmBaseUrl'],
       label: 'API 地址（填到 /v1）',
       hint: '例：https://api.example.com/v1 。和生图用的是同一套填写口径。',
     },
     llmModel: {
       type: 'str', default: '', group: '记忆', section: '整理模型',
-      configPath: ['pluginConfig', 'long-memory', 'llmModel'],
       label: '模型',
       hint: '独立整理接口在会话模型调用失败或输出格式不对时作为备用；接口配置对所有 QQ/群通用。',
     },
     llmApiKey: {
       type: 'str', default: '', secret: true, group: '记忆', section: '整理模型',
-      configPath: ['pluginConfig', 'long-memory', 'llmApiKey'],
       label: 'API Key',
       hint: '只存在实例配置里，控制台只回显掩码。启用「优先使用会话模型」时可留空；会话模型失败后，独立整理 API 才会作为备用。',
     },
     llmReasoningEffort: {
       type: 'enum', default: '', group: '记忆', section: '整理模型',
-      configPath: ['pluginConfig', 'long-memory', 'llmReasoningEffort'],
       label: '思考强度',
       options: [
         { value: '', label: '不指定（跟随接口默认）' },
@@ -184,15 +94,15 @@ export default {
         { value: 'medium', label: 'medium' },
         { value: 'high', label: 'high（贵）' },
       ],
-      hint: '多数整理模型不需要开思考；不填最省。',
+      hint: '仅供独立接口使用。会话模型沿用对应聊天的思考强度。',
     },
     organizePrompt: {
       type: 'text', default: DEFAULT_ORGANIZE_PROMPT, group: '记忆', section: '整理模型',
       label: '整理提示词',
-      hint: '决定「记什么、怎么写、怎么打分」。占位符：{transcript}（聊天正文）、{maxMemories}、{scopeLabel}。改完下一轮生效。',
+      hint: '清空后使用内置模板。自定义可用 {transcript}、{maxMemories}、{scopeLabel}、{activePlans}。下一批整理生效。',
     },
 
-    // ── ④ 高级参数（默认折叠）─────────────────────────────────────────
+    // 高级参数
     enabled: {
       type: 'bool', default: true, group: '记忆', section: '开关',
       label: '长期记忆',
@@ -381,12 +291,12 @@ export default {
      * 检索：只在本作用域里找（先过滤再打分 —— 隔离靠结构，不靠提示词）。
      * @returns {{hits:Array, block:string}}
      */
-    function recall(chatKey, { text = '', qqList = [], topK = null, shown, currentOnly = false } = {}) {
+    function recall(chatKey, { text = '', topK = null, shown, currentOnly = false } = {}) {
       const cfg = cfgOf()
       if (!scopeAllowed(chatKey)) return { hits: [], block: '', included: [] }
       const now = Date.now()
       sweepForgotten(now)
-      const o = { ...decayOpts(now), scope: chatKey, text, qqList, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
+      const o = { ...decayOpts(now), scope: chatKey, text, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
       const rows = resolveDeadlines(store.all().filter(m => m.scope === chatKey), bot.shared.alarms)
       const conflicts = pendingConflicts(rows.filter(m => !validity(m, o).history))
       const hits = rankMemories(currentOnly ? rows.filter(m => !conflicts.has(m.id)) : rows, o)
@@ -487,9 +397,8 @@ export default {
         const lines = num(cfg.recallContextLines, 3, 0, 20)
         const hist = String(ev.historyBlock || '')
         const tail = lines > 0 ? hist.split('\n').slice(-lines - 1).join('\n') : ''
-        const qqList = [String(ev.sender?.qq || ''), adminQq()].filter(Boolean)
         const shown = delta?.shown ?? ev._scratch.contextBatch?.recallShown
-        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, qqList, shown, currentOnly: true })
+        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, shown, currentOnly: true })
         if (!block) return
         ev.hint.push(block)
         ev._scratch.memoryCount = included.length
@@ -579,7 +488,7 @@ export default {
           const limit = num(a.limit, 5, 1, 20)
           const query = String(a.query || '').trim()
           if (!query && turn.wakeKind === 'proactive') return { ok: true, count: 0, items: [], note: '主动开口时请提供具体话题' }
-          const { hits } = recall(scope, { text: query, qqList: [String(a.qq || adminQq())], topK: limit })
+          const { hits } = recall(scope, { text: query, topK: limit })
           const options = decayOpts()
           recordRecall(hits.map((hit) => hit.memory), turn.memoryRecallTurn, 'tool')
           recordAwakeSeed(turn, hits.map(hit => hit.memory), turn.memoryRecallTurn)
@@ -723,8 +632,7 @@ export default {
         for (const m of alive) byScope.set(m.scope, (byScope.get(m.scope) || 0) + 1)
         const times = alive.map((m) => Number(m.createdAt) || 0).filter(Boolean)
         const st = store.statsOrganize()
-        const n = llmConfigOf(cfg)
-        const now = Date.now()
+        const norm = normalizeLlmConfig(llmConfigOf(cfg))
         return {
           dir: store.dir,
           recentRecalls: recentRecalls.map(row => ({ ...row, ids: row.ids.filter(id => store.get(id)?.scope === row.scope) })).filter(row => row.ids.length),
@@ -733,23 +641,18 @@ export default {
           scopes: [...byScope].map(([scope, count]) => ({ scope, count })).sort((a, b) => b.count - a.count),
           oldest: times.length ? Math.min(...times) : 0,
           newest: times.length ? Math.max(...times) : 0,
-          // llm 的三项：configured / missing 由 normalizeLlmConfig 现算（与 testLlm 同一套口径）；
-          // model / baseUrl 回显**插件实际读到**的值（不吃控制台表单），filled 只回布尔、不回明文。
-          llm: (() => {
-            const norm = normalizeLlmConfig(n)
-            return {
-              configured: norm.missing.length === 0,
-              missing: norm.missing,
-              protocol: norm.cfg.protocol,
-              model: norm.cfg.model,
-              baseUrl: norm.cfg.baseUrl,
-              filled: {
-                baseUrl: Boolean(String(norm.cfg.baseUrl || '').trim()),
-                model: Boolean(String(norm.cfg.model || '').trim()),
-                apiKey: Boolean(String(norm.cfg.apiKey || '').trim()),
-              },
-            }
-          })(),
+          llm: {
+            configured: norm.missing.length === 0,
+            missing: norm.missing,
+            protocol: norm.cfg.protocol,
+            model: norm.cfg.model,
+            baseUrl: norm.cfg.baseUrl,
+            filled: {
+              baseUrl: Boolean(norm.cfg.baseUrl),
+              model: Boolean(norm.cfg.model),
+              apiKey: Boolean(norm.cfg.apiKey),
+            },
+          },
           organize: {
             at: st.lastOrganizeAt,
             ok: st.lastError ? false : undefined,
@@ -783,13 +686,7 @@ export default {
       /** 接口连通性测试：一条最小请求。 */
       async testLlm() {
         const cfg = cfgOf()
-        const r = await chatComplete({
-          protocol: cfg.llmProtocol || 'openai-chat',
-          baseUrl: cfg.llmBaseUrl || '',
-          apiKey: cfg.llmApiKey || '',
-          model: cfg.llmModel || '',
-          reasoningEffort: cfg.llmReasoningEffort || '',
-        }, { prompt: '只回答两个字：能通' })
+        const r = await chatComplete(llmConfigOf(cfg), { prompt: '只回答两个字：能通' })
         // 明确把「缺哪几项」带回控制台：报“接口不通”而不说缺什么，用户只能干瞪眼
         return {
           ok: r.ok, code: r.code || '', reason: r.reason || '', ms: r.ms || 0,
@@ -798,7 +695,7 @@ export default {
       },
       stats(m) {
         const o = decayOpts()
-        return { ...scoreMemory(m, { text: '', qqList: [] }, o), effective: effectiveImportance(m, o) }
+        return { ...scoreMemory(m, { text: '' }, o), effective: effectiveImportance(m, o) }
       },
     }
 

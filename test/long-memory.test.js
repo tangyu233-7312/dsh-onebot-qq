@@ -25,7 +25,7 @@ import { turnStore } from '../kernel/state-pipeline.js'
 import { createEvent, createTurnContext } from '../contracts.js'
 import {
   effectiveImportance, freshness, isForgettable, grams, diceCoefficient, relevanceOf,
-  scoreMemory, rankMemories, buildInjection, agoText,
+  scoreMemory, rankMemories, buildInjection, agoText, userMentionsMemory,
 } from '../plugins/long-memory/decay.js'
 import { createTextCompletion } from '../kernel/llm-text.js'
 import { createStore } from '../plugins/long-memory/store.js'
@@ -40,6 +40,9 @@ test('衰减：宽限期内不掉，宽限后按半衰期掉，重要的事掉�
   const now = Date.now()
   const base = { createdAt: now - 3 * DAY, importance: 0.8, lastReinforcedAt: 0 }
   assert.equal(effectiveImportance(base, { now, graceDays: 7, halfLifeDays: 18 }), 0.8, '3 天内不衰减')
+  const standard = { createdAt: now - 14 * DAY, importance: 0.5 }
+  assert.equal(effectiveImportance(standard, { now }), 0.25, '默认宽限 5 天后再过 9 天减半')
+  assert.ok(effectiveImportance(standard, { now, halfLifeDays: 6 }) < 0.2, '保留实例显式设置')
 
   const old = { createdAt: now - 7 * DAY - 18 * DAY * 1.3, importance: 0.8, lastReinforcedAt: 0 }
   const medium = { ...old, importance: 0.5 }
@@ -84,9 +87,9 @@ test('相关性：具体标签 / 措辞算相关，同一个人本身不算', ()
   const m = { text: '主人 8 号要去面试', entities: [{ qq: '10001', name: '主人' }], tags: ['面试', '紧张'] }
   const byPerson = relevanceOf(m, { text: '我今天好累', qqList: ['10001'] })
   assert.equal(byPerson.relevance, 0)
-  const byText = relevanceOf(m, { text: '明天就要面试了', qqList: [] })
+  const byText = relevanceOf(m, { text: '明天就要面试了' })
   assert.ok(byText.relevance > 0)
-  assert.equal(relevanceOf(m, { text: '今天天气不错', qqList: [] }).relevance, 0)
+  assert.equal(relevanceOf(m, { text: '今天天气不错' }).relevance, 0)
 })
 
 test('打分：权重顺序生效（相关性最重）', () => {
@@ -99,6 +102,19 @@ test('打分：权重顺序生效（相关性最重）', () => {
   assert.ok(s1.relevance > s2.relevance)
   // 完全无关时：新鲜+重要仍能拉开差距
   assert.ok(s2.score > scoreMemory({ ...miss, createdAt: now - 200 * DAY, importance: 0.1 }, { text: '明天面试' }, o).score)
+})
+
+test('自动召回和续期忽略媒体标记和泛词，同条消息的具体话题与手动搜索仍有效', () => {
+  const scope = 'private:1'
+  const item = { id: 'a', scope, text: '园艺视频里有兰花', tags: ['视频', '表情', '兰花'], importance: 0.8 }
+  const find = (text, currentOnly = true) => rankMemories([item], { scope, text, currentOnly })
+  for (const text of ['[表情]', '[视频][图片]', '[表情:兰花]', '[语音]', '推荐一个视频', '发个表情']) {
+    assert.equal(find(text).length, 0, text)
+    assert.equal(userMentionsMemory(item, text), false, text)
+  }
+  assert.equal(find('[图片]兰花开了').length, 1)
+  assert.equal(userMentionsMemory(item, '[图片]兰花开了'), true)
+  assert.equal(find('视频', false).length, 1)
 })
 
 test('排序：只在本作用域里找（隔离是第一位的）', () => {
@@ -223,7 +239,8 @@ test('存储：编辑正文、标签和结构化字段后事件回放一致；�
   const store = createStore({ dir, log: { warn() {} } })
   const related = store.add({ scope: 'private:1', text: '同一会话中的关联经历', importance: 0.5 })
   const other = store.add({ scope: 'group:2', text: '另一个会话的经历', importance: 0.5 })
-  const item = store.add({ scope: 'private:1', text: '旧正文', importance: 0.4, tags: ['旧标签'] })
+  const sourceAt = Date.now() - DAY
+  const item = store.add({ scope: 'private:1', text: '旧正文', importance: 0.4, tags: ['旧标签'], sourceAt, sourceMsgIds: [42] })
 
   assert.equal(store.edit(item.id, {
     text: '修正后的正文', tags: ['新标签', '项目'], entities: [{ qq: '10001', name: '主人' }],
@@ -236,6 +253,9 @@ test('存储：编辑正文、标签和结构化字段后事件回放一致；�
   assert.deepEqual(edited.entities, [{ qq: '10001', name: '主人' }])
   assert.equal(edited.memoryType, 'plan')
   assert.equal(edited.relatedIds[0], related.id)
+  assert.equal(edited.sourceAt, undefined)
+  assert.equal(edited.revisions[0].sourceAt, sourceAt)
+  assert.deepEqual(edited.revisions[0].sourceMsgIds, [42])
 
   assert.throws(() => store.edit(item.id, { relatedIds: [other.id] }), /同一会话/)
   assert.throws(() => store.edit(item.id, { entities: [{ qq: '12', name: '坏号' }] }), /4~12 位/)
@@ -247,6 +267,7 @@ test('存储：编辑正文、标签和结构化字段后事件回放一致；�
   assert.equal(moved.scope, 'group:3')
   assert.equal(moved.key, 'group:3')
   assert.deepEqual(moved.relatedIds, [])
+  assert.equal(moved.revisions, undefined)
   assert.equal('state' in moved, false)
   assert.equal('dueAt' in moved, false)
 })
@@ -914,6 +935,9 @@ test('自然日按北京时间切换，临时记录不能经关联重新注入�
   assert.equal(matches(friday, '2026-01-05'), 1, '周日约周五，周一仍有效')
   assert.equal(matches(friday, '2026-01-10'), 0, '过了原定日期不能顺延到下周')
   assert.equal(matches({ ...friday, text: '本周五排练' }, '2026-01-05'), 0)
+  assert.equal(matches({ ...friday, text: '平时每天练琴，下周五排练' }, '2026-01-10'), 0)
+  assert.equal(matches({ ...friday, text: '下周五起每周排练' }, '2026-01-10'), 1)
+  assert.equal(matches({ ...friday, memoryType: 'event', text: '今天排练比平时早' }, '2026-01-10'), 0)
 })
 
 test('集成：长期计划不会被自动遗忘，无关话题不提，相关追问仍可回忆', async (t) => {

@@ -680,6 +680,7 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
         changes.text = text
         if (text !== old.text && nextScope === old.scope) {
           const prior = { text: old.text, at: Date.now(), sourceKind: old.sourceKind || 'legacy', sourceMsgIds: old.sourceMsgIds || [] }
+          if (old.sourceAt) prior.sourceAt = old.sourceAt
           changes.revisions = [...(old.revisions || []), prior].slice(-10)
           changes.sourceKind = correctionMessageId == null ? 'edited' : 'corrected'
           unset.add('sourceAt')

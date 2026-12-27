@@ -8,6 +8,13 @@ _reference/
 .DS_Store
 Thumbs.db
 config.json
+memories.json
+memories.jsonl
+.organize-pending/
+.revisions/
+qq_chat/
+private_*.jsonl
+group_*.jsonl
 data/
 coverage/
 __pycache__/

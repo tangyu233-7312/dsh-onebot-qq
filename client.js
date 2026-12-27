@@ -2695,14 +2695,14 @@ window.__ModuleLoader__.load({
 		      + `当前综合分 ${detail.score ? detail.score.score : '—'}\n`
 		      + `来源 ${detail.memory.scope} · ${sourceLabel(detail.memory)}`),
 		    ...(detail.memory.revisions || []).slice().reverse().map((rev, i) => h('div', { key: `rev-${i}`, style: { ...S.msg, marginBlock: 6 } },
-		      `${fmtTime(rev.at)} 修改前 · ${sourceLabel(rev)}\n${rev.text}`)),
+		      `${fmtTime(rev.at)} 修改前 · ${sourceLabel(rev)}${rev.sourceAt ? ` · 原消息 ${fmtTime(rev.sourceAt)}` : ''}\n${rev.text}`)),
 		    detail.why && detail.why.length ? h('div', { style: S.msg, key: 'w' }, '命中原因：' + detail.why.join(' / ')) : null,
 		    h('button', { key: 'x', style: S.btn, onClick: () => setDetail(null) }, '关闭'),
 		  ]) : null
 
 		  // ── 预览 ────────────────────────────────────────────────────────────
 		  const previewBox = h('div', { style: S.card, key: 'pv' }, [
-		    h('div', { style: S.title, key: 't' }, '预览：拿最近聊天试抽一次（不写库、不推水位）'),
+		    h('div', { style: S.title, key: 't' }, '预览整理效果（可能调用模型并产生费用，不写库、不推进水位）'),
 		    h('div', { style: S.row, key: 'r' }, [
 		      h('input', {
 		        key: 'i', style: Object.assign({}, S.input, { width: 220 }), placeholder: 'scope，如 private:123456',

@@ -13,6 +13,9 @@ function fixture(t, script) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, 'scripts'))
   fs.copyFileSync(path.join(ROOT, 'scripts', script), path.join(root, 'scripts', script))
+  if (script === 'check-no-secrets.mjs') {
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'instance-files.mjs'), path.join(root, 'scripts', 'instance-files.mjs'))
+  }
   return root
 }
 
@@ -74,6 +77,36 @@ test('package guard rejects Bilibili credentials and Cookie files without exposi
   assert.equal(result.status, 1)
   assert.match(result.output, /credential:cookie-file/)
   assert.ok(!result.output.includes(sentinel))
+})
+
+test('隐私检查在打包和 Git 跟踪范围内拒绝实例记忆，报错不泄露文件名或内容', t => {
+  const script = 'check-no-secrets.mjs'
+  const root = fixture(t, script)
+  const git = (...args) => execFileSync('git', args, { cwd: root })
+  git('init', '--quiet')
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ files: ['docs'] }))
+  const marker = 'local-fixture-only'
+  const samples = {
+    'memories.jsonl': '',
+    '.revisions/book.json': '',
+    '.organize-pending/task.json': '',
+    'qq_chat/private_10001.jsonl': marker,
+    'renamed.json': JSON.stringify([{ scope: 'private:10001', text: marker, sourceMsgIds: [1] }]),
+    'renamed.md': '# 长期记忆导出\n\n共 1 条\n\n' + marker,
+  }
+  for (const [name, data] of Object.entries(samples)) {
+    const file = path.join(root, 'docs', name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, data)
+  }
+  git('add', '--', 'docs')
+  for (const flags of [[], ['--tracked']]) {
+    const result = run(root, script, flags)
+    assert.equal(result.status, 1)
+    assert.equal(result.output.match(/private:memory-file/g)?.length, 4)
+    assert.equal(result.output.match(/private:memory-export/g)?.length, 2)
+    assert.doesNotMatch(result.output, /local-fixture-only|private_10001|renamed/)
+  }
 })
 
 test('doc link check ignores examples and URLs, resolves encoded filenames, fails real missing targets', (t) => {
@@ -140,9 +173,13 @@ test('history guard finds removed intermediate secrets and commit messages witho
   fs.mkdirSync(path.join(root, 'sidecar'))
   fs.writeFileSync(path.join(root, 'sidecar', 'cookies.console.txt'), '')
   fs.writeFileSync(path.join(root, 'empty.txt'), '')
+  fs.writeFileSync(path.join(root, 'memories.jsonl'), '')
   git('add', '--', 'sidecar/cookies.console.txt', 'empty.txt')
   commit('empty cookie path')
-  assert.equal(run(root, script, ['--range', beforeCookie + '..HEAD']).status, 1, 'path bans survive identical-blob deduplication')
+  const paths = run(root, script, ['--range', beforeCookie + '..HEAD'])
+  assert.equal(paths.status, 1, 'path bans survive identical-blob deduplication')
+  assert.match(paths.output, /private:memory-file/)
+  assert.match(paths.output, /credential:cookie-file/)
   for (const range of ['missing-ref..HEAD', 'HEAD...HEAD', '--all', '']) {
     assert.equal(run(root, script, ['--range', range]).status, 1, 'invalid range must fail')
   }
