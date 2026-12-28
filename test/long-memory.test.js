@@ -819,7 +819,7 @@ test('集成：关闭会话模型时只调用通用独立整理 API', async (t) 
 })
 
 test('集成：search 只返回未遗忘的，遗忘后 hint 里不再出现', async (t) => {
-  const { h, lm } = await boot(t)
+  const { lm } = await boot(t)
   const add = lm.store.add({ scope: `private:${ADMIN_QQ}`, text: '我记得你说过讨厌香菜', importance: 0.8, createdAt: Date.now() })
   const { hits } = lm.recall(`private:${ADMIN_QQ}`, { text: '香菜' })
   assert.equal(hits.length, 1)

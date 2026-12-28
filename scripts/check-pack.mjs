@@ -17,12 +17,14 @@ import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { isMemoryFile } from './instance-files.mjs'
+import { isPublicProfile } from '../admin/profile-fields.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const IS_WIN = process.platform === 'win32'
 
 /** 禁止出现的路径（正则，对 package 内相对 posix 路径匹配）。 */
 const FORBIDDEN = [
+  { re: /(^|\/)config-profiles\.json(?:$|\.)/, why: '个人配置方案只保存在实例中' },
   { re: /(^|\/)\.bak-|\.bak-[^/]*$/, why: '备份文件（*.bak-*）' },
   { re: /\.before-[^/]*$/, why: '修改前备份（*.before-*）' },
   { re: /^sidecar\/cookies[^/]*\.txt$/i, why: '侧车 Cookie 文件属于登录凭据' },
@@ -58,6 +60,8 @@ const REQUIRED = [
   'kernel/dsh-workspace.js',
   'platform/paths.js',
   'admin/schema.js',
+  'admin/profile-fields.js',
+  'admin/config-profiles.js',
   'ops/provider.js',
   'locale/en.json',
   'locale/zh.json',
@@ -75,6 +79,7 @@ const REQUIRED = [
   'docs/排错.md',
   'docs/运维接口.md',
   'examples/config.example.json',
+  'examples/config-profiles/author.json',
   'examples/cordis.patch.yml',
   'examples/presets/qq-chat.patch.yml',
   'examples/windows/setup.ps1',
@@ -136,6 +141,15 @@ const paths = files.map((f) => String(f.path).split(path.sep).join('/')).sort()
 
 const violations = []
 const readDoc = (name) => readFileSync(path.join(ROOT, name), 'utf8')
+const template = 'examples/config-profiles/author.json'
+try {
+  if (!isPublicProfile(JSON.parse(readDoc(template)))) throw new Error()
+} catch {
+  violations.push({ path: template, why: '作者自用包含未经批准的键、文本或版本' })
+}
+if (paths.some(p => p.startsWith('examples/config-profiles/') && p !== template)) {
+  violations.push({ path: 'examples/config-profiles/', why: '存在未审核文件' })
+}
 const manifest = JSON.parse(readDoc('package.json'))
 const readme = readDoc('README.md')
 if (!readme.includes(manifest.engines.dsh)) {

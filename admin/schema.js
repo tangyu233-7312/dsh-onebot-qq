@@ -224,7 +224,7 @@ function pluginEntries(kernel) {
 }
 
 /** 注册表全量（核心 + 子插件）。 */
-function allControls(kernel) {
+export function allControls(kernel) {
   return [...coreEntries(), ...pluginEntries(kernel)]
 }
 
@@ -258,7 +258,7 @@ function storedValue(entry, rawConfig = {}, kernel = {}) {
 }
 
 /** 存储值 → 面板值（核心项按 scale 除；子插件项原样；秘密字段回显占位符）。 */
-function panelValue(entry, rawConfig, kernel) {
+export function panelValue(entry, rawConfig, kernel) {
   if (entry.type === 'info') return undefined
   const stored = storedValue(entry, rawConfig, kernel)
   // 没设过值 + 插件给了 helper → 用 helper 现算的初值（只影响显示，不写盘）
@@ -359,6 +359,12 @@ export function resetValue(entry) {
 export function writeValue(kernel, key, value, rawConfig = {}) {
   const entry = findControl(kernel, key)
   if (!entry) throw new Error(`不在控制台白名单里：${key}`)
+  return writeControl(entry, value, rawConfig)
+}
+
+/** 批量校验时复用本次取得的注册项，避免每个字段都重新解析整个插件表。 */
+export function writeControl(entry, value, rawConfig) {
+  const key = entry.key
   if (entry.type === 'info') throw new Error(`${key} 是说明块，不能写值`)
   if (entry.secret) {
     const s = value == null ? '' : String(value)
@@ -451,9 +457,6 @@ function sectionOf(mergedPage, originalGroup) {
   if (SECTION_OF[key]) return SECTION_OF[key]
   return String(mergedPage || key)
 }
-
-/** 跟随「人设」显示在同一页（「总览」的人设区块下方）的分组。当前为空：句池 / 唤醒 已各自成页（子插件 1:1）。 */
-const PERSONA_GROUPS = []
 
 /**
  * 文件与图片页：一张"文件到底存哪儿"的实时说明块。
@@ -598,9 +601,8 @@ export function collectModules(kernel, rawConfig = {}) {
     const cfg = raw.pluginConfig && isPlainObject(raw.pluginConfig[id]) ? raw.pluginConfig[id] : {}
     const hardOff = Boolean(raw.plugins && raw.plugins[id] === false)
     const hasEnabled = isPlainObject(def.configSchema) && Boolean(def.configSchema.enabled)
-    // on：raw 里没写过这个插件的配置时，用内核 pluginDefs 的 enabled（已考虑停用/插件级关闭）
-    const cfgOn = cfg.enabled !== false && !hardOff
-    const on = isPlainObject(raw.pluginConfig) && isPlainObject(raw.pluginConfig[id]) ? cfgOn : (def.enabled !== false && !hardOff)
+    // 方案首次写入某插件的参数不会写 enabled，仍按它原有的默认开关显示。
+    const on = !hardOff && (cfg.enabled ?? def.enabled ?? def.configSchema?.enabled?.default) !== false
     const order = Number(def.order) || 100
     const err = errs?.get?.(id)
     const defError = typeof def.error === 'string' && def.error ? def.error : null
@@ -693,8 +695,6 @@ export function collectSchema(kernel, rawConfig) {
   const controls = entries.map((e) => controlView(e, raw, kernel))
   const groups = new Map() // group 名 -> Set<来源>（core / 插件 id），保持首次出现顺序
   for (const e of entries) {
-    // PERSONA_GROUPS 当前为空（句池/唤醒 已各自成页）；机制保留：以后要折叠进总览的小组写这里
-    if (PERSONA_GROUPS.includes(e.group)) continue
     if (!groups.has(e.group)) groups.set(e.group, new Set())
     groups.get(e.group).add(e.kind === 'core' ? 'core' : e.plugin)
   }
@@ -705,7 +705,6 @@ export function collectSchema(kernel, rawConfig) {
     groupOrder: [...new Set([...GROUP_ORDER, ...[...groups.keys()]])],
     modules: collectModules(kernel, raw),
     actions: visibleActions(),
-    // 跟随「人设」一起显示在「总览」页的组（不再单独成页）
-    personaGroups: [...PERSONA_GROUPS],
+    personaGroups: [], // 旧客户端保留字段。人设控件已归入「人格与语气」。
   }
 }

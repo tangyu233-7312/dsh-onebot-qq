@@ -262,6 +262,10 @@ const privateNames = String(process.env.QQ_BOT_PRIVATE_NAMES || '')
   .filter(Boolean)
 
 for (const { rel, buf } of files) {
+  if (/(?:^|[:/])config-profiles\.json(?:$|\.)/.test(rel)) {
+    addHit('[本机文件名已隐藏]', 1, 'private:config-profiles', '个人方案及备份不能发布')
+    continue
+  }
   if (isMemoryFile(rel.replace(/^[0-9a-f]{12}:/, ''))) {
     addHit('[实例数据路径已隐藏]', 1, 'private:memory-file', '记忆库、修订、待提交批次和聊天留档不得发布')
     continue

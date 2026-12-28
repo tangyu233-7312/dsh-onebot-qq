@@ -742,9 +742,9 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
       log.info(`节奏：主动接话=${r.enabled && r.hourlyMax > 0 ? '开' : '关'}`
         + `（每小时≤${r.hourlyMax}次，间隔≥${Math.round(opportunityGapMs() / 60000)}分钟，`
         + (silenceOn() ? `冷场≥${Math.round(num(r.coldSilenceMs, 300000) / 60000)}分钟` : '只在群里有新消息时接')
-        + `，敏感度${Math.round(clamp01(r.sensitivity) * 100)}%，群${Object.keys(r.groups).join('/') || '（无）'}`
+        + `，敏感度${Math.round(clamp01(r.sensitivity) * 100)}%，允许群数=${Object.keys(r.groups).length}`
         + (privateEnabled()
-          ? `，私聊=开（冷场≥${Math.round(num(r.privateColdSilenceMs, REPLY_DEFAULTS.privateColdSilenceMs) / 60000)}分钟，每私聊≤${r.privateHourlyMax}次/时、${r.privateMaxPerDay}次/天，${Object.keys(r.privateQqs || {}).join('/') || '全部好友'}）`
+          ? `，私聊=开（冷场≥${Math.round(num(r.privateColdSilenceMs, REPLY_DEFAULTS.privateColdSilenceMs) / 60000)}分钟，每私聊≤${r.privateHourlyMax}次/时、${r.privateMaxPerDay}次/天，指定人数=${Object.keys(r.privateQqs || {}).length}）`
           : '，私聊=关')
         + '）'
         + ` 合批=${cfg.merge.enabled ? '开' : '关'}(${num(cfg.merge.windowMs, 800)}/${num(cfg.merge.windowActiveMs, 4000)}ms 冷清/在聊)`)

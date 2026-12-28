@@ -150,6 +150,11 @@ window.__ModuleLoader__.load({
 			.qq-console .qq-skeleton::after{content:none}
 		}
 		.qq-console .qq-usage-row{border-bottom:1px solid var(--qq-line);padding:15px 0}
+		.qq-console .qq-profile-row{padding:14px 0;border-bottom:1px solid var(--qq-line)}
+		.qq-console .qq-profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,174px),1fr));gap:8px 12px;margin:8px 0}
+		.qq-console .qq-profile-diff{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 18px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--qq-line)}
+		.qq-console .qq-profile-diff small{display:block;color:var(--qq-muted);font-size:12px}
+		@container qq (max-width:480px){.qq-console .qq-profile-diff{grid-template-columns:1fr}}
 		.qq-console .qq-usage-main{display:grid;grid-template-columns:minmax(150px,1fr) minmax(245px,1.35fr) auto;align-items:center;gap:10px 24px}
 		.qq-console .qq-usage-main>div{min-width:0}
 		.qq-console .qq-usage-name{font-weight:600;font-size:15px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -189,16 +194,7 @@ window.__ModuleLoader__.load({
 			.qq-console .qq-skeleton .qq-checks li>span:last-child{display:none}
 		}`
 
-		// ═══════════ 页内标签页（2026-10-18 起：一项功能一页）═══════════
-		// 固定页：总览 / 运维 / 群聊 / 子插件 / 记忆（long-memory 插件）；
-		// 功能页：后端 CONTROLS 的每个 group 自动成一页（顺序 = 后端首次出现的顺序）——
-		//   现在 = OneBot 连接 / 消息设置 / 主动接话 / 回话 / 生图 / 表情包 / 链接解析。
-		//   ⇒ 以后加一组开关：group 写新名字就自动多一页，前端不用改。
-		// PERSONA_GROUPS（默认空）：如有分组要跟着「人设」显示在总览页，由 schema.personaGroups 指定。
-		// 数据（schema / status / msg / busy / confirmBox）由**外壳统一持有**再往下传：
-		// ① 避免每个标签页各拉一遍 status（status 里要 spawnSync 查四个服务，拉 6 次很浪费）；
-		// ② 操作反馈（消息行）和二次确认弹窗做成**跨标签页共用**，切页不丢。
-		// 标签页组件只负责"渲染自己那一块"，不自己取数。
+		// 外壳统一维护配置、状态和操作反馈。分组页复用下面的控件，特殊页面单独读取业务数据。
 
 		/**
 		 * 群唤醒词编辑（老款「填空 + 添加按钮」交互，不用多行文本框）。
@@ -449,22 +445,38 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		/**
-		 * 某一页底部的动作按钮（如「空间日记」的立刻回顾 / 重置额度）。
-		 *
-		 * 2026-11-12：抽成公共函数。原来 GroupTab 里手写了一张 `MERGED = { 入群欢迎, 看自己 }` 换算表，
-		 * 没列「空间日记 → 空间日记（看自己）」—— 空间日记并页后两个按钮在页面上直接消失（用户报"按钮不见了"）。
-		 * 现在两张表都写全：ACTION_MERGED 管按钮落哪一页，NOTE_MERGED 管顶部注记落哪一页。
-		 */
+		// 通用设置、主动接话和运维复用同一条预演与确认路径。
 		const ACTION_MERGED = { 入群欢迎: '群聊', 空间日记: '空间日记（看自己）', 看自己: '空间日记（看自己）' }
-		const NOTE_MERGED = { 入群欢迎: '群聊' }
 		function actsForPage(schema, group) {
-			return ((schema && schema.actions) || []).filter((a) => a.onGroup
-				&& (a.group === group || ACTION_MERGED[a.group] === group
-					|| (NOTE_MERGED[a.group] === group && Boolean(GROUP_NOTES[a.group]))))
+			return (schema.actions || []).filter(a => a.onGroup && (ACTION_MERGED[a.group] || a.group) === group)
 		}
 
-		/** 某一组开关（后端 group 相同的一行行开关；群聊 / 回话 / 生图… 各功能页共用） */
+		function actionButton(a, api) {
+			const { busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = api
+			const label = actionLabel(a.label)
+			const perform = async () => {
+				if (a.prompt) return setMsg('请在聊天中请求优化生图提示词')
+				const params = { id: a.id, ...a.params }
+				if (!a.confirm && a.id !== 'diagnose') return run(label, () => call('action', params))
+				setBusy(true); setMsg('')
+				try {
+					const result = await call('action', params)
+					if (!result || result.ok === false) throw new Error(result?.error || result?.message || '操作失败')
+					if (a.confirm) {
+						setConfirmBox({
+							title: a.confirm.title || `确认执行「${label}」？`,
+							lines: result.previewLines?.length ? result.previewLines : [result.message || '预演没有输出'],
+							okLabel: a.confirm.okLabel || '确认执行',
+							onOk: () => run(label, () => call('action', { ...params, confirm: true })),
+						})
+					} else {
+						setReportBox(result)
+						setMsg(result.reportPath ? `诊断报告已保存到 ${result.reportPath}` : '报告未能保存，可复制弹窗内容')
+					}
+				} catch (e) { setMsg(`${label} ✗ ${e.message}`) } finally { setBusy(false) }
+			}
+			return h('button', { key: a.id, style: S.btn, disabled: busy, title: a.hint || '', onClick: perform }, label)
+		}
 		/**
 		 * 通用折叠块（2026-11-09）：一个标题按钮 + 点开才渲染的内容。
 		 * 用它把「同一类东西」收进一页（入群欢迎 / 看自己 / 记忆高级参数…），页面短、但没丢任何入口。
@@ -502,17 +514,12 @@ window.__ModuleLoader__.load({
 		const groupLabel = group => group === '人设与语气' ? '人格与语气' : group
 
 		function SwitchGroup(props) {
-			// sectionExtras：{ 小节名: (api) => 表格/块 }。同一个折叠块里，控件之后**接着**画这段自定义内容
-			// （入群欢迎的文案/图片池/测试就是这样接进去的 —— 之前另起一个 Fold，结果页面出现两个同名块）。
-			const { schema, group, onlySection = '', skipSections = [], sectionExtras = null, ...api } = props
-			const skipSec = new Set([].concat(skipSections || []))
+			const { schema, group, ...api } = props
 			const [showDisabled, setShowDisabled] = react.useState(!!api.destination)
-			const hasVersions = group === '人设与语气' && (!onlySection || onlySection === '人设版本') && !skipSec.has('人设版本')
+			const hasVersions = group === '人设与语气'
 			const [openSec, setOpenSec] = react.useState(api.destination ? { [api.destination.section]: true } : hasVersions ? { 人设版本: true } : {})
 			const inactive = new Set((schema.modules || []).filter(m => !m.on).map(m => m.id))
-			const controls = (schema.controls || []).filter((c) => c.group === group
-				&& (!onlySection || c.section === onlySection)
-				&& !(c.section && skipSec.has(c.section)))
+			const controls = (schema.controls || []).filter(c => c.group === group)
 			if (!controls.length && !hasVersions) return h('div', { style: S.msg }, `（${groupLabel(group)}组暂时没有开关）`)
 			// 侧车登录和视频附加内容由多个插件共用，不能随链接解析开关隐藏。
 			const hidden = controls.filter(c => group !== '侧车运维' && c.field !== 'enabled' && inactive.has(c.plugin))
@@ -536,16 +543,14 @@ window.__ModuleLoader__.load({
 					open ? h('div', { key: 'body' }, [
 						hasVersions && name === '人设版本' && h(PersonaPanel, { key: 'versions', ...api }),
 						...rows.map((c) => ctrlRow(c, api)),
-						// 追加内容**必须**走组件（h(WelcomeBody, ...)），不能直接调函数：直接调等于把它当成普通函数执行，
-						// 里面的 useState/useEffect 会落到父组件（SwitchGroup）的 hook 顺序里 —— 展开时 hook 数量突变，
-						// 整块控制台白屏（2026-11-10 踩过，点「入群欢迎」立刻白）。
-						sectionExtras && typeof sectionExtras[name] === 'function' ? sectionExtras[name]() : null,
+						// 欢迎控件已在上方渲染，附加区只负责图片池、状态和测试。
+						group === '群聊' && name === '入群欢迎' && h(WelcomeBody, { ...api, key: 'welcome' }),
 					]) : null,
 				])
 			}
 			return h('div', null, [
 				h('div', { key: 'gt', style: { ...S.row, marginBlock: 10 } }, [
-					!onlySection && sections.length > 1 && h('strong', { key: 'title', style: S.label }, groupLabel(group)),
+					sections.length > 1 && h('strong', { key: 'title', style: S.label }, groupLabel(group)),
 					hidden.length > 0 && h('label', { key: 'hidden', style: S.msg }, [
 						h('input', { type: 'checkbox', key: 'toggle', checked: showDisabled, onChange: e => setShowDisabled(e.target.checked) }), `显示已停用的设置 (${hidden.length})`]),
 					sections.length >= 3 && h('button', { key: 'all', style: S.btn, onClick: () => setOpenSec(sections.every(s => openSec[s]) ? {} : Object.fromEntries(sections.map(s => [s, true]))) }, sections.every(s => openSec[s]) ? '全部收起' : '全部展开'),
@@ -568,9 +573,6 @@ window.__ModuleLoader__.load({
 				+ '改完失焦即保存并热生效（下一条消息起），不用重启；**清空某个框 = 这段不再注入**，'
 				+ '想还原就点该框下面的「↺ 恢复默认提示词」。\n'
 				+ '主动开口（私聊/群聊各自说什么、收尾一句）也在这里 —— 「主动接话」页只留频率和风格参数。',
-			'主动接话': '这里是「没人叫也偶尔接一句」的频率和回话风格；每个群还要在「群聊」页勾「允许主动接话」——两处都开才生效。\n'
-				+ '顶部三个档位按钮只是一键填好下面的数字，之后还能随便细调；进阶项收在下面的「高级」按钮里。\n'
-				+ '最下面「最近状态」能看到本小时用了几次、上一次模型接没接 —— 调参就看那一行。',
 			'其他': '这里是低频 / 高级配置，按来源分组：权限（主人 QQ）、门禁（屏蔽群 / 群内黑名单 / 白名单 / 全局允许用户）、\n'
 				+ '文件（入站落盘目录）、发图（可发图片目录白名单）、头像（缓存目录与时长）。\n'
 				+ '平时不用动；每一项都有详细悬停解释。门禁类在「群聊」页每张群卡片上也有同样的开关，改哪边都一样。',
@@ -578,59 +580,19 @@ window.__ModuleLoader__.load({
 
 		/** 单个功能分组页（消息设置 / 回话 / 生图 / 表情包 / 链接解析…） */
 		function GroupTab(props) {
-			// skipSections：父组件的 extraHead 已经画过的小节（如运维页的「OneBot 连接」），通用渲染要跳过它。
-			const { group, extraHead = null, skipSections = [], ...api } = props
-			// 这一组自己的动作按钮（如「空间日记」的立刻回顾 / 重置额度）：长在本页底部，不去「运维」页挤。
-			// 2026-11-09 合并后，旧分组名（群聊/入群欢迎/空间日记/看自己）的动作都挂在母页名下：
-			// 所以按「后端 actions 里的 group」再到归并表里换算，找属于本页的。
+			const { group, extraHead = null, ...api } = props
 			const acts = actsForPage(props.schema, group)
 			return h('div', null, [
 				GROUP_NOTES[group] ? h('details', { key: 'note', style: S.msg }, [h('summary', { key: 'title' }, '设置说明'), GROUP_NOTES[group].replace(/\*\*/g, '')]) : null,
 				extraHead,
 				group === '自由时间' ? h(FreeTimePanel, { key: 'activity', ...api }) : null,
-				// 「群聊」页：群卡片（自定义交互）放在控件前面；「空间日记（看自己）」页：看自己那块放最后
 				group === '群聊' ? h(GroupCardsBody, { key: 'cards', ...api, group }) : null,
-				h(SwitchGroup, Object.assign({}, api, {
-					key: 'sw', group, skipSections,
-					...(group === '群聊'
-						? { sectionExtras: { 入群欢迎: () => h(WelcomeBody, Object.assign({}, api, { key: 'wl' })) } }
-						: {}),
-				})),
+				h(SwitchGroup, { ...api, key: 'sw', group }),
 				group === '运维' && h(OpsTab, { ...api, key: 'ops' }),
 				acts.length ? h('div', { key: 'acts' }, [
 					h('div', { style: S.group, key: 'gt' }, '操作'),
-					...acts.map((a) => h('div', { style: S.row, key: a.id }, [
-						h('button', {
-							style: S.btn, disabled: api.busy, title: a.hint || '',
-							onClick: () => {
-								const { run, call, setBusy, setMsg, setConfirmBox } = api
-								if (a.confirm) {
-									setBusy(true); setMsg('')
-									const params = Object.assign({ id: a.id }, a.params || {})
-									call('action', params).then((p) => {
-										if (p && p.ok === false) throw new Error(p.error || p.message || '操作失败')
-										setConfirmBox({
-											title: (a.confirm && a.confirm.title) || `⚠️ 确认执行「${a.label}」？`,
-											lines: (p.previewLines && p.previewLines.length) ? p.previewLines : [p.message || '（预演没有输出）'],
-											okLabel: (a.confirm && a.confirm.okLabel) || '确认执行',
-											onOk: () => run(a.label, () => call('action', Object.assign({}, params, { confirm: true }))),
-										})
-									}).catch((e) => setMsg(`${a.label} ✗ ${e.message}`)).finally(() => setBusy(false))
-									return
-								}
-								// 带参数的优化动作不以空参数直接执行。
-								if (a.prompt) { setMsg('请在聊天中请求优化生图提示词'); return }
-								run(a.label, () => call('action', { id: a.id }))
-							},
-						}, actionLabel(a.label)),
-					])),
+					...acts.map(a => h('div', { style: S.row, key: a.id }, actionButton(a, api))),
 				]) : null,
-				// 入群欢迎（2026-11-09 并进群聊页）：文案/图片池/测试接在「入群欢迎」小节下面（见上面 sectionExtras），
-				// 不再另起一个折叠块 —— 否则页面上会出现两个「入群欢迎」。
-				// 看自己（并进空间日记页）：两个只读工具（browse_groups / self_log）没有控件，只有说明，
-				// 所以这里写清楚「它是干什么的、怎么让它用」，而不是摆一个空折叠块。
-				// 看自己（并进空间日记页）：只有 4 个配置项，父页的 SwitchGroup 已经把它当「看自己」小节渲染了，
-				// 这里不再重复一块，只补一句「这两个工具是干什么的」，免得用户以为这页只有开关。
 				group === '空间日记（看自己）' ? h('div', { key: 'sv', style: Object.assign({}, S.msg, { marginTop: 6 }) },
 					'※「看自己」那两个工具是只读的：翻群摘要（browse_groups）看最近几小时群里聊什么、流水账（self_log）看它今天做过什么；'
 					+ '它们不读原文、不发消息，上面三个数字就是它们的上限。') : null,
@@ -841,7 +803,7 @@ window.__ModuleLoader__.load({
 		}
 
 		function TabOverview(props) {
-			const { schema, status, busy, run, call } = props
+			const { status, busy, run, call } = props
 			const health = status.health || {}
 			const svc = status.services || {}
 			const meta = status.meta || null
@@ -880,43 +842,13 @@ window.__ModuleLoader__.load({
 					...Object.entries(svc).map(([name, value]) => h('div', { key: name, style: S.msg }, `${name}  ${value}`)),
 					h('div', { key: 'paths', style: S.msg }, `数据目录  ${meta.dataDir || '未指定'}\n配置文件  ${meta.configPath || '未指定'}`),
 				]),
-				// ═══ 跟随「人设」显示的分组（当前为空；句池/唤醒 已各自成页）═══
-				...((schema.personaGroups || []).map((g) => (
-					(schema.controls || []).some((c) => c.group === g)
-						? h(SwitchGroup, Object.assign({}, props, { key: 'pg' + g, group: g }))
-						: null
-				))),
 			])
 		}
 
 		// 系统 → 运维。需二次确认的清理动作单独收起。
 		function OpsTab(props) {
-			const { schema, busy, run, call, setBusy, setMsg, setConfirmBox, setReportBox } = props
-			const actions = (schema.actions || []).filter(a => !a.onGroup && a.id !== 'onebot-check')
-			const perform = async a => {
-				const label = actionLabel(a.label)
-				if (a.prompt) return setMsg(`请在对应的配置页执行「${label}」`)
-				if (!a.confirm && a.id !== 'diagnose') return run(label, () => call('action', { id: a.id }))
-				setBusy(true); setMsg('')
-				try {
-					const result = await call('action', { id: a.id })
-					if (!result || result.ok === false) throw new Error(result?.error || result?.message || '操作失败')
-					if (a.confirm) {
-						// 首次请求仅预演，用户确认后才提交执行请求。
-						setConfirmBox({
-							title: a.confirm.title || `确认执行「${label}」？`,
-							lines: result.previewLines?.length ? result.previewLines : [result.message || '预演没有输出'],
-							okLabel: a.confirm.okLabel || '确认执行',
-							onOk: () => run(label, () => call('action', { id: a.id, confirm: true })),
-						})
-					} else {
-						setReportBox(result)
-						setMsg(result.reportPath ? `诊断报告已保存到 ${result.reportPath}` : '报告未能保存，可复制弹窗内容')
-					}
-				} catch (e) { setMsg(`${label} ✗ ${e.message}`) } finally { setBusy(false) }
-			}
-			const renderAction = a => h('button', { key: a.id, style: S.btn, disabled: busy,
-				title: a.hint || '', onClick: () => perform(a) }, actionLabel(a.label))
+			const actions = (props.schema.actions || []).filter(a => !a.onGroup && a.id !== 'onebot-check')
+			const renderAction = a => actionButton(a, props)
 			return h('section', { style: { marginTop: 16 } }, [
 				h('h3', { key: 'title', style: S.title }, '运行维护'),
 				h('div', { key: 'act', className: 'qq-ops' }, actions.filter(a => !a.confirm).map(renderAction)),
@@ -1111,12 +1043,9 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		// ═══════════ 标签页：入群欢迎（图片池 / 测试 / 状态；每群开关在「群聊」页）═══════════
-		// 开关文案来自 schema 的 group==='入群欢迎'（后端 CONTROLS 里加就自动多出这一页）；
-		// 图片池 + 测试走 RPC 端点 action 的 welcome-images / welcome-test 两个动作。
-		// 字段全用可选链兜底：后端还没上线时这页照样能渲染，只是读不到数据。
+		// 群聊页展开「入群欢迎」小节后才读取图片池。
 		function WelcomeBody(props) {
-			const { schema, status, busy, run, call, setBusy, setMsg, setConfirmBox } = props
+			const { status, busy, run, call, setBusy, setMsg, setConfirmBox } = props
 			const { useState, useEffect, useCallback, useRef } = react
 			const w = (status && status.welcome) || {}
 			const [pool, setPool] = useState(null)     // {ok,dir,exists,count,images:[{name,size,mtime}]}
@@ -1178,8 +1107,6 @@ window.__ModuleLoader__.load({
 				h('div', { style: S.msg, key: 'note' },
 					'有人入群时自动发一条欢迎（看图池里随机挑一张图一起发）。'
 					+ '哪个群生效在「群聊」页每张群卡片勾「允许入群欢迎」；整群屏蔽沿用「屏蔽本群」。'),
-				h(SwitchGroup, Object.assign({}, props, { key: 'sw', group: '入群欢迎' })),
-
 				// ═══ 状态行（只读）：总开关 / 模式 / 开了几个群 / 后端提示 ═══
 				h('div', { style: S.row, key: 'st' }, [
 					h('span', { key: 'e', style: S.badge(!!w.enabled) }, `总开关 ${w.enabled ? '开' : '关'}`),
@@ -1243,7 +1170,7 @@ window.__ModuleLoader__.load({
 			{ id: 'active', label: '活泼', hint: '每小时最多 6 次；更容易在普通聊天里接话' },
 		]
 		function ReplyModeTab(props) {
-			const { schema, status, busy, run, call, setBusy, setMsg, setConfirmBox } = props
+			const { schema, status, busy, run, call } = props
 			const { useState } = react
 			const [showAdv, setShowAdv] = useState(false)
 			// 「私聊主动接话」这类具名折叠块：每个 section 一个开合状态，默认收起
@@ -1324,34 +1251,8 @@ window.__ModuleLoader__.load({
 						onClick: () => setShowAdv(!showAdv),
 					}, showAdv ? '▾ 高级（收起）' : `▸ 高级（展开）`),
 				]),
-				// 不用三元：`cond ? h(key, ...) : null` 这种写法在渲染里只是「位置 0」的占位，
-				// 拆成变量更容易在调试器里看清到底哪一步是空的。
 				advBox,
-				// ═══ 本页自己的动作按钮（如「重置私聊接话额度」）：与 GroupTab 底部同款，带二次确认 ═══
-				...((schema.actions || []).filter((a) => a.onGroup && a.group === '主动接话')).map((a) =>
-					h('div', { style: S.row, key: 'act:' + a.id }, [
-						h('button', {
-							style: S.btn, disabled: busy, title: a.hint || '',
-							onClick: () => {
-								if (a.confirm) {
-									setBusy(true); setMsg('')
-									call('action', { id: a.id }).then((p) => {
-										if (p && p.ok === false) throw new Error(p.error || p.message || '操作失败')
-										setConfirmBox({
-											title: (a.confirm && a.confirm.title) || ('⚠️ 确认执行「' + a.label + '」？'),
-											lines: (p.previewLines && p.previewLines.length) ? p.previewLines : [p.message || '（预演没有输出）'],
-											okLabel: (a.confirm && a.confirm.okLabel) || '确认执行',
-											onOk: () => run(a.label, () => call('action', { id: a.id, confirm: true })),
-										})
-									}).catch((err) => setMsg(a.label + ' ✗ ' + err.message)).finally(() => setBusy(false))
-									return
-								}
-								// 要填字段的动作只在它自己的配置页（GroupTab 的弹窗）里跑；这两页遇到就提示一句，不静默无反应
-								if (a.prompt) { setMsg('「' + a.label + '」要点开它自己的配置页，在那一页底部操作'); return }
-								run(a.label, () => call('action', { id: a.id }))
-							},
-						}, actionLabel(a.label)),
-					])),
+				...actsForPage(schema, '主动接话').map(a => h('div', { style: S.row, key: 'act:' + a.id }, actionButton(a, props))),
 				reply ? h('div', { key: 'st' }, [
 					h('div', { style: S.group, key: 'stg' }, '最近状态'),
 					groups.length
@@ -1404,20 +1305,12 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		// 页内标签页：总览 / 子插件 + 后端归并后的每个分组一页（顺序按 schema.groupOrder，「其他」固定排最后）。
-		// 合并页里的额外内容（只在这里拼，不动 GroupTab 主体）：
-		//   · 运维（OneBot 连接在这个页的「OneBot 连接」小节）→ extraHead = OpsTab（危险动作按钮）
-		//   · 群聊（入群欢迎并进来了）→ GroupCardsBody（群卡片）+ WelcomeBody（入群欢迎）
-		//   · 空间日记（看自己）→ SwitchGroup 只渲染「看自己」那一个小节
-		//   · 主动接话 / 记忆 → 各自的专用组件（有自定义交互）
+		// 设置分组按后端指定顺序排列。固定页由外壳添加。
 		function tabDefs(schema) {
-			// 后端已经把分组归并过（admin/schema.js 的 GROUP_MERGE），并给了页签顺序 groupOrder。
-			// 固定页：总览（状态/向导）、子插件（清单与开关）；其余都是「合并后的分组页」。
 			const groups = []
-			const FIXED_LABELS = ['总览', '子插件']
-			const personaGroups = new Set((schema && schema.personaGroups) || [])
-			for (const c of (schema && schema.controls) || []) {
-				if (!c.group || personaGroups.has(c.group) || FIXED_LABELS.includes(c.group) || groups.includes(c.group)) continue
+			const fixed = new Set(['总览', '子插件', '配置方案', 'QQ 专用预设', '上下文监控'])
+			for (const c of schema?.controls || []) {
+				if (!c.group || fixed.has(c.group) || groups.includes(c.group)) continue
 				groups.push(c.group)
 			}
 			const order = Array.isArray(schema && schema.groupOrder) ? schema.groupOrder : []
@@ -1437,6 +1330,7 @@ window.__ModuleLoader__.load({
 				...groups.map((g) => ({ id: 'group:' + g, label: g, group: g })),
 				{ id: 'qq-context', label: '上下文监控' },
 				{ id: 'qq-preset', label: 'QQ 专用预设' },
+				{ id: 'profiles', label: '配置方案' },
 				{ id: 'plugins', label: '子插件' },
 			]
 		}
@@ -1444,7 +1338,7 @@ window.__ModuleLoader__.load({
 		const NAV = [
 			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置', '上下文监控', 'QQ 专用预设'] },
 			{ title: '人格', groups: ['人设与语气', '记忆', '提示词'] },
-			{ title: '系统', groups: ['运维', '侧车运维', '其他', '子插件'] },
+			{ title: '系统', groups: ['配置方案', '运维', '侧车运维', '其他', '子插件'] },
 			{ title: '能力', groups: [] },
 		]
 		const categoryOf = tab => NAV.find(entry => entry.groups.includes(tab.label))?.title || '能力'
@@ -1869,10 +1763,160 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		// 方案只保存服务器上已确认的参数。界面发送名称、分组和版本，不回传表单内容。
+		function ConfigProfiles({ schema, call, busy, setBusy, refresh, setMsg, setConfirmBox }) {
+			const [view, setView] = react.useState(null)
+			const [editor, setEditor] = react.useState(null)
+			const [preview, setPreview] = react.useState(null)
+			const [error, setError] = react.useState('')
+			const [reading, setReading] = react.useState(false)
+			const epoch = react.useRef(0)
+			const disabled = busy || reading
+			const request = async payload => {
+				const result = await call('profiles', payload)
+				if (!result?.ok) throw new Error(result?.error || '未收到配置方案确认，请刷新核对')
+				return result
+			}
+			const load = async () => {
+				const seq = ++epoch.current
+				setReading(true)
+				setPreview(null)
+				try {
+					const data = await request({ op: 'read' })
+					if (epoch.current === seq) { setView(data); setError('') }
+				} catch (e) {
+					if (epoch.current === seq) { setView(null); setError(e.message) }
+				} finally { if (epoch.current === seq) setReading(false) }
+			}
+			react.useEffect(() => { void load(); return () => { ++epoch.current } }, [schema.revision])
+			const act = async (op, id, extra = {}) => {
+				if (disabled) return
+				setBusy(true); setMsg(''); setError('')
+				try {
+					const r = await request({ op, id, revision: view.revision, ...extra })
+					if (op === 'preview') { setPreview({ id, changes: r.changes }); return }
+					setEditor(null)
+					setMsg(r.message)
+					await load()
+					if (op === 'apply' || op === 'undo') await refresh()
+				} catch (e) { setError(e.message) }
+				finally { setBusy(false) }
+			}
+			const button = (text, onClick, options = {}) => h('button', {
+				key: text, type: 'button', disabled: disabled || options.off, style: options.primary ? S.tabOn : S.btn,
+				onClick, 'aria-label': options.label || text,
+			}, text)
+			const head = h('div', { key: 'head', className: 'qq-heading', style: { flexWrap: 'wrap', marginTop: 0 } }, [
+				h('strong', { key: 'title', style: { fontSize: 16 } }, '配置方案'),
+				h('div', { key: 'tools', style: S.row }, [
+					button('刷新', load),
+					view?.canUndo && button('撤销上次切换', () => act('undo'), { off: !!editor }),
+					view && button('保存当前为方案', () => begin('create'), { primary: true, off: !!editor }),
+				]),
+			])
+			const alert = error && h('p', { key: 'error', role: 'alert', style: { color: 'var(--qq-warn)' } }, error)
+			if (!view) return h('section', { 'aria-label': '配置方案' }, [head, alert, !error && '正在读取方案…'])
+			const last = view.items.find(i => i.id === view.lastId)
+			const begin = (op, item) => {
+				setError('')
+				setEditor({ op, id: item?.id, name: op === 'rename' ? item.name : op === 'copy' ? item.name + ' 副本' : '',
+					groups: view.groups.map(([g]) => g) })
+			}
+			const switchTo = item => {
+				const warnings = []
+				if (last?.changed) warnings.push('当前参数与「' + last.name + '」相差 ' + last.changed + ' 项。想保留当前组合，可以先另存为方案。')
+				if (item.shorter) warnings.push('此方案会缩短部分文件或缓存的保留期限。撤销参数无法恢复已清理的文件。')
+				if (!warnings.length) return act('apply', item.id)
+				setConfirmBox({ title: '应用「' + item.name + '」？', lines: warnings, okLabel: '确认切换', onOk: () => act('apply', item.id) })
+			}
+			const confirm = (op, item) => setConfirmBox({
+				title: (op === 'delete' ? '删除' : '更新') + '「' + item.name + '」？',
+				lines: [op === 'delete' ? '只删除保存的个人方案，当前参数保持原样。' : '用当前参数覆盖这套方案原来保存的 ' + item.count + ' 项。'],
+				okLabel: op === 'delete' ? '确认删除' : '覆盖保存', onOk: () => act(op, item.id),
+			})
+			const edit = editor && h('form', { key: 'edit', className: 'qq-usage-extra', onSubmit: e => {
+				e.preventDefault()
+				return act(editor.op, editor.id, { name: editor.name, groups: editor.op === 'create' ? editor.groups : undefined })
+			} }, [
+				h('div', { key: 'line', style: S.row }, [
+					h('strong', { key: 'text' }, { create: '新建个人方案', rename: '重命名', copy: '复制为个人方案' }[editor.op]),
+					h('input', { key: 'name', style: { ...S.input, flex: '1 1 180px' }, 'aria-label': '方案名称', autoFocus: true,
+						maxLength: 40, placeholder: '例如：日常聊天', required: true, disabled, value: editor.name,
+						onChange: e => setEditor({ ...editor, name: e.target.value }) }),
+					h('button', { key: 'save', type: 'submit', style: S.tabOn, disabled: disabled || !editor.name.trim() || !editor.groups.length }, '保存'),
+					button('取消', () => { setEditor(null); setError('') }),
+				]),
+				editor.op === 'create' && h('details', { key: 'scope' }, [
+					h('summary', { key: 'summary' }, '保存范围 · 已选 ' + editor.groups.length + ' / ' + view.groups.length + ' 个分组'),
+					h('div', { key: 'select', style: S.row }, [
+						button('全选', () => setEditor({ ...editor, groups: view.groups.map(([g]) => g) })),
+						button('清空选择', () => setEditor({ ...editor, groups: [] })),
+					]),
+					h('div', { key: 'groups', className: 'qq-profile-grid' }, view.groups.map(([g, count]) =>
+						h('label', { key: g, className: 'qq-inline' }, [
+							h('input', { key: 'box', type: 'checkbox', disabled, checked: editor.groups.includes(g),
+								onChange: e => setEditor({ ...editor, groups: e.target.checked ? [...editor.groups, g] : editor.groups.filter(k => k !== g) }) }),
+							groupLabel(g) + ' (' + count + ')',
+						]))),
+				]),
+			])
+			const labels = { byType: '按会话分类', unified: '统一', fixed: '固定句池', model: '模型', auto: '自动', original: '原调',
+				low: '低', medium: '中', high: '高', '': '留空' }
+			const display = (v, unit) => typeof v === 'boolean' ? v ? '开' : '关' : (labels[v] ?? String(v)) + (unit || '')
+			const renderRow = item => {
+				const open = preview?.id === item.id
+				const tag = item.name
+				const invalid = !!editor || !!item.error
+				const buttons = [
+					button(open ? '收起差异' : '查看差异', () => open ? setPreview(null) : act('preview', item.id),
+						{ label: (open ? '收起差异' : '查看差异') + ' · ' + tag, off: invalid || !item.changed }),
+					button('复制', () => begin('copy', item), { off: invalid, label: '复制 · ' + tag }),
+					!item.builtin && button('更新', () => confirm('update', item), { off: invalid || !item.changed, label: '更新 · ' + tag }),
+					!item.builtin && button('重命名', () => begin('rename', item), { off: !!editor, label: '重命名 · ' + tag }),
+					!item.builtin && button('删除', () => confirm('delete', item), { off: !!editor, label: '删除 · ' + tag }),
+					button(item.changed === 0 ? '已匹配' : '应用', () => switchTo(item), { primary: !!item.changed, off: invalid || !item.changed, label: '应用 · ' + tag }),
+				]
+				return h('article', { key: item.id, className: 'qq-profile-row', 'aria-label': tag }, [
+					h('div', { key: 'main', style: { ...S.row, justifyContent: 'space-between' } }, [
+						h('div', { key: 'label', style: { minWidth: 0 } }, [
+							h('strong', { key: 'name' }, tag),
+							item.id === view.lastId && h('small', { key: 'last', style: { ...S.chip, marginLeft: 8 } }, item.changed ? '已有调整' : '当前'),
+							h('div', { key: 'note', style: { ...S.msg, marginTop: 4 } }, item.error || [
+								item.count + ' 项参数', item.changed ? item.changed + ' 项不同' : '范围内参数一致',
+								item.restart && item.restart + ' 项需重启', item.skipped && item.skipped + ' 项当前不支持',
+							].filter(Boolean).join(' · ')),
+						]),
+						h('div', { key: 'buttons', style: S.row }, buttons),
+					]),
+					open && h('div', { key: 'diff', className: 'qq-usage-extra' }, [
+						h('strong', { key: 'title' }, '当前值 → 方案值'),
+						...preview.changes.map(c => h('div', { className: 'qq-profile-diff', key: c.key }, [
+							h('div', { key: 'label' }, [c.label, h('small', { key: 'g' }, groupLabel(c.group) + (c.restart ? ' · 重启后生效' : ''))]),
+							h('div', { key: 'value' }, [display(c.from, c.unit), ' → ', h('strong', { key: 'to' }, display(c.to, c.unit))]),
+						])),
+					]),
+				])
+			}
+			const personal = view.items.filter(item => !item.builtin)
+			return h('section', { 'aria-label': '配置方案', 'aria-busy': disabled }, [
+				head, alert,
+				h('p', { key: 'range', style: { ...S.msg, marginBlock: '10px 4px' } },
+					'可保存 ' + view.total + ' 项数值、模式和行为细节。只切换方案包含的参数，保留主人、名单、权限、功能总开关、私人文案、人设和连接设置。'),
+				h('div', { key: 'tip', style: S.msg }, '个人方案保存在本机。切换后可撤销一次，继续改参数或重启会结束撤销。'),
+				edit,
+				h('div', { key: 'personal', className: 'qq-heading' }, [h('strong', { key: 'h' }, '我的方案'), h('span', { key: 'n' }, personal.length + ' 套')]),
+				...personal.map(renderRow),
+				!personal.length && h('p', { key: 'empty', style: S.msg }, '调好参数后，点击「保存当前为方案」，下次就能一键切回来。'),
+				h('div', { key: 'builtin', className: 'qq-heading' }, [h('strong', { key: 'h' }, '内置方案'), h('span', { key: 'n' }, '只读 · 可复制')]),
+				...view.items.filter(item => item.builtin).map(renderRow),
+			])
+		}
+
 		function ControlSearch({ query, api, modified }) {
 			const [limit, setLimit] = react.useState(30)
 			const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 			const contextHit = !modified && words.every(word => '上下文监控 token 占用 进度 距离压缩 剩余 历史摘要 缓存命中率'.includes(word))
+			const profilesHit = !modified && words.every(word => '配置方案 个人预设 预设配置 作者自用 出厂默认 一键切换 保存参数'.includes(word))
 			const presetHit = !modified && words.every(word => 'qq 专用预设 qq-chat 上下文压缩触发比例阈值 近期保留量 近期原文 压缩阈值 主人私聊 普通私聊 普通群聊 高活跃群聊 分类压缩 指定会话 统一设置 token thresholdratio retaintokens'.includes(word))
 			const hits = (api.schema?.controls || []).filter(c => {
 				if (c.type === 'info' || (modified && !c.modified)) return false
@@ -1891,7 +1935,8 @@ window.__ModuleLoader__.load({
 				})),
 			})
 			return h('section', { 'aria-label': '设置搜索结果' }, [
-				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length || presetHit || contextHit ? `${hits.length + Number(presetHit) + Number(contextHit)} 项匹配` : '未找到匹配的设置'),
+				h('div', { key: 'total', style: S.group, role: 'status' }, hits.length || presetHit || contextHit || profilesHit ? `${hits.length + Number(presetHit) + Number(contextHit) + Number(profilesHit)} 项匹配` : '未找到匹配的设置'),
+				profilesHit && h('button', { key: 'profiles', className: 'qq-plain', onClick: api.openProfiles }, ['配置方案 · 保存或切换参数', icon('ChevronRight')]),
 				contextHit && h('button', { key: 'context', className: 'qq-plain', onClick: api.openContext }, ['上下文监控 · 查看用量', icon('ChevronRight')]),
 				presetHit && h('button', { key: 'preset', className: 'qq-plain', onClick: api.openPreset }, ['QQ 专用预设 · 上下文压缩', icon('ChevronRight')]),
 				...hits.slice(0, limit).map((c, i) => h('div', { key: c.key || i, style: { borderBottom: '1px solid var(--dsh-border, #e4e7ec)', paddingBlock: 6 } }, [
@@ -2147,6 +2192,7 @@ window.__ModuleLoader__.load({
 			}
 			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError,
 				openContext: () => go(TABS.find(t => t.id === 'qq-context')),
+				openProfiles: () => go(TABS.find(t => t.id === 'profiles')),
 				openPreset: () => go(TABS.find(t => t.id === 'qq-preset')) }
 			const search = String(query || '').trim()
 			const activeNav = nav || (curTab.id === 'overview' ? '' : categoryOf(curTab))
@@ -2161,6 +2207,7 @@ window.__ModuleLoader__.load({
 				: curTab.id === 'overview' ? h(TabOverview, { key: 'o', ...api })
 					: curTab.id === 'qq-context' ? h(ContextMonitor, { key: 'context', ...api })
 					: curTab.id === 'qq-preset' ? h(PresetPanel, { key: 'preset', ...api })
+					: curTab.id === 'profiles' ? h(ConfigProfiles, { key: 'profiles', ...api })
 					: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
 						// 合并后需要「动作按钮 + 自定义交互」的页走专用组件；其余全是通用折叠渲染
 						: curTab.group === '运维' ? h(GroupTab, { ...api, key: 'op', group: '运维', extraHead: h(OneBotStatus, { ...api, key: 'oh', section: 'OneBot 连接', sectionTitle: '连接状态' }) })
@@ -2182,6 +2229,8 @@ window.__ModuleLoader__.load({
 					return h('button', { key: label, type: 'button', disabled: !first, 'aria-pressed': selected, onClick: () => go(first) }, label)
 				})),
 				h('header', { key: 'filters', className: 'qq-filters' }, [
+					h('button', { key: 'profiles', type: 'button', style: S.btn, disabled: busy || !schema, onClick: api.openProfiles,
+						'aria-pressed': !search && !modified && curTab.id === 'profiles' }, [icon('ArrowLeftRight', 14), ' 配置方案']),
 					h('div', { key: 'search', className: 'qq-search' }, [icon('Search'),
 						h('input', { key: 'input', type: 'search', 'aria-label': '搜索设置', placeholder: '搜索设置', value: query || '',
 							onChange: e => setQuery(e.target.value), style: { ...S.input, width: '100%', paddingLeft: 32 } })]),

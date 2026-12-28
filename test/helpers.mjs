@@ -5,6 +5,7 @@
  * 不依赖真实 DSH / OneBot / 站点路径。需要真实 WS/HTTP 的套件用 test/fake-onebot.mjs。
  */
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -18,6 +19,15 @@ export const MEMBER_QQ = 10002
 
 export function tmpDir(tag = 't') {
   return fs.mkdtempSync(path.join(os.tmpdir(), `qqbot-${tag}-`))
+}
+
+/** 兼容网关的两个套件都需要传入显式的本地端口。 */
+export async function freePort() {
+  const server = net.createServer()
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await new Promise(resolve => server.close(resolve))
+  return port
 }
 
 /** v2 实例配置：默认值 + 占位 协议端地址 + 关留档。 */

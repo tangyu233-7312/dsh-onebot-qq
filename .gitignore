@@ -8,6 +8,8 @@ _reference/
 .DS_Store
 Thumbs.db
 config.json
+config-profiles.json
+config-profiles.json.tmp-*
 memories.json
 memories.jsonl
 .organize-pending/

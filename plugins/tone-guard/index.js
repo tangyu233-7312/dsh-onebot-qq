@@ -717,7 +717,6 @@ export default {
     // ── ④ before-turn：收判定 → 记账 → 压 hint ───────────────────
     bot.on('before-turn', async (ev) => {
       if (!shouldJudge(ev)) return
-      const c = cfg()
       const qq = Number(ev.sender.qq)
       const now = Date.now()
       const rec = recOf(ev.chatKey, qq, true)

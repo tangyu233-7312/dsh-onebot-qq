@@ -4,10 +4,9 @@
  * 迁移自旧 `audit-kernel-outbound.test.js`：保留行为级断言；删除旧实现源码内容 / 站点 selfcheck
  * 对照 / 已标 todo 的已知缺口用例。全部纯本地：动态端口、临时目录、无真实 QQ / 网络。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 
 import {
@@ -24,7 +23,7 @@ import { ChatState, Pipeline, createDeliver } from '../kernel/state-pipeline.js'
 import { createEvent, SENSITIVE_KINDS } from '../contracts.js'
 import { startCompatServer } from '../kernel/compat-server.js'
 import { cqImage } from '../platform/cq-file.js'
-import { tmpDir, ADMIN_QQ, GROUP_ID, MEMBER_QQ, bootKernel } from './helpers.mjs'
+import { tmpDir, ADMIN_QQ, GROUP_ID, MEMBER_QQ, bootKernel, freePort } from './helpers.mjs'
 
 const quietLog = () => ({ info() {}, warn() {}, error() {}, debug() {} })
 
@@ -467,31 +466,12 @@ test('deliver.media：caption 强制脱敏、CQ 媒体码原样保留；非 CQ �
 // 七、兼容网关（默认关；开则与内核共用同一份 deliver）
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function freePort() {
-  const srv = net.createServer()
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
-  const port = srv.address().port
-  await new Promise((r) => srv.close(r))
-  return port
-}
-
-const cleanups = []
-after(async () => {
-  for (const fn of cleanups) {
-    try {
-      await fn()
-    } catch {
-      /* ignore */
-    }
-  }
-})
-
-test('compat：/health 字段兼容旧探针；/send 走真实 deliver（脱敏 + [AT:] + reply_to 贯通）', async () => {
+test('compat：/health 字段兼容旧探针；/send 走真实 deliver（脱敏 + [AT:] + reply_to 贯通）', async t => {
   const { kernel, dispose, sent } = await bootKernel({ config: { pluginConfig: { 'link-parser': { enabled: false } } } })
-  cleanups.push(dispose)
+  t.after(dispose)
   const port = await freePort()
   const compat = startCompatServer({ port, kernel, log: quietLog(), imageRoots: [tmpDir('compat-img')] })
-  cleanups.push(() => compat.close())
+  t.after(() => compat.close())
 
   const health = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json())
   for (const f of ['ok', 'dshLinked', 'onebotLinked', 'onebotLastFrameAgoMs', 'sessions']) {
@@ -510,13 +490,13 @@ test('compat：/health 字段兼容旧探针；/send 走真实 deliver（脱敏 
   assert.ok(wire.includes('[CQ:reply,id=12]'))
 })
 
-test('compat：/send 非法 JSON 回 400；/send-image 缺 file 400；白名单外图片被拒', async () => {
+test('compat：/send 非法 JSON 回 400；/send-image 缺 file 400；白名单外图片被拒', async t => {
   const { kernel, dispose } = await bootKernel({ config: { pluginConfig: { 'link-parser': { enabled: false } } } })
-  cleanups.push(dispose)
+  t.after(dispose)
   const port = await freePort()
   const imgRoot = tmpDir('compat-root')
   const compat = startCompatServer({ port, kernel, log: quietLog(), imageRoots: [imgRoot] })
-  cleanups.push(() => compat.close())
+  t.after(() => compat.close())
 
   const bad = await fetch(`http://127.0.0.1:${port}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops' })
   assert.equal(bad.status, 400)

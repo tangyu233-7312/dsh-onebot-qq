@@ -4,13 +4,12 @@
  * 迁移自旧 `integration.test.js`：删除 dsh-ops-gate 外部插件、旧 admin 热改、站点 :3971 端口写死等用例；
  * 真 OneBot WS 全链路见 `test/e2e.test.js`。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import net from 'node:net'
 import fs from 'node:fs'
 
-import { bootKernel, emitRaw, waitFor, ADMIN_QQ, GROUP_ID, MEMBER_QQ, groupAtEvent } from './helpers.mjs'
+import { bootKernel, emitRaw, waitFor, freePort, ADMIN_QQ, GROUP_ID, MEMBER_QQ, groupAtEvent } from './helpers.mjs'
 
 /** 用一次性连接发 GET（不用 undici fetch：keep-alive 连接会让测试进程不退出）。 */
 function httpGetJson(url) {
@@ -30,25 +29,6 @@ function httpGetJson(url) {
     req.setTimeout(3000, () => req.destroy(new Error('http timeout')))
   })
 }
-
-async function freePort() {
-  const srv = net.createServer()
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
-  const port = srv.address().port
-  await new Promise((r) => srv.close(r))
-  return port
-}
-
-const cleanups = []
-after(async () => {
-  for (const fn of cleanups) {
-    try {
-      await fn()
-    } catch {
-      /* ignore */
-    }
-  }
-})
 
 test('1. 全量装配：子插件 / 原生工具 / 命令全部注册 + 单例（重复 apply 返回同一 kernel）', async (t) => {
   const h = await bootKernel({ config: { pacing: { merge: { enabled: false } } } })

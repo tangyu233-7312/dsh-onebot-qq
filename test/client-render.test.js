@@ -3,6 +3,38 @@ import assert from 'node:assert/strict'
 import { makeShellReact, loadClient, renderClientPage, findElement, textOfNode, countInputs, bootSchema } from './client-fixture.mjs'
 import { defaultRules } from '../kernel/compaction-rules.js'
 
+test('配置方案只提交所选分组与名称，内置方案只读，差异按面板单位显示，一键切换带页面版本', async () => {
+  const data = { revision: 'revision-a', total: 3, groups: [['主动接话', 2], ['记忆', 1]], canUndo: true,
+    items: [{ id: 'author', name: '作者自用', builtin: true, count: 2, changed: 1 },
+      { id: 'mine', name: '日常', count: 3, changed: 0 }] }
+  const changes = [{ key: 'pacing.reply.minGapMs', group: '主动接话', label: '最小间隔', unit: '分钟', from: 5, to: 15 }]
+  const view = renderClientPage({ tab: 'profiles', schema: { controls: [], groups: [] }, page: [data, null, { id: 'author', changes }] })
+  const control = label => findElement(view.tree, e => e.props?.['aria-label'] === label)
+  const button = text => findElement(view.tree, e => e.type === 'button' && textOfNode(e) === text)
+  assert.ok(findElement(view.renderShell(), e => e.type === 'button' && textOfNode(e).includes('配置方案')))
+  assert.match(textOfNode(view.tree), /5分钟.*15分钟/)
+  assert.equal(control('删除 · 作者自用'), null)
+  assert.equal(control('更新 · 作者自用'), null)
+  assert.ok(control('删除 · 日常'))
+  assert.ok(control('应用 · 日常').props.disabled)
+  await control('应用 · 作者自用').props.onClick()
+  assert.deepEqual(view.requests.at(-1).slice(1), ['profiles', { op: 'apply', id: 'author', revision: 'revision-a' }])
+  view.rerender()
+  assert.match(textOfNode(view.tree), /未收到配置方案确认/)
+  button('保存当前为方案').props.onClick()
+  view.rerender()
+  control('方案名称').props.onChange({ target: { value: '休息' } })
+  view.rerender()
+  findElement(view.tree, e => e.type === 'input' && e.props.type === 'checkbox').props.onChange({ target: { checked: false } })
+  view.rerender()
+  await findElement(view.tree, e => e.type === 'form').props.onSubmit({ preventDefault() {} })
+  const payload = view.requests.at(-1)[2]
+  assert.equal(payload.op, 'create')
+  assert.equal(payload.name, '休息')
+  assert.deepEqual(payload.groups, ['记忆'])
+  assert.equal(payload.values, undefined)
+})
+
 test('专用预设只允许手动指定高活跃群，切回统一设置时名单不丢失', async t => {
   const schema = await bootSchema(t)
   const rules = defaultRules()
@@ -88,7 +120,10 @@ test('主动接话高级设置点击后真正显示；入群欢迎页面可展�
   assert.ok(countInputs(opened) >= advanced.length)
   for (const c of advanced) assert.ok(textOfNode(opened).includes(c.label), c.key)
   const welcome = renderClientPage({ tab: 'group:群聊', schema, click: /入群欢迎/ }).tree
-  assert.ok(findElement(welcome, n => n.type === 'input' || n.type === 'textarea'))
+  const welcomeText = textOfNode(welcome)
+  assert.equal(welcomeText.match(/欢迎语模式/g)?.length, 1)
+  assert.equal(welcomeText.match(/图片池（欢迎时/g)?.length, 1)
+  assert.doesNotMatch(welcomeText, /入群欢迎组暂时没有开关/)
 })
 
 test('总览区分主动候选、自由时间和工具耗时', async t => {

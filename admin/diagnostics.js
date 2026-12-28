@@ -132,9 +132,7 @@ function makeCheck(id, label, required, ok, detail, advice = '') {
 
 function checkConfig(store) {
   let raw
-  let configPath = ''
   try {
-    configPath = toStr(store?.configPath)
     if (!store || typeof store.read !== 'function') {
       return { raw: {}, check: makeCheck('config', '配置校验', true, false, '没有配置存储句柄（控制台未初始化）', '重启 dsh-web；若仍无控制台，检查插件是否加载成功') }
     }

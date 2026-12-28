@@ -192,7 +192,7 @@ test('内核反查引用时留下的原始段：优先用它（不再自己打 m
 
 test('内核没留原始段、也没有 msgById：不炸，只是看不到', async (t) => {
   const calls = stubFetch(t)
-  const { handlers, warns } = setup()
+  const { handlers } = setup()
   const ev = atEv({ replyToId: 1000 })   // chatKey 上没有 recent 记录
   await handlers['before-turn'](ev)
   assert.equal(calls.length, 0)

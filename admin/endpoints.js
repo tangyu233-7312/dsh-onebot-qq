@@ -35,6 +35,7 @@ import { resolveDataPath } from '../platform/paths.js'
 import { activePersona, listPersonas, personaSources, switchPersona } from '../platform/persona-ref.js'
 import { previewPersona } from './persona-preview.js'
 import { createConfigStore } from './store.js'
+import { createConfigProfiles } from './config-profiles.js'
 import { runDiagnostics } from './diagnostics.js'
 import {
   ACTIONS, GROUP_PATHS, collectModules, collectSchema, findControl,
@@ -46,7 +47,7 @@ import { createMemoryEndpoints } from './memory.js'
 import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
 
 /** 端点名（host 的未知端点报错信息也用它）。 */
-export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'context', 'action']
+export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'profiles', 'context', 'action']
 
 /** 包版本兜底（优先 kernel.version；内核没给时读自身 package.json）。 */
 const requirePkg = createRequire(import.meta.url)
@@ -1513,12 +1514,14 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     return task
   }
   const queuedAction = configMutation(action)
+  const profiles = createConfigProfiles({ kernel, store, directory: dataDirOf(), revisionOf: configRevisionOf, getPresetPolicy, version: PKG_VERSION })
   const HANDLERS = {
     schema, status, memory, mem,
     context: monitor.read,
     set: configMutation(set), module: configMutation(module), group: configMutation(group),
     persona: configMutation(persona),
     preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload, getPresetPolicy?.(), store)),
+    profiles: configMutation(profiles),
     action: payload => toStr(payload?.id) === 'reply-preset' ? queuedAction(payload) : action(payload),
   }
 
@@ -1558,6 +1561,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     memory,
     mem,
     persona: HANDLERS.persona,
+    profiles: HANDLERS.profiles,
     action: HANDLERS.action,
   }
 }

@@ -74,7 +74,7 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
    * @param {{what?:string, allowPending?:boolean}} [opts]
    * @returns {Promise<{ok:true, configPath:string, backup:string, what:string, pending?:boolean}>}
    */
-  async function saveNow(nextRaw, { what = '', allowPending = false } = {}) {
+  async function saveNow(nextRaw, { what = '', allowPending = false, verify } = {}) {
     const file = fileOf()
     if (!file) throw new Error('没有配置文件路径：控制台无法落盘（bundle 未配置 dataDir/configPath）')
     if (!isPlainObject(nextRaw)) throw new Error('要写入的配置不是 JSON 对象')
@@ -97,7 +97,7 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
 
     // ②' 待配置模式：照常热重载（内核 pending 分支会热应用其余配置、不自动连接）。
     //     旧内核若不支持 pending reload 会抛错 → 降级为"只落盘不热重载"，不让新用户卡死。
-    if (pendingOnly) {
+    if (pendingOnly && !verify) {
       let applied = false
       let pendingErrors = []
       try {
@@ -119,8 +119,9 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
     // ③ 热重载：失败 → 回滚 → 再尽力重载回老配置
     try {
       if (typeof kernel?.reloadConfig === 'function') await maybe(kernel.reloadConfig())
-      // 二次保险（幂等）：让 adapter/kernel 级参数（onebot 地址、adminQq…）也重新应用
-      if (typeof kernel?.applyRuntimeConfig === 'function') await maybe(kernel.applyRuntimeConfig(kernel.runtime))
+      // 整批切换只热加载一次，并把实际回读检查放在回滚保护内。
+      if (verify) verify(read())
+      else if (typeof kernel?.applyRuntimeConfig === 'function') await maybe(kernel.applyRuntimeConfig(kernel.runtime))
     } catch (e) {
       let rolled = false
       try {
@@ -131,15 +132,18 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
       } catch (rollbackErr) {
         logWarn(`配置回滚失败（${path.resolve(file)}）：${rollbackErr.message}`)
       }
+      let restored = rolled
       try {
-        if (typeof kernel?.reloadConfig === 'function') await maybe(kernel.reloadConfig())
-      } catch { /* 回滚后的重载失败只能留给下次启动 */ }
-      if (rolled) logWarn(`${what || '写配置'} 热重载失败，已回滚：${e.message}`)
-      throw new Error(`写入后热重载失败${rolled ? '，已回滚' : '（回滚也失败，请手工检查配置）'}：${e.message}`)
+        if (rolled && typeof kernel?.reloadConfig === 'function') await maybe(kernel.reloadConfig())
+      } catch { restored = false }
+      const reason = verify ? '请核对本机配置' : e.message
+      if (rolled) logWarn(`${what || '写配置'} 热重载失败，已恢复旧文件：${reason}`)
+      const failure = new Error(`写入后热重载失败${restored ? '，已回滚' : '（回滚或重载未确认，请手工检查配置）'}：${reason}`)
+      throw Object.assign(failure, { rolledBack: restored, recoveryFailed: !restored })
     }
 
     logInfo(`${what || '写配置'} → 已写入并热重载${saved.backup ? `（备份 ${saved.backup}）` : ''}`)
-    return { ok: true, configPath: path.resolve(file), backup: saved.backup || '', what, pending: false, configReady: true }
+    return { ok: true, configPath: path.resolve(file), backup: saved.backup || '', what, pending: pendingOnly, configReady: !pendingOnly }
   }
 
   function save(nextRaw, opts = {}) {
