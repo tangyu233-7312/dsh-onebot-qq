@@ -26,13 +26,10 @@
 import path from 'node:path'
 import crypto from 'node:crypto'
 
-import { extractText, clipChars, promptMessageBody, promptSpeakerName } from './format.js'
+import { groupHistoryWindow, historyNumber } from './group-history.js'
 import { renderPromptText } from './prompt-texts.js'
 import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
 import { findWorkspace } from './dsh-workspace.js'
-
-/** 群上文最多往回看 30 分钟 —— 更老的对话塞进 prompt 只会干扰当前话题。 */
-const GROUP_CONTEXT_MAX_AGE_MS = 30 * 60 * 1000
 
 /** 会话标题同步的节流窗口：触发点是"每条要处理的消息"，群里刷屏时不该反复查群名/改标题。 */
 const TITLE_SYNC_THROTTLE_MS = 60 * 1000
@@ -50,6 +47,7 @@ const QUESTION_CUSTOM_REPLY = '请在 QQ 里直接用文字列出可选内容'
  * @param {string} [opts.workspaceId]  已注册的 QQ 工作区 id（由宿主自举后传入；传了就优先用它挂会话）
  * @param {string} opts.agentPreset    会话 preset（空 = 用 DSH 默认）
  * @param {object} opts.state          ChatState（群上文水位用）
+ * @param {Function} [opts.historyConfig] 现读群聊上文设置
  * @param {object} [opts.onebot]       协议端适配器（群上文用；不传则从内核服务上取）
  */
 export function createDshDriver(opts) {
@@ -261,6 +259,7 @@ export function createDshDriver(opts) {
     try {
       await submitPrompt(sessionId, content, submission)
     } catch (e) {
+      if (submission.cancelled?.()) throw e
       let kind = imageCount > 0 ? classifyImageFailure(e) : ''
       if (!kind) throw e
       submission.onImageFallback?.()
@@ -279,13 +278,14 @@ export function createDshDriver(opts) {
             await submitPrompt(sessionId, contentOf(promptText + notice, remaining), submission)
             return true
           } catch (retry) {
+            if (submission.cancelled?.()) throw retry
             kind = classifyImageFailure(retry)
             if (!kind) throw retry
             if (kind !== 'size') break
           }
         }
       }
-      log.warn(`${kind === 'size' ? '图片超出 DSH 限额' : '本会话模型不支持图片'}, 丢图重发纯文本 (${sessionId}): ${e.message}`)
+      log.warn(`${kind === 'size' ? '图片超出 DSH 限额' : '本会话模型不支持图片'}，尝试仅提交文字 (${sessionId})`)
       await submitPrompt(sessionId, [
         { type: 'text', text: promptText + degradeSuffix(kind, imageCount) },
       ], submission)
@@ -392,30 +392,13 @@ export function createDshDriver(opts) {
       const list = await onebot.groupHistory(ev.groupId, count + Math.max(2, ids.size + 1))
       if (!Array.isArray(list) || !list.length) return ''
       ev._scratch ||= {}
-      // 图片使用完整最近窗口，独立于文字增量水位；旧图本轮仍可重新附给模型。
-      ev._scratch['media:historyMessages'] = list.filter((m) => !ids.has(String(m.message_id)))
-        .filter((m) => Date.now() - Number(m.time) * 1000 <= GROUP_CONTEXT_MAX_AGE_MS).slice(-count)
-      let start = 0
-      if (previous != null) {
-        const i = list.findIndex((m) => String(m.message_id) === String(previous))
-        if (i >= 0) start = i + 1
-      }
-      const now = Date.now()
-      const selfId = onebot.selfId
-      const lines = []
-      for (const m of list.slice(start)) {
-        const mid = String(m.message_id)
-        if (ids.has(mid)) continue
-        if (now - Number(m.time) * 1000 > GROUP_CONTEXT_MAX_AGE_MS) continue
-        const who = m.sender?.card || m.sender?.nickname || String(m.sender?.user_id ?? '')
-        const uid = m.sender?.user_id ?? ''
-        // 行格式与"当前消息"的前缀统一成 `[昵称(QQ:号)]: 内容`：不带号时同名/近名的人会串。
-        // extractText 吃三种入参（段数组 / CQ 串 / 带 message 的对象）—— 历史条目两种形态都有。
-        const raw = m.message ?? m.raw_message
-        const txt = clipChars(extractText(raw, selfId).text, 120).trim()
-        if (txt) lines.push(`[${promptSpeakerName(who)}(QQ:${Number(uid) || '?'})]: ${promptMessageBody(txt)}`)
-      }
-      const next = list.at(-1)?.message_id
+      const cfg = opts.historyConfig?.()
+      const { lines, messages, next } = groupHistoryWindow(list, {
+        groupId: ev.groupId, exclude: ids, count, previous, cfg,
+        since: Date.now() - historyNumber(cfg, 'groupContextMinutes') * 60000,
+      })
+      // 图片使用完整最近窗口，独立于文字增量水位。
+      ev._scratch['media:historyMessages'] = messages
       if (state && next != null) ev._scratch.commitGroupContext = () => {
         if (state.lastContextId === previous) state.lastContextId = next
       }
@@ -426,7 +409,7 @@ export function createDshDriver(opts) {
         ev._scratch.proactiveHistory = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex')
       }
       if (!lines.length) return ''
-      return header ? `\n${header}\n${lines.slice(-count).join('\n')}` : `\n${lines.slice(-count).join('\n')}`
+      return '\n' + (header ? header + '\n' : '') + lines.join('\n')
     } catch (e) {
       log.debug(`取群聊上文失败 (${ev.groupId}): ${e.message}`)
       return ''
@@ -443,7 +426,7 @@ export function createDshDriver(opts) {
     return opts.onebot ?? fromService ?? ctx?.qqBotKernel?.onebot
   }
 
-  /** `/status` 与控制台直接读这个；in-process 恒 linked。 */
+  /** 供控制台读取，in-process 恒 linked。 */
   function health() {
     return {
       linked: true,
@@ -654,19 +637,6 @@ export function createDshDriver(opts) {
     inputFns.clear()
   }
 
-  /**
-   * 兼容访问器：commands 的 `/reset`、`/resetall` 会按"驱动可选形态"探测这些。
-   * 契约只登记了 ensureSession / rename / cancel，但"查映射、删映射、枚举所有线"只有驱动知道。
-   */
-  const compat = {
-    sessions,                                                   // chatKey -> sessionId（只读意图；delete 后请调 saveSessions）
-    saveSessions,
-    sessionOf: (chatKey) => sessions.get(chatKey) ?? '',        // 只查不建
-    forget: forgetSession,                                      // 旧名 resetSession 的别名
-    resetSession: forgetSession,
-    listChatKeys: () => [...sessions.keys()],
-  }
-
   return {
     mode: 'in-process',
     applyConfig,
@@ -678,7 +648,13 @@ export function createDshDriver(opts) {
     listSessions,
     readSessionEvents,
     findChatKeyBySession,
+    sessions,
+    saveSessions,
+    sessionOf: chatKey => sessions.get(chatKey) ?? '', // 只查不建
+    listChatKeys: () => [...sessions.keys()],
     forgetSession,
+    forget: forgetSession, // 兼容旧调用方
+    resetSession: forgetSession,
     onTurnStart,
     onTurnEnd,
     onInput(sessionId, fn) {
@@ -692,6 +668,5 @@ export function createDshDriver(opts) {
     syncSessionTitles,
     health,
     close,
-    ...compat,
   }
 }

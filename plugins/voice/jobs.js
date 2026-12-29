@@ -9,6 +9,13 @@ const UNKNOWN_SUBMISSION = '进程在提交远端任务期间退出，PC 是否�
 
 const copy = task => ({ ...task })
 
+// 自主点歌没有用户身份，仅同一段自由时间可以继续管理。门禁复查用的 senderQq 不参与归属判断。
+function ownedBy(task, requesterQq, autonomousEpoch) {
+  return Number(requesterQq) > 0
+    ? Number(task.requesterQq) === Number(requesterQq)
+    : Boolean(autonomousEpoch && task.free && task.requesterQq === 0 && task.turnCtx?.awakeEpoch === autonomousEpoch)
+}
+
 export function createVoiceJobs({ file, run, now = Date.now, onError = () => {}, id = () => 'S' + randomUUID().slice(0, 8).toUpperCase(), historyLimit = 30 } = {}) {
   if (typeof run !== 'function') throw new Error('唱歌后台任务需要 run')
   let tasks = []
@@ -97,6 +104,9 @@ export function createVoiceJobs({ file, run, now = Date.now, onError = () => {},
           else if (task.state !== 'queued') update(task, 'queued')
         } else if (controller.signal.aborted) {
           update(task, 'cancelled', '已取消；PC 端已经接收的计算可能仍会继续')
+        } else if (task.state === 'sending' && error?.code === 'delivery_rejected' && error.deliveryOutcome === 'rejected') {
+          update(task, 'failed', 'QQ 明确拒绝了歌曲投递，未自动重发')
+          reportError(`任务 ${task.id} 失败：${task.reason}`, task)
         } else if (task.state === 'sending') {
           update(task, 'delivery_unknown', `发送已开始但未收到确认；为避免重复发送不自动重试（${error?.message || error}）`)
           reportError(`任务 ${task.id} 投递结果未知：${task.reason}`, task)
@@ -118,7 +128,7 @@ export function createVoiceJobs({ file, run, now = Date.now, onError = () => {},
   function reserve(metadata) {
     if (closed) return { ok: false, reason: '唱歌任务服务正在关闭' }
     const existing = tasks.find(task => ACTIVE.has(task.state) && task.chatKey === String(metadata.chatKey)
-      && Number(task.requesterQq) === Number(metadata.requesterQq))
+      && ownedBy(task, metadata.requesterQq, metadata.free && metadata.turnCtx?.awakeEpoch))
     if (existing) return { ok: false, busy: true, taskId: existing.id,
       reason: `你在这个会话已有唱歌任务 ${existing.id}（${existing.state}）` }
     const task = {
@@ -163,12 +173,12 @@ export function createVoiceJobs({ file, run, now = Date.now, onError = () => {},
     return true
   }
 
-  function cancel(taskId, { chatKey, requesterQq, isMaster = false } = {}) {
+  function cancel(taskId, { chatKey, requesterQq, isMaster = false, autonomousEpoch } = {}) {
     const task = taskId ? tasks.find(item => item.id === String(taskId))
       : [...tasks].reverse().find(item => ACTIVE.has(item.state) && item.chatKey === String(chatKey)
-        && (isMaster || Number(item.requesterQq) === Number(requesterQq)))
+        && ownedBy(item, requesterQq, autonomousEpoch))
     if (!task) return { ok: false, reason: '没有找到可取消的唱歌任务' }
-    if (task.chatKey !== String(chatKey) || (!isMaster && Number(task.requesterQq) !== Number(requesterQq))) {
+    if (task.chatKey !== String(chatKey) || (!isMaster && !ownedBy(task, requesterQq, autonomousEpoch))) {
       return { ok: false, denied: true, reason: '只能取消自己在本会话发起的唱歌任务' }
     }
     if (task.state === 'sending') return { ok: false, tooLate: true, taskId: task.id, reason: '歌曲正在发送，无法确认撤销' }
@@ -180,9 +190,9 @@ export function createVoiceJobs({ file, run, now = Date.now, onError = () => {},
     return { ok: true, taskId: task.id, state: task.state, reason: task.reason }
   }
 
-  function list({ chatKey, requesterQq, isMaster = false } = {}) {
+  function list({ chatKey, requesterQq, isMaster = false, autonomousEpoch } = {}) {
     return tasks.filter(task => task.chatKey === String(chatKey)
-      && (isMaster || Number(task.requesterQq) === Number(requesterQq)))
+      && (isMaster || ownedBy(task, requesterQq, autonomousEpoch)))
       .slice(-10).reverse().map(task => ({ id: task.id, state: task.state, reason: task.reason,
         acceptedAt: task.acceptedAt, updatedAt: task.updatedAt, song: task.query || '' }))
   }

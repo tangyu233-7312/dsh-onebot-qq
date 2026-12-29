@@ -85,10 +85,18 @@ export default {
     const log = bot.log || console
     const ttsOn = () => cfg().ttsEnabled === true
     const singOn = () => cfg().singEnabled === true
-    const requesterOf = turn => Number(turn?.senderQq) > 0
-      ? Number(turn.senderQq) : Number(turn?.voiceRequesterQq) || 0
+    const requesterOf = turn => Number(turn?.senderQq) || 0
     const isMasterQq = qq => Number(qq) > 0 && Number(qq) === Number(bot.core?.adminQq)
     const masterRequest = turn => turn?.isMaster !== false && isMasterQq(requesterOf(turn))
+    function songAccess(turn) {
+      if (!turn?.chatKey || turn.alarmId) return null
+      const requesterQq = requesterOf(turn)
+      if (turn.awakeEpoch && !requesterQq && bot.shared?.freeTime?.active(turn)) {
+        return { chatKey: turn.chatKey, autonomousEpoch: turn.awakeEpoch }
+      }
+      if (!(requesterQq > 0) || !['at', 'private', 'quote', 'keyword', 'followup'].includes(turn.wakeKind)) return null
+      return { chatKey: turn.chatKey, requesterQq, isMaster: masterRequest(turn) }
+    }
     // 路径全部可配；留空时回落「PATH 里的 python」与「<dataDir>/singing-pack」，
     // 不再写死任何一台机器的绝对路径（原版这里硬编码了开发机的 E:/ D:/ 路径）
     //
@@ -311,6 +319,7 @@ export default {
         })
         return { ok: true, seconds: r.seconds, bytes: r.bytes }
       } catch (e) {
+        if (deferredTask) throw e // 保留协议明确拒绝或未确认的原始投递结果
         return { ok: false, reason: `发送失败：${e.message}` }
       } finally {
         fsp.unlink(r.silk).catch(() => {})
@@ -575,10 +584,16 @@ export default {
         } catch (error) { log.warn(`[唱歌] 失败回执未发送：${error.message}`) }
       },
     })
-    if (bot.shared) bot.shared.songJobs = voiceJobs.snapshot
+    const taskView = { list: turn => voiceJobs.list(songAccess(turn) ?? {})
+      .map(({ id, state, updatedAt }) => ({ id, state, at: updatedAt, label: '唱歌' })) }
+    if (bot.shared) {
+      bot.shared.songJobs = voiceJobs.snapshot
+      ;(bot.shared.chatTasks ??= {}).song = taskView
+    }
     bot.onDispose?.(() => {
       voiceJobs.close()
       if (bot.shared?.songJobs === voiceJobs.snapshot) delete bot.shared.songJobs
+      if (bot.shared?.chatTasks?.song === taskView) delete bot.shared.chatTasks.song
     })
 
     // ── 工具 ①：说话 ─────────────────────────────────────────
@@ -677,7 +692,9 @@ export default {
         if (remoteCfg()) {
           const query = String(args?.song ?? '')
           const turnSnapshot = {
-            chatKey: target, sessionId: String(turn.sessionId || ''), senderQq: who,
+            // 无 request_id 的自由行动只保留原消息身份供投递门禁复查，不授予任务管理权。
+            chatKey: target, sessionId: String(turn.sessionId || ''),
+            senderQq: who || (free ? Number(turn.voiceRequesterQq) || 0 : 0),
             isMaster: masterRequest(turn), isGroup: turn.isGroup === true,
             groupId: Number(turn.groupId) || (target.startsWith('group:') ? Number(target.slice(6)) : null),
             subType: String(turn.subType || (target.startsWith('group:') ? 'normal' : 'friend')),
@@ -754,29 +771,24 @@ export default {
     })
 
     bot.registerTool('cancel_song', {
-      description: '取消当前 QQ 会话里的唱歌任务。用户明确说“别唱了 / 不用唱了 / 取消唱歌”时调用；普通用户只能取消自己发起的任务，主人可取消本会话任意人的任务。任务已经开始发送时不能撤回。',
+      description: '仅在本人明确要求停止唱歌时调用。否定、转述、假设或询问不可取消。不确定先问清楚。普通用户只能取消自己的任务，主人可按任务号管理本聊天的任务。自由时间未填 request_id 时只能管理本段自主点歌。发送中不能撤回。',
       parameters: {
         taskId: { type: 'string', description: '可选任务号；留空时取消当前会话中自己最近的进行中任务' },
       },
       async execute(args = {}) {
-        const turn = bot.currentTurn()
-        if (!turn?.chatKey) return { ok: false, reason: '没有可信的当前会话' }
-        return voiceJobs.cancel(args.taskId, {
-          chatKey: turn.chatKey,
-          requesterQq: requesterOf(turn),
-          isMaster: masterRequest(turn),
-        })
+        const access = songAccess(bot.currentTurn())
+        if (!access) return { ok: false, reason: '请先绑定当前聊天中已读取的用户请求' }
+        return voiceJobs.cancel(args.taskId, access)
       },
     })
 
     bot.registerTool('song_jobs', {
-      description: '查看当前 QQ 会话最近的唱歌任务状态。普通用户只看自己的任务，主人可看本会话所有任务。',
+      description: '查看当前 QQ 会话最近的唱歌任务状态。普通用户只看自己的任务，主人可看本会话所有任务。自由时间未填 request_id 时只看本段自主点歌。',
       parameters: {},
       async execute() {
-        const turn = bot.currentTurn()
-        if (!turn?.chatKey) return { ok: false, reason: '没有可信的当前会话' }
-        return { ok: true, tasks: voiceJobs.list({ chatKey: turn.chatKey,
-          requesterQq: requesterOf(turn), isMaster: masterRequest(turn) }) }
+        const access = songAccess(bot.currentTurn())
+        if (!access) return { ok: false, reason: '请先绑定当前聊天中已读取的用户请求' }
+        return { ok: true, tasks: voiceJobs.list(access) }
       },
     })
 
@@ -808,19 +820,7 @@ export default {
       },
     })
 
-    bot.on('before-turn', async ev => {
-      if (!ev.wake || !/(?:别唱了|不用唱了|取消唱歌|停止唱歌|别点歌了)/.test(String(ev.text || ''))) return
-      const result = voiceJobs.cancel(null, { chatKey: ev.chatKey,
-        requesterQq: Number(ev.sender?.qq) || 0, isMaster: ev.sender?.isMaster === true })
-      if (!result.ok && !result.tooLate) return
-      ev.stopped = true
-      ev.stopReason = 'voice:cancel-song-natural'
-      await bot.deliver(ev.chatKey, result.ok
-        ? `好，已取消唱歌任务 ${result.taskId}。${result.reason}`
-        : result.reason, { noForward: true })
-    }, { order: 49 })
-
-    // 随已消费输入绑定请求者，后来的消息准备不能改写正在运行工具的身份。
+    // 仅供自由时间后台歌曲投递时复查原消息门禁。
     bot.on('before-turn', (ev) => {
       ev._scratch.turnExtras = { ...(ev._scratch.turnExtras || {}), voiceRequesterQq: Number(ev.sender?.qq) || 0 }
     })

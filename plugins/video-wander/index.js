@@ -822,17 +822,26 @@ export default {
     // 现在：感想原文进流水账（每轮能看到），这份工具有需要时再翻完整记录 + 当时抽的帧。
     bot.registerTool('watch_read', {
       description: '翻你自己看过哪些 B 站视频：完整感想原文、什么时候看的、链接、保存的平台字幕及当时抽的画面帧（返回可直接看图）。'
+        + '回看当前聊天已读的 QQ 视频或自动解析的 B 站画面时必须填 message_id，仅在上下文缺少画面时使用。'
         + '想回答「我前几天看的那个视频说了什么」「那天画面是什么样的」就调它；'
         + '字幕状态 not_recorded 表示旧记录当时没保存字幕，不能据此认定视频没有字幕轨。'
         + '经历时间线只列观看时间和标题；感想为空不代表没抽帧，是否能看画面以本次图片回执为准。',
       parameters: {
+        message_id: { type: 'string', description: '原视频 QQ 消息号。只回看本聊天同一提问者的近期视频，不查自主观看档案。多人另填本次提问 request_id' },
+        frame: { type: 'integer', description: '聊天视频的第几张采样图，从 1 开始。与 at_sec 二选一' },
+        at_sec: { type: 'number', description: '聊天视频的目标秒，返回最接近的采样画面，须核对实际秒数' },
+        resample: { type: 'boolean', description: '仅当用户明确要求重新抽帧时填 true。普通回看省略，优先复用已读画面' },
         bvid: { type: 'string', description: '想查某一条就填 BV 号；留空 = 看最近的几条' },
         query: { type: 'string', description: '可选：标题关键词' },
         days: { type: 'string', description: '可选：只查最近几天；不填就查控制台设置的保留期内全部记录' },
         offset: { type: 'string', description: '可选：跳过几条结果，用于继续翻页，默认 0' },
         frames: { type: 'string', description: '要不要连画面一起看：1/true = 带上帧（默认带），0/false = 只看文字' },
       },
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
+        if (['message_id', 'frame', 'at_sec', 'resample'].some(key => Object.hasOwn(args, key))) {
+          if (!bot.shared?.readChatVideo) return { ok: false, reason: '本聊天未启用视频画面追问' }
+          return bot.shared.readChatVideo(args, exec)
+        }
         const wantBvid = String(args.bvid || '').trim()
         const days = Math.min(keepDays(), Math.max(1, Math.round(Number(args.days) || keepDays())))
         const query = String(args.query || '').trim().toLowerCase()

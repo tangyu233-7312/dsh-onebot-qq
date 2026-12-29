@@ -233,25 +233,48 @@ test('imagegen 参考图白名单：白名单外的本地图在请求上游前�
 })
 
 test('后台生图立即返回并保持忙碌锁，只有原聊天和有效请求可以收图', async t => {
-  for (const action of ['完成', '取消', '重置']) await t.test(action, async st => {
+  for (const action of ['完成', '取消', '重置', '多人的归属']) await t.test(action, async st => {
     const h = await bootImagegen(st, { credentials: { gptImage: { baseUrl: 'https://example.invalid/v1', apiKey: 'REPLACE_ME', model: 'test' } } })
     const pending = Promise.withResolvers()
     const calls = installFetchMock(st, () => pending.promise)
-    await emitRaw(h.kernel, groupAtEvent({ text: '请画一朵花', messageId: 818 }))
+    await emitRaw(h.kernel, groupAtEvent({ text: '请画一朵花', messageId: 818, userId: action === '多人的归属' ? 345678 : undefined }))
     const request = await waitFor(() => h.ctx._prompts[0])
     const session = { id: request.sessionId }
     h.ctx.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
     h.ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: request.requestId } } })
     const target = `group:${GROUP_ID}`
-    const draw = () => h.ctx.dispatchTool('mcp__qq__generate_image', { prompt: '一朵花', target, background: true }, { agent: { session } })
-    const result = await draw()
+    const call = (name, args) => h.ctx.dispatchTool('mcp__qq__' + name, args, { agent: { session } })
+    const draw = request_id => call('generate_image', { prompt: '一朵花', target, background: true, ...(request_id && { request_id }) })
+    if (action === '多人的归属') {
+      await emitRaw(h.kernel, groupAtEvent({ text: '刚才谁说要画花', messageId: 825 }))
+      const extra = await waitFor(() => h.ctx._prompts[1])
+      h.ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: extra.requestId } } })
+      await assert.rejects(draw(), /request_id/)
+    }
+    const owner = action === '多人的归属' ? '818' : undefined
+    const result = await draw(owner)
     assert.equal(result.accepted, true)
-    assert.equal((await draw()).busy, true)
+    assert.equal((await draw(owner)).busy, true)
     await waitFor(() => calls.length === 1)
     const status = () => h.kernel.shared.drawJobs()[0].state
     await emitRaw(h.kernel, groupAtEvent({ userId: 345678, text: `/cancel_draw ${result.taskId}`, messageId: 819 }))
     assert.equal(status(), '进行中')
-    if (action === '取消') await emitRaw(h.kernel, groupAtEvent({ text: '不用画了', messageId: 820 }))
+    assert.match(result.qqDelivery, /后台已受理/)
+    if (action === '多人的归属') {
+      await assert.rejects(call('chat_tasks', {}), /request_id/)
+      assert.equal((await call('chat_tasks', { request_id: owner })).tasks[0].id, result.taskId)
+      assert.equal((await call('cancel_media_task', { kind: 'draw', request_id: '825' })).ok, false)
+      assert.equal((await call('cancel_media_task', { kind: 'draw', request_id: owner })).ok, true)
+    }
+    if (action === '取消') {
+      const progress = await h.ctx.dispatchTool('mcp__qq__chat_tasks', {}, { agent: { session } })
+      assert.equal(progress.tasks[0].id, result.taskId)
+      await emitRaw(h.kernel, groupAtEvent({ text: '不用画了', messageId: 820 }))
+      assert.equal(status(), '进行中')
+      const cancel = await h.ctx.dispatchTool('mcp__qq__cancel_media_task',
+        { kind: 'draw', taskId: result.taskId }, { agent: { session } })
+      assert.equal(cancel.ok, true)
+    }
     if (action === '重置') h.kernel.dsh.sessions.delete(target)
     pending.resolve(jsonResponse({ data: [{ b64_json: PNG_B64 }] }))
     await waitFor(() => !['进行中', '发送中'].includes(status()))

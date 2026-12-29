@@ -90,7 +90,7 @@ test('群记忆可只保留工具读写或关闭，控制台预览和整理遵�
   await set('off')
   for (const name of ['remember', 'memory_status', 'recall_memory']) assert.equal((await tool(name, memory)).ok, false)
   assert.equal((await kernel.shared.longMemory.organize({ scope: chat })).code, 'out_of_scope')
-  await emitRaw(kernel, groupAtEvent({ messageId: 501, text: '/memory list' }))
+  await emitRaw(kernel, groupAtEvent({ messageId: 501, text: '/memory status' }))
   assert.match(JSON.stringify(h.sent.at(-1)), /本群已关闭长期记忆/)
   await set('inherit')
   assert.match(await ask(502), /书架顶层/)

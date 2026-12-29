@@ -44,6 +44,33 @@ test('转发图保留原地址、发送者和条目归属，内联内容不调�
   assert.match(m.text, /群友A\(QQ:10001\).*RGVEDA/)
   assert.equal(m.images[0].url, 'https://example.com/image.png')
   assert.deepEqual(m.images[0]._forwardLabels, ['消息101/转发1/第1条/图1'])
+  const mixed = await collectForwardMaterial([card([entry(img(''), img())])])
+  assert.equal(mixed.stats.missingImages, 1)
+  assert.match(mixed.images[0]._forwardLabels[0], /图2$/)
+})
+
+test('转发反查共用秒级等待，关闭图像和追问不丢内联文字', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const config = { forwardImages: 0, forwardResolveSec: 2, forwardFollowUpMin: 0, forwardItemChars: 3 }
+  const bot = onebot({ getForwardMsg: () => new Promise(() => {}) })
+  let done = false
+  const result = collectForwardMaterial([{ id: 'missing' }, card([entry(txt('长文字内容'), img())])],
+    { onebot: bot, config }).then(value => { done = true; return value })
+  t.mock.timers.tick(1999)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(done, false)
+  t.mock.timers.tick(1)
+  const material = await result
+  assert.equal(material.stats.unavailable, 1)
+  assert.equal(material.images.length, 0)
+  assert.equal(material.stats.omittedImages, 1)
+  assert.match(material.text, /长文/)
+  assert.doesNotMatch(material.text, /内容/)
+  const state = new ChatState()
+  const raw = event()
+  raw._scratch.forwards = [card([entry(img())])]
+  await appendForwardContext(raw, { state, onebot: bot, config })
+  assert.equal(await appendForwardContext(event({ text: '上面那个转发里呢' }), { state, onebot: bot }), null)
 })
 
 test('只有 id 时通过 get_forward_msg 回退，文字和图片都被保留', async () => {
@@ -226,4 +253,10 @@ test('集成：引用合并转发→实际内核上下文→mock 模型输入包
   await emitRaw(h.kernel, groupAtEvent({ replyTo: 99, text: '请看转发图片', messageId: 103 }))
   await waitFor(() => h.ctx._prompts.length === 2)
   assert.ok(h.ctx._prompts[1].content.some((c) => c.type === 'image' && c.data === PNG.toString('base64')))
+  assert.equal((await h.kernel.handleAdminRpc('set', { key: 'media-context.forwardImages', value: 0 })).ok, true)
+  await emitRaw(h.kernel, groupAtEvent({ replyTo: 99, text: '这次只看文字', messageId: 104 }))
+  await waitFor(() => h.ctx._prompts.length === 3)
+  const textOnly = h.ctx._prompts[2].content
+  assert.match(textOnly[0].text, /RGVEDA/)
+  assert.ok(!textOnly.some(c => c.type === 'image' && c.name?.startsWith('qq-forward:')))
 })

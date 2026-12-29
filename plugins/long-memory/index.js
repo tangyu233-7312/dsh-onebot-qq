@@ -3,6 +3,7 @@ import path from 'node:path'
 import { resolveDataPath } from '../../platform/paths.js'
 import { createStore } from './store.js'
 import { createCorrections } from './corrections.js'
+import { createPrivateRecall } from './private-recall.js'
 import { pendingConflicts } from './conflicts.js'
 import { memoryDeadline, resolveDeadlines } from './deadlines.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
@@ -165,7 +166,32 @@ export default {
     recallContextLines: {
       type: 'int', default: 3, min: 0, max: 20, step: 1, unit: '行', group: '记忆', section: '检索',
       label: '检索时额外参考几行上文',
-      hint: '除了本轮这句话，再从群聊上文里取几行一起当查询词（0 = 只看本轮这句）。',
+      hint: '群聊参考最近几行上文。主人普通私聊追问若本句没找到相关记忆，再参考已读的最近几条输入。0 不参考前文。',
+    },
+    correctionConfirmSeconds: {
+      type: 'int', default: 120, min: 1, max: 3600, unit: '秒', group: '记忆', section: '检索',
+      label: '记忆更正确认时限',
+      hint: '从生成更正预览开始计时。超时后原确认码失效，需要发起新的预览。',
+    },
+    privateRecallMinutes: {
+      type: 'int', default: 10, min: 0, max: 1440, step: 1, unit: '分钟', group: '记忆', section: '检索',
+      label: '主人私聊前文有效期',
+      hint: '只在当前会话内存中参考主人已读输入。0 停用私聊前文和连续去重，不影响明确引用。',
+    },
+    privateRecallChars: {
+      type: 'int', default: 240, min: 1, max: 2000, step: 1, unit: '字', group: '记忆', section: '检索',
+      label: '私聊检索每条线索字数',
+      hint: '每条前文或已核实的引用最多取多少字做本地检索，不截断发给模型的原消息。',
+    },
+    privateRecallDedup: {
+      type: 'int', default: 3, min: 0, max: 20, step: 1, unit: '条', group: '记忆', section: '检索',
+      label: '主人私聊记忆去重条数',
+      hint: '最近几条已读输入中已出现的同版记忆不重复注入。压缩成功后可重新召回。0 不跨条去重。',
+    },
+    privateRecallQuote: {
+      type: 'bool', default: true, group: '记忆', section: '检索',
+      label: '主人私聊参考引用原文',
+      hint: '本句未命中时可用已核实的同一私聊引用辅助检索。仅作为查找线索，不算主人重提。',
     },
     episodeDays: {
       type: 'int', default: 3, min: 1, max: 30, step: 1, unit: '天', group: '记忆', section: '遗忘',
@@ -232,6 +258,7 @@ export default {
     // ── 作用域 / 隔离 ───────────────────────────────────────────────────
     const groupMode = key => key?.startsWith('group:') ? bot.groupBehavior?.(key.slice(6))?.memory : undefined
     const autoAllowed = key => on() && scopeAllowed(key) && groupMode(key) !== 'manual'
+    const privateRecall = createPrivateRecall(bot, autoAllowed)
 
     /** 群覆盖只能收紧存储范围，不向群开放全局未允许的记忆。 */
     function scopeAllowed(chatKey) {
@@ -283,9 +310,9 @@ export default {
 
     /**
      * 检索：只在本作用域里找（先过滤再打分 —— 隔离靠结构，不靠提示词）。
-     * @returns {{hits:Array, block:string}}
+     * @returns {{hits:Array, block:string, included:Array}}
      */
-    function recall(chatKey, { text = '', topK = null, shown, currentOnly = false } = {}) {
+    function recall(chatKey, { text = '', topK = null, shown, currentOnly = false, context } = {}) {
       const cfg = cfgOf()
       if (!scopeAllowed(chatKey)) return { hits: [], block: '', included: [] }
       const now = Date.now()
@@ -293,9 +320,15 @@ export default {
       const o = { ...decayOpts(now), scope: chatKey, text, currentOnly, topK: topK || num(cfg.topK, 5, 1, 20) }
       const rows = resolveDeadlines(store.all().filter(m => m.scope === chatKey), bot.shared.alarms)
       const conflicts = pendingConflicts(rows.filter(m => !validity(m, o).history))
-      const hits = rankMemories(currentOnly ? rows.filter(m => !conflicts.has(m.id)) : rows, o)
+      const candidates = currentOnly ? rows.filter(m => !conflicts.has(m.id)) : rows
+      let hits = rankMemories(candidates, o)
+      if (!hits.length && context?.fallback) hits = rankMemories(candidates, { ...o, text: context.fallback })
       for (const hit of hits) if (conflicts.has(hit.memory.id)) hit.needsConfirmation = true
-      const picked = hits.map((h) => h.memory).filter(memory => !(shown instanceof Map) || shown.get(memory.id) !== memoryVersion(memory))
+      const picked = hits.map(h => h.memory).filter(memory => {
+        if (!shown && !context?.shown) return true
+        const version = memoryVersion(memory)
+        return shown?.get(memory.id) !== version && context?.shown?.get(memory.id) !== version
+      })
       return { hits, ...buildInjection(picked, { ...o, maxChars: num(cfg.injectMaxChars, 600, 80, 4000),
         // 记忆块抬头（控制台「提示词 → 长期记忆」可改）：传空串 = 不要抬头，别偷偷补默认值
         header: bot.prompt('memory.header') }) }
@@ -304,7 +337,7 @@ export default {
     // Recall timestamps and counters are bookkeeping, not a new version of the memory content.
     function memoryVersion(memory) {
       return JSON.stringify([memory.text, memory.memoryType, memory.state, memory.dueAt,
-        memory.tags, memory.entities, memory.relatedIds, memory.updatedAt, memory.forgottenAt])
+        memory.tags, memory.entities, memory.relatedIds, memory.updatedAt, memory.forgottenAt, memory.restoredAt, memory.viewState])
     }
 
     const recentRecalls = []
@@ -371,9 +404,7 @@ export default {
     // ── 每轮注入（核心）─────────────────────────────────────────────────
     bot.on('before-turn', (ev) => {
       try {
-        if (!on()) return
-        if (!ev || !ev.wake) return
-        if (ev.wake.kind === 'welcome') return
+        if (!ev?.wake || ev.wake.kind === 'welcome') return
         const chatKey = String(ev.chatKey || '')
         if (!autoAllowed(chatKey)) return
         if (ev._scratch && ev._scratch['long-memory:injected']) return
@@ -387,12 +418,13 @@ export default {
         if (cfg.injectEnabled === false || ev.wake.kind === 'alarm') return
         // 私聊主动轮没有新消息。空查询按新鲜度取前几条，会反复把同一段旧事塞进会话。
         if (ev.wake.kind === 'proactive' && (!ev.isGroup || ev.wake.reason === 'silence')) return
-        if (ev.wake.kind !== 'proactive' && !hasTopic(ev.text)) return
         const lines = num(cfg.recallContextLines, 3, 0, 20)
+        const context = privateRecall.prepare(ev, lines)
+        if (ev.wake.kind !== 'proactive' && !hasTopic(ev.text)) return
         const hist = String(ev.historyBlock || '')
         const tail = lines > 0 ? hist.split('\n').slice(-lines - 1).join('\n') : ''
         const shown = delta?.shown ?? ev._scratch.contextBatch?.recallShown
-        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, shown, currentOnly: true })
+        const { hits, block, included } = recall(chatKey, { text: `${ev.text || ''}\n${tail}`, shown, currentOnly: true, context })
         if (!block) return
         ev.hint.push(block)
         ev._scratch.memoryCount = included.length
@@ -405,8 +437,10 @@ export default {
         } else {
           // 普通轮只在宿主实际消费时记账。入队后被取消、跳过、改掉的旧版本都不续期。
           const versions = included.map(m => [m.id, memoryVersion(m)])
-          ;(ev._scratch.onConsumed ||= []).push(() => {
-            if (!autoAllowed(chatKey)) return
+          if (context?.shown) context.versions = versions
+          ;(ev._scratch.onConsumed ||= []).push(sessionId => {
+            if (!autoAllowed(chatKey) || cfgOf().injectEnabled === false) return
+            if (sessionId && sessionId !== bot.dsh?.sessionOf?.(chatKey)) return
             const rows = resolveDeadlines(versions.map(([id]) => store.get(id)).filter(Boolean), bot.shared.alarms)
             const expected = new Map(versions)
             const valid = rows.filter(m => m.scope === chatKey && !m.forgottenAt && memoryVersion(m) === expected.get(m.id))
@@ -532,23 +566,22 @@ export default {
     })
 
     // ── 主人命令 ────────────────────────────────────────────────────────
-    const correct = createCorrections({ bot, store, allowed: key => on() && scopeAllowed(key) })
+    const clearCorrections = createCorrections({ bot, store, allowed: key => on() && scopeAllowed(key) })
     bot.registerCommand('memory', {
       permission: 'master',
-      description: '长期记忆：/memory status | list [N] | forget <id> | restore <id> | organize（群内只管理本群；全局管理请主人私聊）',
+      description: '长期记忆：/memory status 查看状态，/memory organize 仅主人私聊可整理并写库',
       async handler(ev, argv = []) {
         ev.stopped = true
         ev.stopReason = 'long-memory:command'
         const sub = String(argv[0] || 'status').toLowerCase()
         const send = (t) => bot.deliver(ev.chatKey, t)
-        if (ev.sender?.isMaster !== true || String(ev.sender.qq) !== adminQq()) return send('这个命令只有主人能用')
+        const owner = adminQq()
+        if (!/^\d+$/.test(owner) || ev.sender?.isMaster !== true || String(ev.sender.qq) !== owner) return send('这个命令只有主人能用')
         if (groupMode(ev.chatKey) === 'off') return send('本群已关闭长期记忆')
-        if (['correct', 'confirm', 'cancel'].includes(sub)) return correct(ev, sub, argv.slice(1))
-        const globalAdmin = ev.sender?.isMaster === true && /^\d+$/.test(adminQq()) && ev.chatKey === `private:${adminQq()}`
-        const visibleRows = () => store.all().filter(m => globalAdmin || m.scope === ev.chatKey)
+        const globalAdmin = ev.chatKey === `private:${owner}`
         try {
           if (sub === 'status') {
-            const all = visibleRows()
+            const all = store.all().filter(m => globalAdmin || m.scope === ev.chatKey)
             const alive = all.filter((m) => !Number(m.forgottenAt)).length
             const st = store.statsOrganize()
             const n = normalizeLlmConfig(llmConfigOf(cfgOf())) // 与状态灯同一个取值入口，别再各读各的
@@ -557,38 +590,28 @@ export default {
               st.lastOrganizeAt ? agoText(st.lastOrganizeAt) : '还没跑过'}${globalAdmin && st.lastError ? `｜上次失败：${st.lastError.slice(0, 60)}` : ''}`)
             return
           }
-          if (sub === 'list') {
-            const n = num(argv[1], 10, 1, 50)
-            const rows = visibleRows().filter((m) => !Number(m.forgottenAt)).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).slice(0, n)
-            if (!rows.length) { await send('还没有记忆。'); return }
-            await send(rows.map((m) => `${m.id} [${agoText(m.createdAt)}｜${Number(m.importance || 0).toFixed(2)}] ${m.text}`).join('\n'))
-            return
-          }
-          if (sub === 'forget' || sub === 'restore') {
-            const id = String(argv[1] || '').trim()
-            if (!id) { await send(`用法：/memory ${sub} <id>（id 用 /memory list 看）`); return }
-            const row = store.get(id)
-            if (!globalAdmin && row?.scope !== ev.chatKey) { await send('当前会话没有这条记忆的管理权限；跨会话管理请在主人私聊操作。'); return }
-            const ok = sub === 'forget' ? store.forget(id, '主人手动') : store.restore(id)
-            await send(ok ? `已${sub === 'forget' ? '忘掉' : '恢复'} ${id}` : `没找到 ${id}`)
-            return
-          }
-          if (sub === 'organize') {
+          if (sub === 'organize' && argv.length === 1) {
             if (!globalAdmin) { await send('全局记忆整理请在主人私聊执行。'); return }
             await send('开始整理…（跑完我再说一句）')
             const r = await organizer.run({ force: true, reason: 'manual' })
             await send(`整理完成：${r.scopes} 个会话，新增 ${r.added} 条${r.failed.length ? `，失败 ${r.failed.length}` : ''}`)
             return
           }
-          await send('用法：/memory status | list [N] | correct <id> 新正文 | confirm <确认码> | cancel <确认码> | forget <id> | restore <id> | organize')
-        } catch (e) {
-          await send(`记忆命令出错：${e.message}`)
+          await send('可用 /memory status 查看状态，主人私聊可用 /memory organize 整理。编辑和遗忘请到控制台「记忆」。')
+        } catch {
+          log.warn?.('[长期记忆] 命令执行失败，请核对整理状态或消息回执')
+          await send('记忆操作未能确认，请到控制台「记忆」核对。')
         }
       },
     })
 
     // ── 给控制台用的能力（`bot.shared.longMemory`；与旧插件的 shared 槽完全无关）──
     bot.shared.longMemory = {
+      clearContext(chatKey) {
+        privateRecall.clearContext(chatKey)
+        clearCorrections(chatKey)
+      },
+      onCompacted: privateRecall.onCompacted,
       running: organizer.isRunning,
       // 空间仅使用当前群允许自动召回的内容，不让旧事件日志绕开权限、修订或期限。
       publicGroupRows() {

@@ -104,9 +104,19 @@ test('未到 turn/start 就失败：不留下永久锚', async (t) => {
   const h = await boot(t)
   h.kernel.onebot.msgById = h.kernel.onebot.msgById || (async () => null)
   // 让 prompt 直接失败（非 session-gone），这一轮不会发生
-  h.ctx.setPromptHandler(async () => { throw new Error('boom') })
+  h.ctx.setPromptHandler(async () => { throw new Error('上游内部信息 [AT:qq=10002]') })
   await emitRaw(h.kernel, groupAtEvent({ text: '失败', messageId: 2001 }))
   await waitFor(() => h.sent.length >= 1, { label: '错误兜底出站' })
+  assert.match(h.sent[0].wire, /稍后再试/)
+  assert.doesNotMatch(h.sent[0].wire, /上游内部信息|10002|CQ:at/)
+  const key = 'outbound.submissionFailureText'
+  for (const [index, value] of ['暂时没接住', ''].entries()) {
+    assert.equal((await h.kernel.handleAdminRpc('set', { key, value })).ok, true)
+    await emitRaw(h.kernel, groupAtEvent({ text: '重试一下', messageId: 2002 + index }))
+    assert.equal(h.sent.length, 2)
+    assert.equal(h.sent[1].wire, '暂时没接住')
+    assert.equal(h.ctx._prompts.length, index + 2)
+  }
   const q = h.kernel.state.get(`group:${GROUP_ID}`).turnQueue
   assert.equal(q.length, 0, '失败的轮次不应留下锚')
   assert.equal(h.kernel.pendingTurns.size, 0, '失败的轮次不应留在待启动队列')

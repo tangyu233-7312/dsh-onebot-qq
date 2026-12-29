@@ -8,8 +8,36 @@ export const sourceSnapshots = events => events.map(event => ({ messageId: event
       awakeRecallShown: event._scratch?.turnExtras?.awakeRecallShown,
       awakeRecallReinforced: event._scratch?.turnExtras?.awakeRecallReinforced } } }))
 
-export function createBatchSubmitter({ state, getAwake, replyTrace, conversation, pipeline, appendHistory, runTurn }) {
-  return events => state.serialize(events[0].chatKey, async () => {
+export function createBatchSubmitter({ state, getAwake, replyTrace, conversation, pacing, pipeline, appendHistory, runTurn }) {
+  // 只持有已唤醒、还未提交的批次。排在同会话串行队列里的下一批也能取消。
+  const preparing = new Set()
+  const skip = item => replyTrace.mark([item._scratch.traceId], 'skipped', 'skipped')
+  function cancelPending(chat) {
+    // 引用反查早于唤醒，图片降级晚于首次提交。只在取消时更新会话标记。
+    for (const key of chat == null ? state.keys() : [chat]) {
+      const line = state.get(key)
+      line.replyEpoch = (line.replyEpoch ?? 0) + 1
+    }
+    const waiting = pacing.takePending(chat).concat(conversation.takePending(chat))
+    for (const batch of preparing) {
+      if (chat != null && batch[0].chatKey !== chat) continue
+      preparing.delete(batch)
+      waiting.push(...batch)
+    }
+    for (const item of waiting) {
+      item.stopped = true
+      skip(item)
+    }
+    return waiting.length
+  }
+
+  function submit(events) {
+    preparing.add(events)
+    return state.serialize(events[0].chatKey, () => prepare(events)).finally(() => preparing.delete(events))
+  }
+
+  async function prepare(events) {
+    if (!preparing.has(events)) return
     const awake = getAwake()
     if (awake?.isActive(events[0].chatKey)) {
       for (const event of events) if (!event.stopped) {
@@ -19,9 +47,8 @@ export function createBatchSubmitter({ state, getAwake, replyTrace, conversation
       return
     }
     replyTrace.mark(events.map(event => event._scratch.traceId), 'preparing', 'preparing')
-    const current = item => item.wake.kind !== 'followup' || conversation.current(item)
+    const current = item => !item.stopped && (item.wake.kind !== 'followup' || conversation.current(item))
     const candidates = events.filter(current)
-    const skip = item => replyTrace.mark([item._scratch.traceId], 'skipped', 'skipped')
     const prepared = []
     const contextBatch = candidates.length > 1
       ? { events: candidates, quotes: new Map(), recallShown: new Map(), snapshot: { ...candidates[0], _scratch: {} } } : null
@@ -32,19 +59,23 @@ export function createBatchSubmitter({ state, getAwake, replyTrace, conversation
       if (!current(item)) continue
       if (contextBatch) item._scratch.contextBatch = contextBatch
       try { await pipeline.prepare(item) } finally { delete item._scratch.contextBatch }
-      if (!item.stopped && current(item)) prepared.push(item)
+      if (current(item)) prepared.push(item)
     }
-    for (const item of events) if (!prepared.includes(item)) skip(item)
+    if (events.length !== prepared.length) {
+      const kept = new Set(prepared)
+      for (const item of events) if (!kept.has(item)) skip(item)
+    }
     if (!prepared.length) return
     // Reset/reload may occur while preparing a later item.
     if (prepared.some(item => !current(item))) { prepared.forEach(skip); return }
     const base = prepared.at(-1)
     const images = collectBatchImages(prepared)
-    if (contextBatch) {
+    if (contextBatch && base.isGroup) {
       const scratch = contextBatch.snapshot._scratch
       const stillIncluded = prepared.length === candidates.length
       if (stillIncluded) base._scratch.commitGroupContext = scratch.commitGroupContext
       const media = { ...base, imageParts: [...images], imagePaths: [], hint: [], _scratch: {
+        mediaFollowup: prepared.every(item => item._scratch.mediaFollowup),
         'media:historyMessages': scratch['media:historyMessages'],
         'media:excludedMessages': new Set(candidates.map(item => String(item.messageId))),
         'media:currentHashes': new Set(prepared.flatMap(item => [...(item._scratch['media:currentHashes'] || [])])),
@@ -70,6 +101,12 @@ export function createBatchSubmitter({ state, getAwake, replyTrace, conversation
     }
     base.turnCtx = createTurnContext(base)
     replyTrace.mark(prepared.map(item => item._scratch.traceId), 'prepared', 'prepared')
-    await runTurn(base)
-  })
+    const line = state.get(base.chatKey)
+    const epoch = line.replyEpoch
+    await runTurn(base, {
+      onSubmitting: () => preparing.delete(events),
+      cancelled: () => base.stopped || line.replyEpoch !== epoch,
+    })
+  }
+  return { submit, cancelPending }
 }

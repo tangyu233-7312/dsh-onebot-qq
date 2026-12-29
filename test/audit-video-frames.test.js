@@ -8,6 +8,92 @@ import { renderPromptText } from '../kernel/prompt-texts.js'
 import videoRead from '../plugins/video-read/index.js'
 import videoLink from '../plugins/video-link-read/index.js'
 
+function reviewFixture(t, plugin) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'video-review-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const frames = ['a', 'copy', 'large', 'b'].map((name, sec) => {
+    const file = path.join(root, name + '.jpg')
+    fs.writeFileSync(file, name === 'large' ? Buffer.alloc(2 * 1024 * 1024 + 1) : Buffer.from([255, 216, name === 'b' ? 2 : 1]))
+    return { path: file, sec }
+  })
+  const offers = [], requests = [], hooks = {}
+  const shared = {
+    offerVideoSamples: (_ev, input) => offers.push(input),
+    sidecarFetch: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) })
+      return Response.json({ ok: true, frames, durationSec: 4 })
+    },
+  }
+  const cfg = Object.fromEntries(Object.entries(plugin.configSchema).map(([key, field]) => [key, field.default]))
+  Object.assign(cfg, { sidecarUrl: 'http://fixture.invalid', extras: false })
+  const onebot = { selfId: 900 }
+  const ev = () => ({ chatKey: 'group:20', groupId: 20, isGroup: true, sender: { qq: 100 }, messageId: 40,
+    wake: { kind: 'at' }, _scratch: {}, rawSegments: [], imageParts: [], hint: [] })
+  plugin.setup({ cfg, onebot, shared, prompt: renderPromptText, state: new Map([['group:20', {}]]),
+    log: { info() {}, warn() {}, debug() {} }, on: (stage, fn) => { hooks[stage] = fn } })
+  return { hooks, ev, onebot, offers, requests, shared, cfg, frames }
+}
+
+test('视频追问登记原素材消息号与原作者，普通文件获准首读也不能回看', async t => {
+  const { hooks, ev, onebot, offers, shared, frames } = reviewFixture(t, videoRead)
+  const rawSegments = [{ type: 'video', data: { url: 'https://multimedia.nt.qq.com.cn/a.mp4' } }]
+  await hooks['passive-tap']({ ...ev(), messageId: -37, rawSegments, wake: null })
+  const question = ev()
+  await hooks['passive-tap'](question)
+  await hooks['before-turn'](question)
+  const quote = id => ({ ...ev(), replyToId: id, mentionedSelf: true, rawSegments: [{ type: 'at', data: { qq: '900' } }] })
+  const original = id => ({ message_type: 'group', group_id: 20, sender: { user_id: 101 },
+    message: id === 38 ? rawSegments : [{ type: 'file', data: { file: 'a.mp4', url: rawSegments[0].data.url } }] })
+  onebot.msgById = original
+  await hooks['before-turn'](quote(38))
+  const file = quote(39)
+  await hooks['before-turn'](file)
+  assert.equal(file.imageParts.length, 2)
+  assert.deepEqual(offers.map(r => [r.kind, r.messageId, r.author]), [['native', -37, 100], ['native', 38, 101]])
+  assert.deepEqual(offers[0].samples.map(r => [r.path, r.sampleSecs]), [[frames[0].path, [0, 1]], [frames[3].path, [3]]])
+  assert.ok(question.imageParts.every(p => !('path' in p) && p.sourceMessageId === -37))
+  assert.ok((await shared.videoReaders.native.read(ev(), original(39))).error)
+})
+
+for (const [kind, plugin] of [['native', videoRead], ['link', videoLink]]) {
+  test('视频重抽遵守来源、热改设置、取消和观看额度 ' + kind, async t => {
+    const { hooks, ev, cfg, shared, requests, offers } = reviewFixture(t, plugin)
+    const url = kind === 'native' ? 'https://multimedia.nt.qq.com.cn/v.mp4' : 'https://b23.tv/a'
+    const message = kind === 'native' ? [{ type: 'video', data: { url } }]
+      : [{ type: 'json', data: { data: JSON.stringify({ meta: { news: { jumpUrl: url } } }) } }]
+    const current = { ...ev(), rawSegments: message }
+    await hooks['passive-tap']?.(current)
+    await hooks['before-turn'](current)
+    const reader = shared.videoReaders[kind]
+    const reread = (raw = message, signal) => reader.read(ev(), { message: raw }, signal)
+    assert.equal(offers[0].kind, kind)
+    assert.ok(current.imageParts.every(p => !('path' in p) && p.sourceMessageId === current.messageId))
+    assert.deepEqual(offers[0].samples.map(r => r.sec), kind === 'native' ? [0, 3] : [0, 1, 3])
+    assert.ok((await reread(kind === 'native'
+      ? [{ type: 'video', data: { url: 'https://qq.com.invalid/v.mp4' } }]
+      : 'https://bilibili.com.invalid/video/BV1xx411c7mD')).error)
+    assert.ok((await reread(message, AbortSignal.abort())).error)
+    if (kind === 'link') {
+      cfg.allowBvOnly = false
+      assert.ok((await reread('BV1xx411c7mD')).error)
+      cfg.extras = true
+    }
+    cfg.enabled = false
+    assert.equal(reader.enabled(), false)
+    assert.ok((await reread()).error)
+    assert.equal(requests.length, 1)
+    Object.assign(cfg, { enabled: true, frames: 5, maxSeconds: 123, perUserHour: 2 })
+    const result = await reread()
+    assert.deepEqual(result, { samples: offers[0].samples, duration: 4 })
+    assert.deepEqual(requests.map(r => r.body.url), [url, url])
+    assert.equal(requests[1].body.frames, 5)
+    assert.equal(requests[1].body.maxSeconds, 123)
+    assert.match((await reread()).error, /额度/)
+    assert.equal(requests.length, 2)
+    assert.equal(offers.length, 1)
+  })
+}
+
 test('HTTP /read 根据实际时长选帧数，遵守阈值和硬上限', async t => {
   const s = await startSidecar(t)
   const rule = { frames: 8, framesLong: 11, framesSplitSec: 600 }

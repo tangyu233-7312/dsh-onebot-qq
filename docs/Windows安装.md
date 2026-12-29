@@ -159,7 +159,7 @@ dsh web
 
 1. 协议端在线、QQ 已登录；控制台「测试 OneBot 连接」返回 ok（按钮名已是「OneBot」），或日志出现 `[onebot-qq:onebot] OneBot WS 已连接`；
 2. 私聊「ping」→ 有回复；群里 @ 机器人「ping」→ 有回复；
-3. `/status`（仅主人）→ 有回执；发一张本地图（`a.png` 放进 `<dataDir>\workspace\` 后说「发一下 a.png」）→ QQ 收到图；
+3. `/help`→ 有回执；发一张本地图（`a.png` 放进 `<dataDir>\workspace\` 后说「发一下 a.png」）→ QQ 收到图；
 4. 重启 `dsh web` 后再发一条 → 仍是同一个 DSH 会话；异常走控制台「运维 → 🩺 一键诊断」，报告在 `<dataDir>\reports\`。
 
 > 验收四步的完整口径（服务/连接证据/真实请求/能力抽检）见 [安装与卸载 §五](安装与卸载.md#五验收)。

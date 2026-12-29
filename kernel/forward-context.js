@@ -1,13 +1,20 @@
 /** 合并转发的文字、图片及短期来源索引；仅在真人唤醒的轮次读取。 */
-import { extractText, clipChars } from './format.js'
+import { extractText, clipChars, promptSpeakerName, promptMessageBody } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 import { loadQuotedMessage } from './quoted-message.js'
+import { imageSlots } from './media-cache.js'
+import { mediaValue } from './media-settings.js'
 
-const FORWARD_LIMITS = Object.freeze({
-  maxCards: 2, maxItems: 30, perItemChars: 80, totalChars: 2000,
-  maxDepth: 2, maxImages: 6, maxRequests: 4, resolveMs: 30000,
-  recentMs: 5 * 60_000, recentUsers: 20,
-})
+function forwardLimits(config, overrides) {
+  const value = key => mediaValue(config, key)
+  return {
+    maxCards: value('forwardMaxCards'), maxItems: value('forwardMaxItems'),
+    perItemChars: value('forwardItemChars'), totalChars: value('forwardTotalChars'),
+    maxDepth: value('forwardDepth'), maxImages: value('forwardImages'),
+    maxRequests: value('forwardRequests'), resolveMs: value('forwardResolveSec') * 1000,
+    recentMs: value('forwardFollowUpMin') * 60_000, recentUsers: 20, ...overrides,
+  }
+}
 
 function listOf(value) {
   return Array.isArray(value) ? value
@@ -28,13 +35,22 @@ function imageIdentity(image) {
 }
 
 /** 保留条目归属；正文裁剪不能把图片引用一起裁掉，嵌套及接口调用均有上限。 */
-export async function collectForwardMaterial(items, { onebot, sourceId = '-', limits = {}, now = Date.now } = {}) {
-  const cap = { ...FORWARD_LIMITS, ...limits }
+export async function collectForwardMaterial(items, { onebot, sourceId = '-', limits, config, now = Date.now } = {}) {
+  const cap = forwardLimits(config, limits)
   const stats = { items: 0, omittedItems: 0, clipped: false, images: 0,
     omittedImages: 0, missingImages: 0, unavailable: 0, depthLimited: 0, omittedCards: 0 }
   const lines = [], images = [], seenImages = new Map(), fetched = new Map()
   const deadline = now() + cap.resolveMs
   let chars = 0, requests = 0
+  async function readCard(id) {
+    let timer
+    try {
+      return await Promise.race([
+        onebot.getForwardMsg(id),
+        new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - now()), null) }),
+      ])
+    } catch { return null } finally { clearTimeout(timer) }
+  }
   const addLine = (line) => {
     const left = cap.totalChars - chars
     if (left <= 1) { stats.clipped = true; return }
@@ -53,7 +69,7 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
       if (!fetched.has(id)) {
         if (requests >= cap.maxRequests || now() >= deadline) { stats.unavailable++; return }
         requests++
-        fetched.set(id, Promise.resolve().then(() => onebot.getForwardMsg(id)).catch(() => null))
+        fetched.set(id, readCard(id))
       }
       list = listOf(await fetched.get(id))
     }
@@ -65,16 +81,17 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
       const entry = list[i], at = `${label}/第${i + 1}条`
       stats.items++
       const parsed = parseMessage(entry, null)
-      const uid = entry?.sender?.user_id ?? entry?.user_id ?? ''
-      const name = String(entry?.sender?.card || entry?.sender?.nickname || uid || '?').replace(/\s+/g, ' ')
+      const uid = Number(entry?.sender?.user_id ?? entry?.user_id) || ''
+      const name = promptSpeakerName(entry?.sender?.card || entry?.sender?.nickname || uid || '?')
       const rawText = parsed.text || '[非文字]'
       const body = clipChars(rawText, cap.perItemChars).replace(/\s+/g, ' ')
       if (rawText.length > cap.perItemChars) stats.clipped = true
-      addLine(`[${at}][${name}${uid ? `(QQ:${uid})` : ''}]: ${body}`)
+      addLine(`[${at}][${name}${uid ? `(QQ:${uid})` : ''}]: ${promptMessageBody(body)}`)
       // 图片标记与文字摘录分开记录；即使文字总预算已满，仍能正确关联已加载图片。
+      const slots = imageSlots(parsed.rawSegments)
       for (let j = 0; j < parsed.images.length; j++) {
         const image = parsed.images[j], key = imageIdentity(image)
-        const imageLabel = `${at}/图${j + 1}`
+        const imageLabel = `${at}/图${slots.positions[j]}`
         const previous = seenImages.get(key)
         if (previous) { if (previous._forwardLabels) previous._forwardLabels.push(imageLabel); continue }
         stats.images++
@@ -84,8 +101,7 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
         const kept = { ...image, _forwardLabels: [imageLabel] }
         images.push(kept); seenImages.set(key, kept)
       }
-      const missing = parsed.rawSegments.filter((s) => s?.type === 'image' && !imageIdentity(s.data ?? s)).length
-      stats.images += missing; stats.missingImages += missing
+      stats.images += slots.missing.length; stats.missingImages += slots.missing.length
       for (let n = 0; n < parsed.forwards.length; n++) {
         await expand(parsed.forwards[n], `${at}/嵌套${n + 1}`, depth + 1, next)
       }
@@ -100,16 +116,17 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
 }
 
 const FOLLOWUP = /转发|(?:这|那|刚才|上面|前面|第[一二三四五六七八九十\d]+).{0,20}(?:张|图)|(?:图片|图).{0,15}(?:看不|看得|能看|里面|上面)|看不见|看不到/
-const SYNTHETIC = new Set(['proactive', 'welcome'])
+const SYNTHETIC = new Set(['proactive', 'welcome', 'alarm'])
 
 /** 索引归 ChatState 所有，不保存图像字节/转发全文，也不跨群或跨发送者查找。 */
-export async function appendForwardContext(ev, { onebot, state, limits = {}, now = Date.now,
+export async function appendForwardContext(ev, { onebot, state, limits, config, now = Date.now,
   // 提示词渲染器（控制台「提示词」页可改）；不传就按出厂文案
   promptText = renderPromptText } = {}) {
   if (!ev.wake || ev.stopped || SYNTHETIC.has(ev.wake.kind)) return null
   if (ev._scratch.forwardContext) return ev._scratch.forwardContext
-  const cap = { ...FORWARD_LIMITS, ...limits }
   const chat = state?.get?.(ev.chatKey)
+  if (!ev._scratch.forwards?.length && !ev.replyToId && !chat?._scratch?.['kernel:recent-forwards']?.size) return null
+  const cap = forwardLimits(config, limits)
   const scratch = chat ? (chat._scratch ||= Object.create(null)) : {}
   const recent = scratch['kernel:recent-forwards'] ||= new Map()
   for (const [user, records] of recent) {
@@ -126,7 +143,7 @@ export async function appendForwardContext(ev, { onebot, state, limits = {}, now
   }
   const user = String(ev.sender?.qq || '')
   if (!items.length && !ev.replyToId && !ev.images?.length && !ev.files?.length && !ev.cards?.length
-      && user && FOLLOWUP.test(String(ev.text || ''))) {
+      && !ev._scratch.mediaFollowup && cap.recentMs > 0 && user && FOLLOWUP.test(String(ev.text || ''))) {
     const candidates = recent.get(user) || []
     if (candidates.length > 1) {
       ev.hint.push(promptText('forward.ambiguous'))
@@ -137,14 +154,14 @@ export async function appendForwardContext(ev, { onebot, state, limits = {}, now
       sourceId = saved.messageId; fromRecent = true
       try { items = parseMessage(await loadQuotedMessage({ ...ev, replyToId: sourceId, _scratch: {} }, onebot), onebot.selfId).forwards } catch { /* 用已知句柄重试 */ }
       if (!items.length) items = saved.ids.map((id) => ({ id }))
-      ev.hint.push(promptText('forward.followupMatch', { messageId: sourceId }))
+      ev.hint.push(promptText('forward.followupMatch', { messageId: sourceId, minutes: cap.recentMs / 60_000 }))
     }
   }
   if (!items.length) {
     if (fromRecent) ev.hint.push(promptText('forward.gone'))
     return null
   }
-  if (!fromRecent && user && sourceId != null) {
+  if (cap.recentMs > 0 && !fromRecent && user && sourceId != null) {
     const record = { messageId: sourceId, at: now(), ids: items.slice(0, cap.maxCards).map((it) => it.id).filter(Boolean) }
     const prior = (recent.get(user) || []).filter((r) => String(r.messageId) !== String(sourceId))
     recent.delete(user); recent.set(user, [...prior.slice(-1), record])
@@ -153,12 +170,12 @@ export async function appendForwardContext(ev, { onebot, state, limits = {}, now
   const material = await collectForwardMaterial(items, { onebot, sourceId, limits: cap, now })
   ev._scratch.forwardContext = material
   ev.images ||= []
-  for (const image of material.images) {
+  for (const [index, image] of material.images.entries()) {
     const existing = ev.images.find((im) => imageIdentity(im) === imageIdentity(image))
     if (existing) {
       existing._forwardLabels = [...new Set([...(existing._forwardLabels || []), ...image._forwardLabels])]
       // 下载阶段和状态统计引用同一个对象。
-      material.images[material.images.indexOf(image)] = existing
+      material.images[index] = existing
     } else ev.images.push(image)
   }
   ev.hint.push(promptText('forward.excerpt', { text: material.text || '（内容未能展开）' }))

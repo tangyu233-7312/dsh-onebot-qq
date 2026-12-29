@@ -30,8 +30,9 @@ test('窗口按群和用户隔离；没有新消息不启动模型；严格按�
   assert.equal(w.hasOpen(chat), false)
   w.stop()
 })
-test('普通消息和不发不续期；真正发出的回复续期，主动消息不打开窗口', () => {
-  const { w, advance } = setup()
+test('回复计时模式下普通消息和不发不续期；真正发出的回复续期，主动消息不打开窗口', () => {
+  const { w, advance, config } = setup()
+  config.followUpRefresh = 'reply'
   const turnCtx = { isGroup: true, wakeKind: 'at', participants: [String(ADMIN_QQ)] }
   w.noteReply({ target: chat, conversationReply: true, turnCtx })
   advance(9000); assert.equal(w.capture(event()), true)
@@ -98,8 +99,121 @@ function send(h, request, text) {
     { target: chat, text }, { agent: { session: { id: request.sessionId } } },
   )
 }
-test('回复后才开启免唤醒；主动总开关关闭也可接话；陌生群友仅留作背景', async (t) => {
+test('默认按群内本人明确唤醒计时，喊名字刷新，闲聊、回复和其他人不续期', () => {
+  const { w, advance, config } = setup()
+  const wake = (qq, kind, mentionedSelf = false) => w.noteWake(event(qq, { wake: { kind }, mentionedSelf }))
+  wake(ADMIN_QQ, 'at', true)
+  assert.equal(w.capture(event()), true)
+  wake(MEMBER_QQ, 'at') // 宽松模式
+  assert.equal(w.capture(event(MEMBER_QQ)), false)
+  advance(1000)
+  wake(MEMBER_QQ, 'keyword')
+  advance(3000)
+  wake(MEMBER_QQ, 'quote')
+  advance(5000)
+  assert.equal(w.capture(event()), true)
+  w.noteReply({ target: chat, conversationReply: true, turnCtx: { isGroup: true, wakeKind: 'at', participants: [ADMIN_QQ, MEMBER_QQ] } })
+  advance(1000)
+  assert.equal(w.capture(event()), false)
+  advance(3999)
+  assert.equal(w.capture(event(MEMBER_QQ)), true)
+  advance(1)
+  assert.equal(w.hasOpen(chat), false)
+  config.followUpRefresh = 'both'
+  wake(MEMBER_QQ, 'keyword')
+  assert.equal(w.capture(event(MEMBER_QQ)), true)
+  w.stop()
+})
+
+test('甲乙在回答前独立免唤醒，乙连续补充按到达顺序进 DSH，甲不能替窗口外的乙跳过冷却', async t => {
   const h = await boot(t)
+  const say = (userId, id, text, at = false, replyTo) => emitRaw(h.kernel, groupAtEvent({ userId, text, at, messageId: id, replyTo }))
+  await say(ADMIN_QQ, 111, '甲的问题', true)
+  const a = h.ctx._prompts[0]; start(h, a)
+  await say(MEMBER_QQ, 112, '乙和旁人说话')
+  assert.equal(h.kernel.conversation.pendingBatches(), 0)
+  await say(MEMBER_QQ, 113, '小鱼，明天呢')
+  await say(MEMBER_QQ, 114, '补充一下，上午')
+  await say(MEMBER_QQ, 115, '小鱼，还有下午')
+  const prompts = h.ctx._prompts
+  assert.equal(prompts.length, 4)
+  assert.match(prompts[1].content[0].text, /明天呢/)
+  assert.match(prompts[2].content[0].text, /候选接话[\s\S]*补充一下|补充一下[\s\S]*候选接话/)
+  assert.match(prompts[3].content[0].text, /还有下午/)
+  assert.equal(prompts[3].mode, 'steer')
+  h.kernel.conversation.clear(chat)
+  h.kernel.conversation.open(chat, ADMIN_QQ)
+  await say(MEMBER_QQ, 116, '小鱼，冷却内又叫')
+  assert.equal(prompts.length, 4)
+  h.kernel.onebot.msgById = async id => ({ message_type: 'group', group_id: GROUP_ID, message_id: Number(id),
+    sender: { user_id: 999999 }, message: '机器人的回答' })
+  await say(MEMBER_QQ, 117, '这条呢', false, 88)
+  assert.equal(h.kernel.conversation.hasOpen(chat, MEMBER_QQ), true)
+  assert.equal(prompts.length, 5)
+  end(h, a)
+})
+
+test('同时到达的同人补充不漏接，引用反查只影响本人，不等模型且不借给其他人', async t => {
+  const h = await boot(t, { pluginConfig: { 'gate-wake': { keywords: '*: 小鱼', followUpDebounceMs: 0 } } })
+  let id = 130
+  const say = (userId, text, at = false, replyTo) => emitRaw(h.kernel, groupAtEvent({ at, text, userId, replyTo, messageId: ++id }))
+  const prompts = h.ctx._prompts
+  await Promise.all([say(ADMIN_QQ, '看一下', true), say(ADMIN_QQ, '补充一下')])
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[1].content[0].text, /补充一下/)
+  await Promise.all([say(MEMBER_QQ, '小鱼看看周一'), say(MEMBER_QQ, '小鱼还有周二')])
+  assert.equal(prompts.length, 4)
+  assert.match(prompts[3].content[0].text, /还有周二/)
+  h.kernel.conversation.clear(chat)
+  const gate = Promise.withResolvers()
+  h.kernel.onebot.msgById = () => gate.promise
+  const pending = Promise.all([say(MEMBER_QQ, '这个问题', false, 42), say(MEMBER_QQ, '第二个条件')])
+  await say(ADMIN_QQ, '甲的明确唤醒', true)
+  assert.equal(prompts.length, 5)
+  gate.resolve({ message_type: 'group', group_id: GROUP_ID, message_id: 42, sender: { user_id: 999999 }, message: '原文' })
+  await pending
+  assert.equal(prompts.length, 7)
+  assert.match(prompts[6].content[0].text, /第二个条件/)
+  h.kernel.conversation.clear(chat)
+  h.kernel.pipeline.use('wake', ev => { if (ev.text === '拦截的提问') ev.stopped = true }, { order: 99, pluginId: 'test-gate' })
+  await Promise.all([say(MEMBER_QQ, '拦截的提问', true), say(MEMBER_QQ, '没有开窗的补充')])
+  assert.equal(prompts.length, 7)
+})
+
+test('接话最长等待支持热调和立即提交，计时从第一条起算', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { w, advance, config } = setup()
+  config.followUpMaxWaitMs = 125
+  const batches = []
+  const add = () => {
+    const ev = event()
+    assert.ok(w.capture(ev))
+    return w.submit(ev, items => batches.push(items.length))
+  }
+  w.open(chat, ADMIN_QQ)
+  add(); advance(100); t.mock.timers.tick(100); add()
+  t.mock.timers.tick(24); assert.deepEqual(batches, [])
+  t.mock.timers.tick(1); assert.deepEqual(batches, [2])
+  config.followUpMaxWaitMs = 0
+  await add(); assert.deepEqual(batches, [2, 1])
+  w.stop()
+})
+
+test('同人即时补充不能越过还在合批的首次唤醒', async t => {
+  const h = await boot(t, {
+    pacing: { merge: { enabled: true, windowMs: 4000 }, reply: { enabled: false } },
+    pluginConfig: { 'gate-wake': { keywords: '*: 小鱼', followUpMaxWaitMs: 0 } },
+  })
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '小鱼帮我选', messageId: 121 }))
+  assert.equal(h.ctx._prompts.length, 0)
+  await emitRaw(h.kernel, groupAtEvent({ at: false, text: '要蓝色', messageId: 122 }))
+  assert.equal(h.ctx._prompts.length, 2)
+  assert.match(h.ctx._prompts[0].content[0].text, /帮我选/)
+  assert.match(h.ctx._prompts[1].content[0].text, /要蓝色/)
+})
+
+test('旧模式回复后才开启免唤醒；主动总开关关闭也可接话；陌生群友仅留作背景', async (t) => {
+  const h = await boot(t, { pluginConfig: { 'gate-wake': { followUpRefresh: 'reply' } } })
   await emitRaw(h.kernel, groupAtEvent({ text: '问题', messageId: 101 }))
   const first = h.ctx._prompts[0]; start(h, first)
   await emitRaw(h.kernel, groupAtEvent({ text: '还没有回复时', at: false, messageId: 102 }))
@@ -138,6 +252,57 @@ test('显式呼名不会降级为候选；接话窗口内同人再次呼名不�
   assert.match(h.ctx._prompts[1].content[0].text, /关键词:/)
   assert.doesNotMatch(h.ctx._prompts[1].content[0].text, /候选接话/)
 })
+test('只用已消费的消息提示对话间隔，按北京时间跨日，分钟阈值可调整和关闭', async t => {
+  const h = await boot(t, { pluginConfig: { 'device-time': { gapMinutes: 2 } } })
+  const base = Date.parse('2026-01-01T23:59:00+08:00') / 1000
+  const ask = async (id, delta) => {
+    await emitRaw(h.kernel, { ...privateEvent({ messageId: id, text: '消息' + id }), time: base + delta })
+    return h.ctx._prompts.at(-1)
+  }
+  const first = await ask(381, 0)
+  start(h, first)
+  const next = await ask(382, 119)
+  assert.doesNotMatch(next.content[0].text, /距上次互动/)
+  const later = await ask(383, 120)
+  assert.match(later.content[0].text, /距上次互动约 2 分钟，已跨过北京时间零点/)
+  consumed(h, next); consumed(h, later); end(h, first)
+  h.kernel.plugins.find(p => p.id === 'device-time').cfg.gapMinutes = 0
+  assert.doesNotMatch((await ask(384, 3600)).content[0].text, /距上次互动/)
+})
+
+test('并发消息的工具回执分别记录文字、表情和未确认，不重发', async t => {
+  const h = await boot(t)
+  await emitRaw(h.kernel, groupAtEvent({ text: '说两句', messageId: 391 }))
+  const req = h.ctx._prompts[0]; start(h, req)
+  h.kernel.onebot.sendMedia = async () => null
+  h.kernel.shared.stickerSend = async ({ target, turnCtx }) => h.kernel.sendMedia(target, '[CQ:image,file=mock.png]', '', { turnCtx })
+  const [a, b] = await Promise.all([
+    h.ctx.dispatchTool('mcp__qq__send_message', { target: chat, text: '带表情', sticker: '笑' }, { agent: { session: { id: req.sessionId } } }),
+    send(h, req, '纯文字'),
+  ])
+  assert.equal(a.sticker.ok, false)
+  assert.match(a.qqDelivery, /文字已确认 1 条，媒体投递未确认/)
+  assert.equal(b.qqDelivery, '文字已确认 1 条')
+  h.kernel.onebot.sendMessage = async () => null
+  await assert.rejects(() => send(h, req, '第三条'), err => err.code === 'delivery_unknown' && /文字投递未确认/.test(err.message))
+  assert.equal(h.sent.length, 2)
+  end(h, req)
+})
+
+test('停用命令不进入模型，侧车命令拒绝普通群友且群里不展示日志', async t => {
+  const h = await boot(t)
+  let id = 395
+  for (const text of ['/status', '/quota', '/cancel_draw', '/watch_jobs', '/cancel_watch 10']) {
+    await emitRaw(h.kernel, groupAtEvent({ text, messageId: ++id }))
+  }
+  assert.equal(h.sent.length, 0)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/sidecar log', messageId: ++id, userId: MEMBER_QQ }))
+  assert.match(h.sent.at(-1).wire, /只有主人/)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/sidecar log', messageId: ++id }))
+  assert.match(h.sent.at(-1).wire, /主人私聊/)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
 test('忙时插话：被读取前仍引用原人，读取后绑定新人', async (t) => {
   const h = await boot(t)
   await emitRaw(h.kernel, groupAtEvent({ text: 'A的问题', messageId: 401 }))
@@ -210,6 +375,70 @@ test('明确提问只缩短首条合批等待，单字唤醒、连发和关闭�
   }
 })
 
+test('私聊等待按毫秒计时，连发延后但不越上限，零值、临时会话和关闭合批立即提交', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  const p = createPacing({ log: quiet, state: { get: () => ({}) } })
+  t.after(() => p.stop())
+  const sent = []
+  const add = (id, subType = 'friend') => p.submit(event(ADMIN_QQ, { isGroup: false,
+    chatKey: 'private:' + ADMIN_QQ, subType, messageId: id, wake: { kind: 'private' } }),
+  last => sent.push((last._scratch.batchEvents || [last]).map(e => e.messageId)))
+  add(1)
+  p.apply({ merge: { privateWindowMs: 250, maxWaitMs: 400 } })
+  add(2)
+  t.mock.timers.tick(249)
+  add(3)
+  t.mock.timers.tick(150)
+  assert.deepEqual(sent, [[1]])
+  t.mock.timers.tick(1)
+  add(4)
+  t.mock.timers.tick(249)
+  assert.deepEqual(sent, [[1], [2, 3]])
+  t.mock.timers.tick(1)
+  add(5, 'group')
+  add(6)
+  p.apply({ merge: { enabled: false, privateWindowMs: 250 } })
+  add(7)
+  assert.deepEqual(sent, [[1], [2, 3], [4], [5], [6], [7]])
+  assert.equal(p.pendingBatches(), 0)
+})
+
+test('私聊等待热改后，改口和图文按人合并，命令及忙时插话不必等', async t => {
+  const h = await boot(t, { pacing: { merge: { enabled: true } } })
+  const key = 'pacing.merge.privateWindowMs'
+  const send = (text, messageId, userId) => emitRaw(h.kernel, privateEvent({ text, messageId, userId }))
+  assert.equal(h.kernel.adminSchema().controls.find(c => c.key === key).value, 0)
+  assert.equal((await h.kernel.handleAdminRpc('set', { key, value: 1750 })).ok, true)
+  h.kernel.onebot.friendList = async () => [{ user_id: ADMIN_QQ }, { user_id: MEMBER_QQ }]
+  h.kernel.pipeline.use('before-turn', ev => {
+    if (ev.messageId === 611) ev.imageParts.push({ data: 'AAAA', mediaType: 'image/png', name: 'qq-image' })
+  })
+  await send('通知原定周五', 611)
+  await send('另一人的问题', 612, MEMBER_QQ)
+  await send('/help', 613)
+  assert.match(h.sent.at(-1).wire, /可用命令/)
+  await send('改成周六', 614)
+  assert.equal(h.ctx._prompts.length, 0)
+  assert.equal(h.kernel.workCounts().batches, 2)
+  h.kernel.pacing.flush('private:' + ADMIN_QQ)
+  const req = await waitFor(() => h.ctx._prompts[0])
+  const text = req.content[0].text
+  assert.match(text, /通知原定周五[\s\S]*614[\s\S]*改成周六/)
+  assert.equal(text.match(/"final":true/g)?.length, 1)
+  assert.doesNotMatch(text, /另一人的问题|\/help/)
+  assert.ok(req.content.some(part => part.text?.includes('QQ 消息 ID 611')))
+  start(h, req)
+  await send('再补一个条件', 615)
+  assert.equal(h.ctx._prompts[1].mode, 'steer')
+  consumed(h, h.ctx._prompts[1])
+  end(h, req)
+  h.kernel.pacing.flush('private:' + MEMBER_QQ)
+  const other = await waitFor(() => h.ctx._prompts[2])
+  assert.match(other.content[0].text, /另一人的问题/)
+  assert.doesNotMatch(other.content[0].text, /通知原定周五/)
+  assert.notEqual(other.sessionId, req.sessionId)
+})
+
 test('计时收集遵守静默间隔和三秒上限，只有到点才提交', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { w, advance } = setup(); const batches = []
@@ -250,7 +479,7 @@ test('材料准备期间重置，候选不得在准备结束后交模型', async
 })
 
 test('候选真正回复后仍可追问；不发没有额外出站；发送未确认不打开窗口', async (t) => {
-  const h = await boot(t)
+  const h = await boot(t, { pluginConfig: { 'gate-wake': { followUpRefresh: 'both' } } })
   h.kernel.conversation.open(chat, ADMIN_QQ)
   await emitRaw(h.kernel, groupAtEvent({ text: '第二种呢', at: false, messageId: 711 }))
   await h.kernel.conversation.flush(chat, ADMIN_QQ)
@@ -476,6 +705,7 @@ test('合批内引用唤醒、视频和正文只查一次，保留每条归属�
   assert.deepEqual(calls, [41, 42])
   assert.equal(req.content[0].text.match(/引用正文41/g)?.length, 1)
   assert.match(req.content[0].text, /问题751[\s\S]*问题752[\s\S]*同上文引用的消息 41[\s\S]*问题753/)
+  assert.match(req.content[0].text, /消息 753 未能读取引用原文/)
   start(h, req)
   end(h, req)
   await quote(754, 42, true, MEMBER_QQ)
@@ -483,6 +713,23 @@ test('合批内引用唤醒、视频和正文只查一次，保留每条归属�
   await waitFor(() => h.ctx._prompts.length === 2)
   assert.deepEqual(calls, [41, 42, 42])
   assert.match(h.ctx._prompts[1].content[0].text, /引用正文42/)
+  assert.doesNotMatch(h.ctx._prompts[1].content[0].text, /未能读取引用/)
+})
+
+test('私聊跨会话引用缺失提示可热改和清空，不暴露原文或其他会话', async t => {
+  const h = await boot(t)
+  const key = 'promptTexts.quote.unavailable'
+  h.kernel.onebot.msgById = async () => ({ message_type: 'private', sender: { user_id: MEMBER_QQ }, message: '别人的原文' })
+  for (const [i, value] of ['请核对消息 {msgId}', ''].entries()) {
+    assert.equal((await h.kernel.handleAdminRpc('set', { key, value })).ok, true)
+    const raw = privateEvent({ text: '这条呢', messageId: 810 + i })
+    raw.message.unshift({ type: 'reply', data: { id: '-1234' } })
+    await emitRaw(h.kernel, raw)
+    const text = h.ctx._prompts[i].content[0].text
+    assert.equal(text.includes('请核对消息 810'), i === 0)
+    assert.doesNotMatch(text, /别人的原文|未能读取引用|\-1234/)
+    if (i) assert.doesNotMatch(text, /请核对消息/)
+  }
 })
 
 test('宿主拒绝后仍补群历史，成功提交后只补增量', async (t) => {
@@ -500,12 +747,29 @@ test('宿主拒绝后仍补群历史，成功提交后只补增量', async (t) =
   assert.doesNotMatch(h.ctx._prompts[2].content[0].text, /等待提交的群历史/)
 })
 
-test('回复诊断区分未唤醒、宿主接收、模型消费和 QQ 确认，不回显正文或账号', async (t) => {
+test('群聊未唤醒默认不计数不写日统计，手动开启仅汇总，关闭后停止累计', async t => {
+  const { kernel, dataDir, ctx } = await boot(t)
+  const key = 'gate-wake.countUnwokenGroups'
+  assert.equal(kernel.adminSchema().controls.find(c => c.key === key).value, false)
+  for (const [step, enabled] of [undefined, true, false].entries()) {
+    if (enabled !== undefined) assert.equal((await kernel.handleAdminRpc('set', { key, value: enabled })).ok, true)
+    await emitRaw(kernel, groupAtEvent({ at: false, text: '普通群聊', messageId: 7000 + step }))
+    const { recentReplies, replyDaily } = await kernel.handleAdminRpc('status')
+    assert.deepEqual(recentReplies, [])
+    assert.equal(replyDaily[0].incoming, step ? 1 : 0)
+    assert.equal(replyDaily[0].notWoken, step ? 1 : 0)
+    await kernel.replyTrace.flush()
+    assert.equal(fs.existsSync(path.join(dataDir, 'state', 'reply-daily.json')), step > 0)
+  }
+  assert.equal(ctx._prompts.length, 0)
+})
+
+test('回复诊断忽略未唤醒群聊，区分宿主接收、模型消费和 QQ 确认，不回显正文或账号', async (t) => {
   const h = await boot(t)
   const status = async () => (await h.kernel.handleAdminRpc('status')).recentReplies
   const body = '夹具消息正文不应出现在诊断中'
   await emitRaw(h.kernel, groupAtEvent({ at: false, text: body, messageId: 760 }))
-  assert.equal((await status())[0].outcome, 'not_woken')
+  assert.deepEqual(await status(), [])
   await emitRaw(h.kernel, groupAtEvent({ text: body, messageId: 761 }))
   const req = h.ctx._prompts[0]
   const [pending] = await status()
@@ -521,10 +785,17 @@ test('回复诊断区分未唤醒、宿主接收、模型消费和 QQ 确认，�
   const sending = send(h, req, '发送后才确认')
   await waitFor(() => h.kernel.replyTrace.snapshot()[0].stages.sending != null)
   assert.equal((await status())[0].stages.sent, undefined)
+  // 多群同时涌入超过轨迹容量的闲聊，不能挤掉正在等协议回执的回复。
+  await Promise.all(Array.from({ length: 120 }, (_, i) => emitRaw(h.kernel, {
+    ...groupAtEvent({ at: false, text: '群聊背景', userId: MEMBER_QQ, messageId: 8000 + i }), group_id: GROUP_ID + i % 12,
+  })))
+  assert.deepEqual((await status()).map(r => r.id), [pending.id])
   pendingSend.resolve(123)
   await sending
   end(h, req)
   const rows = await status()
+  const [daily] = h.kernel.replyTrace.daily()
+  assert.deepEqual([daily.incoming, daily.notWoken, daily.sent], [1, 0, 1])
   assert.equal(rows[0].outcome, 'sent')
   assert.ok(rows[0].stages.sent >= rows[0].stages.sending)
   assert.ok(rows[0].stages.modelStart >= rows[0].stages.consumed)
@@ -851,7 +1122,7 @@ test('提前收尾只适用于普通私聊明确完成的单次发送，多工�
 })
 
 test('多人插话后明确引用原提问者，只给被回答者续窗，归属不能借最后一句的主人权限', async t => {
-  const h = await boot(t)
+  const h = await boot(t, { pluginConfig: { 'gate-wake': { followUpRefresh: 'reply' } } })
   await emitRaw(h.kernel, groupAtEvent({ userId: MEMBER_QQ, text: '甲的问题', messageId: -881 }))
   const a = h.ctx._prompts[0]
   start(h, a)

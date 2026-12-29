@@ -19,8 +19,7 @@
  *   ① **冷却被挡 = 不生成、不排队**：冷却内再调直接返回 `{blocked:true,retryAfterMs,suggestedText}`，
  *      本插件**不代答**；自由时间可等待冷却或改做其他事情。
  *   ② **失败 = 到此为止**：工具侧**不重试、不改写提示词再调一次**；失败时本插件自己发一句
- *      `imageFail` 句池话术（零 token），并在抛回模型的错误里写明"已代答、别补话、别重试"
- *      —— 一次失败只对应一条消息（旧实现里模型自发改写重试导致用户先看到"画不过来"）。
+ *      `imageFail` 句池话术。只有取得协议回执才告知模型已经代答，未确认也不盲目补发。
  *   ③ **冷却计的是触发次数（含失败）**：从触发那一刻起算，防上游抖动时反复打、反复花钱。
  *   ④ **「在画了」只在真调工具时发（execute 里）**：绝不按用户文本关键词提前应声。
  */
@@ -35,6 +34,7 @@ import { atomicWriteFileSync } from '../../platform/atomic.js'
 import { DEFAULT_OPTIMIZE_PROMPT, refinePrompt } from './prompt-refine.js'
 import { registerDrawCommand } from './draw-command.js'
 import { createMediaJobs } from '../../kernel/media-jobs.js'
+import { DeliveryError, isConfirmedMessageId } from '../../kernel/onebot-adapter.js'
 import { migrateSecondFields, timeoutField, timeoutMs as fromSeconds } from '../../kernel/plugin-timeout.js'
 import { nativeGenerate, probeNative, listNativeModels } from './native.js'
 import { comfyGenerate, probeLocalComfy, listLocalModels } from './simple-api.js'
@@ -891,27 +891,31 @@ export default {
             }
           } catch (e) {
             log.error(`[生图] ${refs.length ? '图生图' : '生图'}失败(${source === 'local' ? '本地' : usedCreds.protocol}) (${Date.now() - t0}ms, prompt=${finalPrompt.slice(0, 60)}): ${e.message}`)
-            // ③ **失败就到此为止**：本插件自己如实说一句（零 token），并在错误里写明"已代答、别补话、别重试"。
-            //    ⚠️ 这里**没有、也不要加**任何重试逻辑 —— 重试是模型自发行为，靠错误文案三处一起掐。
-            //    2026-11-29：用户反馈"只听得到画失败了，不知道为什么"——原来只把原始英文/控制台错误发给模型。
-            //    现在把**归类后的中文原因**（超时 / 模型不支持 / 内容审核没过…）直接拼进代答那句，
-            //    用户不用去控制台也知道是哪条线、因为什么失败；原始信息仍留在日志和工具错误里。
+            // 生成失败与错误通知的投递是两件事。通知只尝试一次，回执必须对应这条通知。
             const summary = String(e?.genSummary || classifyTierFailure(e?.message))
             if (cancelled()) return { ok: false, cancelled: true, replied: false, reason: '本次生图已取消' }
             if (free) return { ok: false, reason: summary, replied: false, retryable: false,
               note: '这次创作失败，没有自动发 QQ 消息。不要盲目重试；可以改做其他事情。' }
+            let noteId = 'imagegen.failNoteSilent', receipt = '未发送'
             if (canReply) {
               const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
               const told = summary && summary !== '失败'
                 ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey])
                 : failLine
               job?.sending()
-              await bot.deliver(genTarget, told, job?.delivery).catch((err) => log.warn(`生图失败应答发送失败 (${genTarget}): ${err.message}`))
-              if (background) return { ok: false, rejected: true }
-              // /draw：本函数已代答，命令层必须收手 —— 否则一次失败回两句
-              if (fromCommand) {
-                log.info(`[生图] /draw 已代答失败 (${genTarget})：${summary}`)
-                return { ok: false, reason: summary, rejected: true }
+              try {
+                const sent = await bot.deliver(genTarget, told, job?.delivery)
+                if (!isConfirmedMessageId(sent?.messageId)) throw new DeliveryError('缺少生图失败提示回执')
+                if (background || fromCommand) return { ok: false, reason: summary, replied: true }
+                receipt = '已发送'
+                noteId = 'imagegen.failNote'
+              } catch (err) {
+                const rejected = err?.code === 'delivery_rejected' && err.deliveryOutcome === 'rejected'
+                receipt = rejected ? '投递被拒绝' : '投递未确认'
+                noteId = rejected ? 'imagegen.failNoteRejected' : 'imagegen.failNoteUnconfirmed'
+                log.warn(`[生图] 失败提示${receipt}，不补发`)
+                if (job) throw new DeliveryError(`生图失败提示${receipt}`, { outcome: rejected ? 'rejected' : 'unknown' })
+                if (fromCommand) return { ok: false, replied: false, reason: summary }
               }
             }
             const rawReason = String(e.message || '')
@@ -920,10 +924,9 @@ export default {
               ? rawReason.slice(0, 360)
               : `生图(${usedCreds.protocol}协议)失败：${rawReason.slice(0, 360)}`
             // 这句"别再发/别重试"的指令现在也能在控制台「提示词」页改（2026-11-29 用户反馈写死）
-            const noteId = canReply ? 'imagegen.failNote' : 'imagegen.failNoteSilent'
             let note = ''
             try { note = typeof bot.prompt === 'function' ? String(bot.prompt(noteId) ?? '') : '' } catch { note = '' }
-            throw new Error(`${reason}｜给用户的原因：${summary}${note}`)
+            throw new Error(`${reason}｜失败原因：${summary}｜失败提示：${receipt}${note}`)
           }
 
           const buf = fs.readFileSync(file)
@@ -962,6 +965,8 @@ export default {
           log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
           // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载
           rememberGen(genTarget, file, messageId)
+          try { bot.shared?.rememberGeneratedImage?.(caller, genTarget, messageId) }
+          catch { log.warn('[生图] 成品已发，未能登记追问来源') }
           return { ...out, target: genTarget, message_id: messageId }
         }
     }

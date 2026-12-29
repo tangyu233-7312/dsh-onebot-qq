@@ -1,49 +1,36 @@
-/** Reply-driven, per-person conversation windows. Silence never schedules a model call. */
+/** 按群和 QQ 独立计时。没有新消息就不发起对话。 */
 export function createConversationWindow({ config, clock = Date.now, log = console }) {
   const windows = new Map()
   const buffers = new Map()
   const epochs = new Map()
-  let generation = 0
+  let generation = Symbol()
+  const epochOf = chat => epochs.get(chat) ?? generation
   let stopped = false
   const keyOf = (chat, user) => `${chat}/${user}`
-  /** 窗口上限（毫秒）。2026-11-25：原来写死 120000，玩家把面板填大也会被悄悄夹到 2 分钟。 */
-  const MAX_WINDOW_MS = 600000
   const settings = () => config?.() || {}
-  /**
-   * 面板值（秒）→ 毫秒。
-   *
-   * 2026-11-25 统一口径：`gate-wake.groupFollowUpMs` **按秒存、按秒读**，这里只做 ×1000。
-   * 老配置（存的是毫秒，如 10000）由 gate-wake 的 `migrateConfig` 在装配前折成秒（→ 10），
-   * 所以这里**不再保留「≥1000 当毫秒」的猜测分支**：
-   *   · 那种猜测会让面板填 600 变成 600 毫秒、填 99999 变成 99 秒，永远猜不准；
-   *   · 迁移已经在一个地方做完，两处都猜就会互相打架。
-   */
+  // groupFollowUpMs 历史上以毫秒存储，gate-wake.migrateConfig 已统一为秒。
   const duration = () => {
     const c = settings()
     if (c.enabled === false) return 0
     const sec = Number(c.groupFollowUpMs ?? 60)
     if (!Number.isFinite(sec) || sec <= 0) return 0
-    return Math.min(MAX_WINDOW_MS, Math.round(sec * 1000))
+    return Math.round(Math.min(sec, 600) * 1000)
   }
-  function prune() {
-    for (const [key, w] of windows) if (w.until <= clock()) windows.delete(key)
+  function activeWindow(key, now = clock()) {
+    const window = windows.get(key)
+    if (window && window.until <= now) windows.delete(key)
+    else return window
   }
 
-  /**
-   * 诊断日志（2026-11-25 加）。
-   *
-   * 为什么要有：这套窗口原来**全程 debug 级**，而线上不设 QQ_BOT_DEBUG = 一条都看不到。
-   * 结果「群里不回话」时完全无法判断到底是窗口没开、开给了别人、还是过期了。
-   * 现在关键节点打 info，但**按 chat 限频**（同一群每 30 秒最多一条），避免窗口期内每条消息刷一行。
-   */
+  // 按群限频，普通未唤醒消息不写日志。
   const LOG_GAP_MS = 30000
   const lastLogAt = new Map()
-  function diag(chatKey, msg, { force = false } = {}) {
+  function diag(chatKey, msg) {
     try {
       const k = String(chatKey || '')
       const t = clock()
       const last = lastLogAt.get(k) || 0
-      if (!force && t - last < LOG_GAP_MS) return
+      if (t - last < LOG_GAP_MS) return
       lastLogAt.set(k, t)
       log.info(`[接话窗口] ${msg}`)
     } catch { /* 日志失败绝不影响主流程 */ }
@@ -52,43 +39,37 @@ export function createConversationWindow({ config, clock = Date.now, log = conso
   function open(chat, user, cached = {}) {
     const ms = duration()
     if (stopped || !ms || !String(chat).startsWith('group:') || !/^\d+$/.test(String(user))) return
-    prune()
     const key = keyOf(chat, user)
+    // 刷新移到队尾，触及上限时先移除过期项，再淘汰最久未刷新的窗口。
+    windows.delete(key)
     windows.set(key, { until: clock() + ms, ...cached })
-    // Expired entries are removed on access; the bound also protects a busy public bot.
-    while (windows.size > 2000) windows.delete(windows.keys().next().value)
-    diag(chat, `开窗口 ${key} ${Math.round(ms / 1000)}s（到此 ${new Date(clock() + ms).toTimeString().slice(0, 8)}）`, { force: true })
+    if (windows.size > 2000) {
+      const now = clock()
+      for (const k of windows.keys()) activeWindow(k, now)
+      if (windows.size > 2000) windows.delete(windows.keys().next().value)
+    }
+    diag(chat, `开窗口 ${key} ${Math.round(ms / 1000)}s`)
   }
   function capture(ev) {
     if (stopped || !duration() || !ev?.isGroup || ev.wake || ev.stopped) return false
-    prune()
     const key = keyOf(ev.chatKey, ev.sender?.qq)
-    const window = windows.get(key)
-    if (!window) {
-      // 只有"本群确实有别人的窗口"时才值得提示一句，否则每句闲聊都会刷
-      const anyone = [...windows.keys()].some((k) => k.startsWith(`${ev.chatKey}/`))
-      if (anyone) diag(ev.chatKey, `未命中 ${key}（此人在窗口外，或窗口已过期）`)
-      return false
-    }
+    const window = activeWindow(key)
+    if (!window) return false
     ev.wake = { kind: 'followup' }
-    ev._scratch.followUpWindow = window
-    ev._scratch.followUpEpoch = epochs.get(ev.chatKey) || 0
-    ev._scratch.followUpGeneration = generation
+    ev._scratch.followUpEpoch = epochOf(ev.chatKey)
     if (!ev.replyToId && window.replyToId) ev.replyToId = window.replyToId
     if (window.images?.length) ev.images.push(...window.images)
-    // A bare-call cache belongs only to the first supplement. The window itself stays open.
+    // 纯呼名携带的引用和图片只传给第一条补充。
     delete window.replyToId
     delete window.images
     const left = Math.max(0, Math.round((window.until - clock()) / 1000))
-    diag(ev.chatKey, `命中 ${key}（剩 ${left}s）→ 进模型由它判断是否接话`, { force: true })
+    diag(ev.chatKey, `命中 ${key}（剩 ${left}s）→ 进模型由它判断是否接话`)
     return true
   }
   function current(ev) {
     if (stopped || !duration()) return false
-    const w = ev?._scratch?.followUpWindow
-    // Admission was checked at arrival. Preparation may finish after the deadline.
-    return !!w && !w.cancelled && ev._scratch.followUpGeneration === generation
-      && ev._scratch.followUpEpoch === (epochs.get(ev.chatKey) || 0)
+    // 资格按收到时判定。准备期间自然过期仍可提交，重置或重载才失效。
+    return ev?._scratch?.followUpEpoch === epochOf(ev?.chatKey)
   }
   async function flush(chat, user) {
     const key = keyOf(chat, user)
@@ -106,39 +87,59 @@ export function createConversationWindow({ config, clock = Date.now, log = conso
     slot.events.push(ev)
     slot.run = run
     clearTimeout(slot.timer)
-    const configured = Number(settings().followUpDebounceMs ?? 1000)
-    const wait = Math.max(0, Math.min(Number.isFinite(configured) ? configured : 1000, 3000 - (clock() - slot.firstAt)))
+    const cfg = settings()
+    const configured = Number(cfg.followUpDebounceMs ?? 1000)
+    const limit = Number(cfg.followUpMaxWaitMs ?? 3000)
+    const max = Number.isFinite(limit) ? Math.min(15000, Math.max(0, limit)) : 3000
+    const wait = Math.min(Number.isFinite(configured) ? configured : 1000, max - (clock() - slot.firstAt))
     buffers.set(key, slot)
+    if (wait <= 0) return flush(ev.chatKey, ev.sender.qq)
     slot.timer = setTimeout(() => {
       flush(ev.chatKey, ev.sender.qq).catch((e) => log.error(`[接话窗口] ${e.stack || e.message}`))
     }, wait)
     slot.timer.unref?.()
   }
-  function hasOpen(chat) {
+  function hasOpen(chat, user) {
     if (stopped || !duration()) return false
-    prune()
+    if (user != null) return !!activeWindow(keyOf(chat, user))
     const prefix = `${chat}/`
-    return [...windows.keys(), ...buffers.keys()].some((key) => key.startsWith(prefix))
+    for (const key of buffers.keys()) if (key.startsWith(prefix)) return true
+    const now = clock()
+    for (const key of windows.keys()) if (key.startsWith(prefix) && activeWindow(key, now)) return true
+    return false
   }
-  function clear(chat) {
-    if (chat != null) epochs.set(chat, (epochs.get(chat) || 0) + 1)
-    else { generation++; epochs.clear() }
+  // 叫停待答的补充保留接话窗口，重置才关闭。
+  function takePending(chat) {
     const prefix = chat == null ? '' : `${chat}/`
-    for (const [key, w] of windows) if (key.startsWith(prefix)) { w.cancelled = true; windows.delete(key) }
+    const events = []
     for (const [key, slot] of buffers) if (key.startsWith(prefix)) {
       clearTimeout(slot.timer)
-      for (const ev of slot.events) ev._scratch.followUpWindow.cancelled = true
+      events.push(...slot.events)
       buffers.delete(key)
+    }
+    return events
+  }
+  function clear(chat) {
+    if (chat != null) epochs.set(chat, Symbol())
+    else { generation = Symbol(); epochs.clear(); lastLogAt.clear() }
+    const prefix = chat == null ? '' : `${chat}/`
+    for (const key of windows.keys()) if (key.startsWith(prefix)) windows.delete(key)
+    takePending(chat)
+  }
+  function noteWake(ev) {
+    if (!ev.isGroup || settings().followUpRefresh === 'reply') return
+    const kind = ev.wake?.kind
+    // 宽松群里没 @ 的普通消息也可能被标成 at，不能把这类消息当成明确唤醒。
+    if ((kind === 'at' && ev.mentionedSelf) || kind === 'keyword' || kind === 'quote') {
+      open(ev.chatKey, ev.sender?.qq)
     }
   }
   function noteReply(rec) {
+    if (!['reply', 'both'].includes(settings().followUpRefresh)) return
     const turn = rec.turnCtx
-    // 2026-11-25：**为什么没续期**要能查到。原来是静默 return，线上永远看不出窗口为什么没开。
-    // 逐条判据分开记，限频 30 秒，避免正常刷屏。
     const skip = (why) => {
       const where = rec.target || turn?.chatKey || '-'
-      diag(where, `未续期（${why}）→ 此人窗口不会打开`)
-      return undefined
+      diag(where, `未续期（${why}）`)
     }
     if (!rec.conversationReply) return skip('这条不是对话回复（可能是内部 [不发] 或媒体）')
     if (!turn) return skip('拿不到本轮上下文 turnCtx')
@@ -147,13 +148,13 @@ export function createConversationWindow({ config, clock = Date.now, log = conso
     if (!['at', 'quote', 'keyword', 'followup'].includes(turn.wakeKind)) return skip(`wakeKind=${turn.wakeKind} 不在可续期范围`)
     if (!duration()) return skip('窗口已关闭（groupFollowUpMs=0 或插件停用）')
     if (!Array.isArray(turn.participants) || !turn.participants.length) return skip('本轮没有可识别的参与者')
-    // Only a delivered reply renews the windows. An internal [不发] answer cannot.
+    // 选择按回复续期时，只有已送达的对话回复有效。
     if (turn.chatKey && rec.target !== turn.chatKey) return
     const focus = rec.replyTo != null ? turn._replyAuthors?.get(String(rec.replyTo)) : null
     for (const qq of focus ? [focus] : turn.participants) open(rec.target, qq)
     return undefined
   }
-  return { open, capture, current, submit, flush, hasOpen, clear, noteReply,
+  return { open, capture, current, submit, flush, takePending, hasOpen, clear, noteWake, noteReply,
     pendingBatches: () => buffers.size,
     stop() { stopped = true; clear() },
   }

@@ -496,13 +496,14 @@ test('主人纠错需要同一会话确认，重开保留修订，迁移会话�
   const send = (text, messageId) => emitRaw(h.kernel, privateEvent({ text, messageId }))
   const last = () => h.sent.at(-1).wire
   await send('你记错了，我现在不喜欢咖啡了', 101)
-  const code = last().match(/confirm ([a-f0-9]{6})/)[1]
+  const code = last().match(/确认更正 ([a-f0-9]{6})/)[1]
   assert.equal(lm.store.get(old.id).text, '主人喜欢咖啡')
-  await emitRaw(h.kernel, groupAtEvent({ text: `/memory confirm ${code}`, messageId: 102 }))
+  await emitRaw(h.kernel, groupAtEvent({ text: `确认更正 ${code}`, messageId: 102 }))
   assert.doesNotMatch(last(), /咖啡/)
+  assert.match(last(), /没有匹配/)
   await send(`确认更正 ${code}`, 103)
   assert.match(last(), /已更正/)
-  await send(`/memory confirm ${code}`, 104)
+  await send(`确认更正 ${code}`, 104)
   assert.match(last(), /没有匹配/)
   assert.equal(h.ctx._prompts.length, 0)
   const row = createStore({ dir: lm.store.dir }).get(old.id)
@@ -523,7 +524,7 @@ test('群纠错要求主人明确提及，歧义、取消、过期、并发编�
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
   const scope = `group:${GROUP_ID}`
-  const old = lm.store.add({ scope, text: '群里周六喝咖啡', tags: ['咖啡'] })
+  const old = lm.store.add({ scope, text: '群里周六喝咖啡', tags: ['咖啡', '周六'] })
   lm.store.add({ scope, text: '群里常聊咖啡', tags: ['咖啡'] })
   let messageId = 200
   const send = (text, args) => emitRaw(h.kernel, groupAtEvent({ text, messageId: ++messageId, ...args }))
@@ -538,16 +539,142 @@ test('群纠错要求主人明确提及，歧义、取消、过期、并发编�
   assert.equal(h.sent.length, count)
   await send('你记错了，咖啡改到周日')
   assert.match(last(), /无法唯一/)
-  for (const action of ['cancel', 'expire', 'edit']) {
-    await send(`/memory correct ${old.id} 周日喝咖啡`)
-    const code = last().match(/confirm ([a-f0-9]{6})/)[1]
-    if (action === 'cancel') await send(`/memory cancel ${code}`)
-    if (action === 'expire') t.mock.timers.tick(120001)
+  for (const [action, day] of [['cancel', '一'], ['expire', '二'], ['reset', '五'], ['edit', '日']]) {
+    if (action === 'expire') assert.equal((await h.kernel.handleAdminRpc('set',
+      { key: 'long-memory.correctionConfirmSeconds', value: 7 })).ok, true)
+    await send(`你记错了，周六的活动改到周${day}`)
+    const code = last().match(/确认更正 ([a-f0-9]{6})/)[1]
+    if (action === 'cancel') await send(`取消更正 ${code}`)
+    if (action === 'expire') {
+      assert.match(last(), /7 秒内/)
+      t.mock.timers.tick(7000)
+    }
+    if (action === 'reset') await send('/reset')
     if (action === 'edit') lm.store.edit(old.id, { text: '人工修改' })
-    await send(`/memory confirm ${code}`)
+    await send(`确认更正 ${code}`)
     assert.match(last(), /没有匹配|已变化/)
     assert.equal(lm.store.get(old.id).text, action === 'edit' ? '人工修改' : '群里周六喝咖啡')
   }
+})
+
+test('/memory 只保留状态及主人私聊整理，旧操作不泄露正文、不改库或消耗自然语言确认', async t => {
+  const { h, lm } = await boot(t)
+  const old = lm.store.add({ scope: 'private:' + ADMIN_QQ, text: '主人喜欢乌龙茶', tags: ['乌龙茶'] })
+  let id = 200
+  const send = async text => {
+    await emitRaw(h.kernel, privateEvent({ text, messageId: ++id }))
+    return h.sent.at(-1).wire
+  }
+  for (const status of ['/memory', '/memory status']) assert.match(await send(status), /长期记忆/)
+  const preview = await send('你记错了，我已经不喝乌龙茶了')
+  const code = preview.match(/确认更正 ([a-f0-9]{6})/)[1]
+  assert.doesNotMatch(preview, /\/memory/)
+  for (const sub of ['list', 'list 30', `correct ${old.id} 胡乱修改`, `confirm ${code}`, `cancel ${code}`, `forget ${old.id}`, `restore ${old.id}`]) {
+    const answer = await send('/memory ' + sub)
+    assert.match(answer, /\/memory status/)
+    assert.doesNotMatch(answer, /乌龙茶|记忆更正预览/)
+    assert.equal(lm.store.get(old.id).text, '主人喜欢乌龙茶')
+    assert.equal(lm.store.get(old.id).forgottenAt, 0)
+  }
+  assert.match(await send('取消更正 ' + code), /已取消/)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/memory organize' }))
+  assert.match(h.sent.at(-1).wire, /主人私聊/)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
+async function privateRecallFixture(t, plugin) {
+  const config = baseCfg(plugin)
+  config.pluginConfig['anti-repeat'] = { enabled: false } // 连续用同一句提问验证去重边界
+  const h = await bootKernel({ config })
+  t.after(() => h.dispose())
+  const lm = h.kernel.shared.longMemory
+  const scope = 'private:' + ADMIN_QQ
+  let messageId = 8100
+  const ask = async (text, { reply, userId, consume = true } = {}) => {
+    const raw = privateEvent({ text, userId, messageId: ++messageId })
+    if (reply) raw.message.unshift({ type: 'reply', data: { id: String(reply) } })
+    const before = h.ctx._prompts.length
+    await emitRaw(h.kernel, raw)
+    assert.equal(h.ctx._prompts.length, before + 1)
+    const req = h.ctx._prompts.at(-1)
+    const session = { id: req.sessionId }
+    if (consume) {
+      h.ctx.emit('session/event', session, { type: 'turn/start' })
+      h.ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+      h.ctx.emit('session/event', session, { type: 'turn/end' })
+    }
+    return req.content[0].text
+  }
+  const set = async (field, value) => {
+    const result = await h.kernel.handleAdminRpc('set', { key: 'long-memory.' + field, value })
+    assert.equal(result.ok, true)
+  }
+  return { h, lm, scope, ask, set }
+}
+
+test('主人私聊只用已消费的本人输入补足追问，普通新问题和话题切换不翻旧事', async t => {
+  const { h, lm, scope, ask } = await privateRecallFixture(t, { privateRecallDedup: 0 })
+  h.kernel.onebot.friendList = async () => [{ user_id: 10002 }]
+  await ask('记得我的笔记本吗', { consume: false })
+  const laptop = lm.store.add({ scope, text: '轻薄本使用霜蓝显卡', tags: ['笔记本'] })
+  const detail = /霜蓝显卡/
+  assert.doesNotMatch(await ask('那它能跑这个模型吗'), detail)
+  await ask('笔记本还能升级吗', { userId: 10002 })
+  assert.doesNotMatch(await ask('那它能跑这个模型吗'), detail)
+  lm.store.forget(laptop.id)
+  assert.doesNotMatch(await ask('我的笔记本还有扩展位吗'), detail)
+  lm.store.restore(laptop.id)
+  assert.doesNotMatch(await ask('晚上吃什么呢'), detail)
+  assert.match(await ask('那它能跑这个模型吗'), detail)
+  assert.equal(lm.store.get(laptop.id).lastReinforcedAt, 0, '前文只供检索，本人当前句没重提就不续期')
+  await ask('换个话题')
+  assert.doesNotMatch(await ask('那它能跑这个模型吗'), detail)
+})
+
+test('主人私聊引用只参考已核实原文，不猜缺失引用，线索长度及开关热改生效', async t => {
+  const { h, lm, scope, ask, set } = await privateRecallFixture(t, { privateRecallDedup: 0 })
+  const laptop = lm.store.add({ scope, text: '轻薄本使用霜蓝显卡', tags: ['笔记本'] })
+  h.kernel.onebot.msgById = async id => ({ message_id: id, sender: { user_id: Number(id) === -11 ? ADMIN_QQ : 10002 },
+    message_type: 'private', message: '你提到的笔记本' })
+  const askQuoted = (reply = -11) => ask('这个能升级吗', { reply })
+  assert.match(await askQuoted(), /霜蓝显卡/)
+  assert.equal(lm.store.get(laptop.id).lastReinforcedAt, 0)
+  await ask('笔记本还好')
+  assert.doesNotMatch(await askQuoted(-13), /霜蓝显卡|你提到的笔记本/)
+  await set('privateRecallChars', 2)
+  assert.doesNotMatch(await askQuoted(), /霜蓝显卡/)
+  await set('privateRecallChars', 30)
+  assert.match(await askQuoted(), /霜蓝显卡/)
+  await set('privateRecallQuote', false)
+  const prompt = await askQuoted()
+  assert.match(prompt, /你提到的笔记本/)
+  assert.doesNotMatch(prompt, /霜蓝显卡/)
+})
+
+test('私聊同版记忆跨输入去重，修订、压缩成功、重置、超过条数和分钟窗口均可重现', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { h, lm, scope, ask } = await privateRecallFixture(t, { privateRecallDedup: 2, privateRecallMinutes: 1 })
+  const laptop = lm.store.add({ scope, text: '轻薄本使用霜蓝显卡', tags: ['笔记本'] })
+  const poll = () => ask('我的笔记本呢')
+  assert.match(await poll(), /霜蓝显卡/)
+  assert.doesNotMatch(await poll(), /霜蓝显卡/)
+  lm.store.edit(laptop.id, { text: '轻薄本换了绿松显卡' })
+  assert.match(await poll(), /绿松显卡/)
+  const compact = (id, error) => h.ctx.emit('session/event', { id }, { type: 'compaction/end', data: { error } })
+  compact('other-session')
+  compact(h.kernel.dsh.sessionOf(scope), '失败')
+  assert.doesNotMatch(await poll(), /绿松显卡/)
+  compact(h.kernel.dsh.sessionOf(scope))
+  assert.match(await poll(), /绿松显卡/)
+  for (let i = 0; i < 2; i++) assert.doesNotMatch(await poll(), /绿松显卡/)
+  assert.match(await poll(), /绿松显卡/)
+  t.mock.timers.tick(59999)
+  assert.doesNotMatch(await poll(), /绿松显卡/)
+  t.mock.timers.tick(1)
+  assert.match(await poll(), /绿松显卡/)
+  await emitRaw(h.kernel, privateEvent({ text: '/reset', messageId: 9134 }))
+  assert.doesNotMatch(await ask('那它能跑这个模型吗'), /绿松显卡/)
+  assert.match(await poll(), /绿松显卡/)
 })
 
 test('闹钟插件未装配时给出降级说明，普通记忆不受影响', async t => {
@@ -1011,7 +1138,7 @@ test('整理接口：响应头和响应体共用截止，正常响应与读体�
 })
 
 test('普通记忆只有同会话实际消费才记账，提交失败、重复消费和入队后修订不误强化', async t => {
-  const { h, lm } = await boot(t)
+  const { h, lm } = await boot(t, { plugin: { privateRecallDedup: 0 } })
   const scope = 'private:' + ADMIN_QQ
   const memory = lm.store.add({ scope, text: '在做 Godot 游戏项目', tags: ['Godot'] })
   const run = async id => {
@@ -1031,6 +1158,7 @@ test('普通记忆只有同会话实际消费才记账，提交失败、重复�
   consume(req); consume(req)
   assert.equal(lm.store.get(memory.id).reinforceCount, 1)
   const pending = await run(8803)
+  assert.match(pending.content[0].text, /在做 Godot/)
   lm.store.edit(memory.id, { text: '已完成 Godot 游戏项目' })
   const count = lm.store.get(memory.id).recallCount
   consume(pending)

@@ -270,6 +270,27 @@ test('WAKE-D/E 引用本机消息 → quote 唤醒；引用别人 → 不越界'
   assert.equal(h2.ctx._prompts.length, 0, '引用别人不唤醒')
 })
 
+test('纯呼名应答与回戳分别按毫秒冷却，纯呼名冷却期间仍刷新窗口', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const h = await boot(t, { gate: { callAckMs: 1250, pokeCooldownMs: 350, groupFollowUpMs: 1 } })
+  let id = 250
+  const call = () => emitRaw(h.kernel, groupAtEvent({ text: '', messageId: ++id, userId: MEMBER_QQ }))
+  const poke = () => emitRaw(h.kernel, { post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+    group_id: GROUP_ID, user_id: MEMBER_QQ, target_id: 999999 })
+  await call(); await poke()
+  t.mock.timers.tick(349); await poke(); assert.equal(h.sent.length, 2)
+  t.mock.timers.tick(1); await poke(); assert.equal(h.sent.length, 3)
+  t.mock.timers.tick(899); await call(); assert.equal(h.sent.length, 3)
+  assert.equal(h.kernel.conversation.hasOpen('group:' + GROUP_ID, MEMBER_QQ), true)
+  t.mock.timers.tick(1); await call(); assert.equal(h.sent.length, 4)
+  for (const field of ['callAckMs', 'pokeCooldownMs']) {
+    assert.equal((await h.kernel.handleAdminRpc('set', { key: 'gate-wake.' + field, value: 0 })).ok, true)
+  }
+  await call(); await poke(); await poke()
+  assert.equal(h.sent.length, 7)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
 test('WAKE-POKE 被戳：回戳 + 回一句话；戳别人不理会', async (t) => {
   const h = await boot(t)
   const pokes = []
@@ -339,9 +360,13 @@ test('CMD-1 /help：任意人可用，从命令表动态生成，零 token', asy
   const h = await boot(t)
   await emitRaw(h.kernel, memberGroupEvent('/help', { id: 30 }))
   await waitFor(() => h.sent.length === 1, { label: '/help 回复' })
-  const text = h.sent[0].wire
-  for (const cmd of ['/status', '/reset', '/cancel', '/history']) assert.ok(text.includes(cmd), `应列出 ${cmd}`)
-  assert.doesNotMatch(text, /\/quota/)
+  const member = h.sent[0].wire
+  assert.match(member, /^\/help /m)
+  assert.doesNotMatch(member, /^\/(?:sidecar|tone|reset|history|memory|空间|qzone|status|quota) /m)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/help', messageId: 301 }))
+  const text = h.sent.at(-1).wire
+  for (const cmd of ['/reset', '/cancel', '/history']) assert.ok(text.includes(cmd), `应列出 ${cmd}`)
+  assert.doesNotMatch(text, /\/(?:status|quota)|clear \[QQ/)
   for (const cmd of ['history', 'tone']) {
     const line = text.split('\n').find(s => s.startsWith('/' + cmd + ' - '))
     assert.ok(line, `应列出 ${cmd}`)
@@ -376,7 +401,7 @@ test('聊天偏好由明确唤醒的主人设置，追问与换话题只对当�
 
 test('CMD-2 非主人调用主人命令一律被拒', async (t) => {
   const h = await boot(t)
-  for (const cmd of ['/status', '/reset', '/resetall confirm', '/cancel', '/quota']) {
+  for (const cmd of ['/history', '/reset', '/resetall confirm', '/cancel', '/tone']) {
     await emitRaw(h.kernel, memberGroupEvent(cmd, { id: 31 }))
   }
   await waitFor(() => h.sent.length >= 5, { label: '拒绝回执' })
@@ -384,14 +409,32 @@ test('CMD-2 非主人调用主人命令一律被拒', async (t) => {
   assert.equal(h.ctx._prompts.length, 0)
 })
 
-test('CMD-3 /status 主人：显示本线会话', async (t) => {
+test('CMD-3 退役的状态与额度命令不显示会话信息，不会交给模型执行', async (t) => {
   const h = await boot(t)
   await emitRaw(h.kernel, groupAtEvent({ text: '你好', messageId: 32 }))
   await waitFor(() => h.ctx._prompts[0], { label: '先建会话' })
-  await emitRaw(h.kernel, groupAtEvent({ text: '/status', messageId: 33 }))
-  await waitFor(() => h.sent.length >= 1, { label: '/status 回执' })
-  assert.ok(h.sent.at(-1).wire.includes('状态'))
-  assert.ok(h.sent.at(-1).wire.includes('群聊'), '显示聊天类型（chatKey 里的号码会被出口脱敏，别断言原串）')
+  for (const [i, text] of ['/status', '/quota'].entries()) {
+    assert.equal(h.kernel.status().commands.includes(text.slice(1)), false)
+    await emitRaw(h.kernel, groupAtEvent({ text, messageId: 33 + i }))
+  }
+  assert.equal(h.sent.length, 0)
+  assert.equal(h.ctx._prompts.length, 1)
+})
+
+test('指定 QQ 号和多余参数不能误清语气记录，仍可明确清本聊天或全部', async t => {
+  const h = await boot(t)
+  const calls = []
+  h.kernel.shared.toneGuard.clear = (...args) => { calls.push(args); return 1 }
+  let id = 500
+  const clear = suffix => emitRaw(h.kernel, groupAtEvent({ text: '/tone clear' + suffix, messageId: ++id }))
+  for (const suffix of [' ' + MEMBER_QQ, ' other', ' all now']) {
+    await clear(suffix)
+    assert.match(h.sent.at(-1).wire, /未清除/)
+  }
+  assert.equal(calls.length, 0)
+  await clear('')
+  await clear(' all')
+  assert.deepEqual(calls, [[`group:${GROUP_ID}`, 0], ['', 0]])
 })
 
 test('CMD-4 /reset：归档旧会话 + 删映射；下一条消息开新会话', async (t) => {
@@ -420,10 +463,109 @@ test('CMD-5 /resetall：不带 confirm 只提示不动；confirm 后归档并清
   await waitFor(() => h.sent.length >= 1, { label: '提示' })
   assert.ok(h.sent.at(-1).wire.includes('/resetall confirm'))
   assert.ok(h.kernel.dsh.sessions?.get?.(`group:${GROUP_ID}`), '不带 confirm 不删映射')
+  for (const arg of ['不是确认', 'unconfirmed', 'yes?', 'confirm 吗']) {
+    await emitRaw(h.kernel, groupAtEvent({ text: '/resetall ' + arg, messageId: 510 + arg.length }))
+    assert.match(h.sent.at(-1).wire, /resetall confirm/)
+    assert.equal(h.ctx._workspaceRegistry.archived.length, 0)
+  }
   await emitRaw(h.kernel, groupAtEvent({ text: '/resetall confirm', messageId: 52 }))
   await waitFor(() => h.ctx._workspaceRegistry.archived.length > 0, { label: 'confirm 后归档' })
   assert.equal(h.kernel.dsh.sessions?.get?.(`group:${GROUP_ID}`), undefined)
 })
+
+for (const cmd of ['/cancel', '/reset', '/resetall confirm']) {
+  test(`${cmd} 处理尚无会话的首批消息，权限、会话范围与下一条输入独立`, async t => {
+    const h = await boot(t, { config: { pacing: { merge: { enabled: true } } } })
+    const send = (text, messageId, group_id = GROUP_ID, userId = ADMIN_QQ) =>
+      emitRaw(h.kernel, { ...groupAtEvent({ text, messageId, userId }), group_id })
+    await send('旧的提问', 101)
+    await send('隔壁群的问题', 102, GROUP_ID + 1)
+    await send(cmd, 103, GROUP_ID, MEMBER_QQ)
+    assert.equal(h.kernel.workCounts().batches, 2)
+    await send(cmd, 104)
+    if (cmd === '/cancel') assert.match(h.sent.at(-1).wire, /已取消 1 条待答消息/)
+    const all = cmd.startsWith('/resetall')
+    assert.equal(h.kernel.workCounts().batches, all ? 0 : 1)
+    await send('新的提问', 105)
+    for (const id of [GROUP_ID, GROUP_ID + 1]) {
+      const key = 'group:' + id
+      h.kernel.pacing.flush(key)
+      await h.kernel.state.serialize(key, () => {})
+    }
+    const text = h.ctx._prompts.map(p => p.content[0].text).join('\n')
+    assert.doesNotMatch(text, /旧的提问/)
+    assert.match(text, /新的提问/)
+    assert.equal(text.includes('隔壁群的问题'), !all)
+  })
+}
+
+test('/cancel 同时丢弃待合并的接话，保留对话窗口，宿主未确认时说清范围', async t => {
+  const h = await boot(t)
+  const key = 'group:' + GROUP_ID
+  h.kernel.dsh.sessions.set(key, 'mock-session')
+  h.ctx.sessionController.cancel = async () => ({ cancelled: false })
+  h.kernel.conversation.open(key, ADMIN_QQ)
+  await emitRaw(h.kernel, groupAtEvent({ text: '之前那条', messageId: 81, at: false }))
+  await emitRaw(h.kernel, groupAtEvent({ text: '/cancel', messageId: 82 }))
+  assert.match(h.sent.at(-1).wire, /已取消 1 条待答消息[\s\S]*未确认/)
+  await emitRaw(h.kernel, groupAtEvent({ text: '新问题', messageId: 83, at: false }))
+  await h.kernel.conversation.flush(key, ADMIN_QQ)
+  assert.equal(h.ctx._prompts.length, 1)
+  assert.doesNotMatch(h.ctx._prompts[0].content[0].text, /之前那条/)
+  assert.match(h.ctx._prompts[0].content[0].text, /新问题/)
+})
+
+for (const phase of ['群历史', '建会话']) {
+  test(`/cancel 在${phase}等待中叫停，延迟完成不能补发`, async t => {
+    const h = await boot(t)
+    const { promise, resolve } = Promise.withResolvers()
+    const started = Promise.withResolvers()
+    const slow = () => { started.resolve(); return promise }
+    if (phase === '群历史') h.kernel.onebot.groupHistory = slow
+    else h.ctx.sessionController.create = slow
+    const first = emitRaw(h.kernel, groupAtEvent({ text: '先写一份', messageId: 71 }))
+    await started.promise
+    await emitRaw(h.kernel, groupAtEvent({ text: '/cancel', messageId: 72 }))
+    resolve(phase === '群历史' ? [] : { sessionId: 'late' })
+    await first
+    assert.match(h.sent.at(-1).wire, /已取消 1 条待答消息/)
+    assert.equal(h.ctx._prompts.length, 0)
+    assert.equal(h.kernel.workCounts().batches, 0)
+  })
+}
+
+for (const phase of ['引用反查', '旧会话消失', '附件拒收']) {
+  test(`/cancel 后${phase}才返回，不能继续提交或重试`, async t => {
+    const h = await boot(t)
+    const lookup = phase === '引用反查'
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    if (lookup) {
+      h.kernel.onebot.msgById = async () => {
+        entered.resolve()
+        await release.promise
+        return { group_id: GROUP_ID, message: '上一条回复', sender: { user_id: h.kernel.onebot.selfId } }
+      }
+    } else {
+      if (phase === '附件拒收') h.kernel.pipeline.use('before-turn', ev => {
+        ev.imageParts.push({ name: 'qq-image', mediaType: 'image/png', data: 'AAAA' })
+      })
+      h.ctx.setPromptHandler(async () => {
+        entered.resolve()
+        await release.promise
+        throw new Error(phase === '附件拒收' ? 'IMAGES_TOO_LARGE' : 'session/not-found')
+      })
+    }
+    const first = emitRaw(h.kernel, groupAtEvent({ text: '看看这个', messageId: 95, at: !lookup, replyTo: lookup ? -55 : null }))
+    await entered.promise
+    await emitRaw(h.kernel, groupAtEvent({ text: '/cancel', messageId: 96 }))
+    release.resolve()
+    await first
+    assert.equal(h.ctx._prompts.length, lookup ? 0 : 1)
+    assert.equal(h.kernel.workCounts().pending, 0)
+    assert.equal(h.sent.length, 1, '只发命令回执')
+  })
+}
 
 test('CMD-7 /history：群历史进 prompt 并放行进模型；命令后正题不被吃掉', async (t) => {
   const h = await boot(t)
@@ -653,6 +795,19 @@ test('CMD-7b /history 上限 500：请求条数被夹到 500，默认仍是 50',
   await emitRaw(h.kernel, groupAtEvent({ text: '/history', messageId: 62 }))
   await waitFor(() => asked.length >= 2, { label: '/history 默认' })
   assert.equal(asked[1], 52, `不带参数应默认 50（请求 50+2），实际 ${asked[1]}`)
+
+  for (const [key, value] of [['historyDefaultCount', 12], ['historyMaxCount', 18]]) {
+    assert.equal((await h.kernel.handleAdminRpc('set', { key: 'commands.' + key, value })).ok, true)
+  }
+  for (const [i, [prompt, count, question]] of [
+    ['今天下午3点说了什么', 12, '今天下午3点说了什么'],
+    ['3点说了什么', 12, '3点说了什么'],
+    ['25 归纳2026年的安排', 18, '归纳2026年的安排'],
+  ].entries()) {
+    await emitRaw(h.kernel, groupAtEvent({ text: '/history ' + prompt, messageId: 63 + i }))
+    assert.equal(asked.at(-1), count + 2)
+    assert.ok(h.ctx._prompts.at(-1).content[0].text.includes(question))
+  }
 })
 
 test('send_message 的 sticker 参数：插件没装/没开 → 如实说被忽略；装了 → 走 shared 钩子发出', async (t) => {

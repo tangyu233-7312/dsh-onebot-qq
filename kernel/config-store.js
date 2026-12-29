@@ -36,6 +36,7 @@ import { defaultRules } from './compaction-rules.js'
 // 提示词由独立注册表处理，保留用户未配置和主动清空的区别。
 const { prompts: _prompts, ...replyConfig } = REPLY_DEFAULTS
 export const CONFIG_VERSION = 2
+export const SUBMISSION_FAILURE_TEXT = '这条消息没能正常处理，请稍后再试。'
 
 /** 不含任何私有值的默认配置（adminQq = 0 表示未配置，激活时会明确报错）。 */
 export function defaultConfig() {
@@ -62,6 +63,7 @@ export function defaultConfig() {
       sessionsFile: 'state/sessions.json',
     },
     outbound: {
+      submissionFailureText: SUBMISSION_FAILURE_TEXT,
       replyMaxLength: 3000,
       longForwardThreshold: 400,
       longForwardChunkSize: 800,

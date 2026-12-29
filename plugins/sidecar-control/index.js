@@ -372,37 +372,47 @@ export default {
     bot.registerCommand('sidecar', {
       permission: 'master',
       description: '侧车运维：/sidecar [status|start|stop|restart|log]',
-      async handler(_ev, args) {
+      async handler(ev, args) {
+        ev.stopped = true
+        ev.stopReason = 'sidecar-control:command'
         const act = String(args?.[0] || 'status').toLowerCase()
-        const reply = async (text) => bot.deliver(_ev.chatKey, text)
+        const reply = text => bot.deliver(ev.chatKey, text, { noForward: true })
+        if (ev.sender?.isMaster !== true || Number(ev.sender.qq) !== Number(bot.core.adminQq)) {
+          return reply('这个命令只有主人能用')
+        }
+        if (args?.length > 1 || !['status', 'start', 'stop', 'restart', 'log'].includes(act)) {
+          return reply('用法 /sidecar status、start、stop、restart 或 log')
+        }
         if (act === 'start') {
           const r = await startSidecar({ force: true })
-          await reply(r.ok ? `✅ 侧车已就绪${r.already ? '（本来就在跑）' : `（pid ${r.pid}）`}` : `⚠️ 起不来：${r.why}`)
+          await reply(r.ok ? '✅ 侧车已就绪' : '⚠️ 启动失败，请查看本机日志')
           return
         }
         if (act === 'stop') {
           const r = await stopSidecar()
-          await reply(r.ok ? `🛑 已停止（pid ${r.pid}）` : `⚠️ ${r.why}`)
+          await reply(r.ok ? '🛑 已停止' : '⚠️ 停止未确认，请查看本机日志')
           return
         }
         if (act === 'restart') {
           await stopSidecar()
           await new Promise((r) => setTimeout(r, 800))
           const r = await startSidecar({ force: true })
-          await reply(r.ok ? `🔄 已重启（pid ${r.pid}）` : `⚠️ 起不来：${r.why}`)
+          await reply(r.ok ? '🔄 侧车已就绪' : '⚠️ 重启未确认，请查看本机日志')
           return
         }
         if (act === 'log') {
-          const file = path.join(dirOf(), 'sidecar.log')
-          let text = ''
-          try { text = fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(-15).join('\n') } catch { /* 没有日志 */ }
-          await reply(text ? `📄 最近日志：\n${text}` : '没有 sidecar.log（当前是控制台/隐藏窗口模式，日志在那边）')
+          // 日志可能含签名链接、路径和账号。只读元数据，避免整份读入或发回 QQ。
+          if (ev.isGroup) return reply('请在主人私聊查询侧车日志状态')
+          const info = await fs.promises.stat(path.join(dirOf(), 'sidecar.log')).catch(() => null)
+          await reply(info?.isFile()
+            ? `侧车日志共 ${info.size} 字节，上次更新 ${info.mtime.toISOString()}。原文请在设备上查看。`
+            : '没有可读取的 sidecar.log，请检查侧车运行方式')
           return
         }
         const h = await health()
         await reply(h.up
-          ? `🟢 侧车在线\nffmpeg=${h.body?.ffmpeg} ffprobe=${h.body?.ffprobe}\n队列=${JSON.stringify(h.body?.queue || {})}\n目录=${dirOf()}`
-          : `🔴 侧车离线（${h.why}）\n目录=${dirOf()}\n发 /sidecar start 让我拉起来`)
+          ? `🟢 侧车在线\nffmpeg=${Boolean(h.body?.ffmpeg)} ffprobe=${Boolean(h.body?.ffprobe)}`
+          : '🔴 侧车离线，请核对侧车服务状态')
       },
     })
 

@@ -1,3 +1,6 @@
+import { mediaControls } from '../../kernel/media-settings.js'
+import { setupImageFollowup } from './followup.js'
+
 /** 控制台配置；缓存和入站素材装配由内核统一管理。 */
 export default {
   id: 'media-context', title: '历史看图与图片缓存', order: 42,
@@ -16,6 +19,7 @@ export default {
       label: '历史图片总画面上限', hint: '静图算1张，GIF每帧算1张。当前图片优先，历史只使用剩余额度。' },
     turnMaxFrames: { type: 'int', default: 12, min: 4, max: 48, group: '文件与图片', section: '群聊历史图片',
       label: '整轮画面预算目标', hint: '当前消息已有很多图片时缩减历史附图；不会为凑此数截断当前消息的图片。' },
+    ...mediaControls,
     cacheEnabled: { type: 'bool', default: true, group: '文件与图片', section: '图片缓存（群聊与私聊）',
       label: '保留收到的图片原件', hint: '后台下载原图，真正需要看动图时才抽帧；缓存命中仍照常把本轮选中的图片交给模型。' },
     cacheHours: { type: 'int', default: 24, min: 1, max: 168, unit: '小时', group: '文件与图片', section: '图片缓存（群聊与私聊）',
@@ -36,5 +40,5 @@ export default {
           + (last ? '\n上轮历史：候选 ' + last.candidates + '，加载 ' + last.media + ' 个媒体/' + last.frames + ' 张画面，未读取 ' + last.skipped : '')
       } },
   },
-  setup() {},
+  setup: setupImageFollowup,
 }

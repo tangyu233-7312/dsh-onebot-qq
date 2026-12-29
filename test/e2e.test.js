@@ -131,7 +131,7 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
   ctx.setPromptHandler(async () => {})
   fake.pushEvent(fake.groupMessage({ text: '/help', messageId: 5002 }))
   const sentHelp = await waitFor(() => fake.sent.find((s) => s.action === 'send_group_msg'), { label: '/help 回复' })
-  assert.ok(String(sentHelp.params.message).includes('/status'), '/help 应列出已注册命令')
+  assert.ok(String(sentHelp.params.message).includes('/draw_jobs'), '/help 应列出已注册命令')
   assert.equal(ctx._prompts.length, 0, '/help 不进模型（零 token）')
 
   // ── 5. 会话映射落盘（state/sessions.json）────────────────────

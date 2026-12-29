@@ -1,4 +1,5 @@
-import { REPLY_DEFAULTS } from '../kernel/pacing-defaults.js'
+import { MERGE_DEFAULTS, REPLY_DEFAULTS } from '../kernel/pacing-defaults.js'
+import { SUBMISSION_FAILURE_TEXT } from '../kernel/config-store.js'
 import { PROMPT_TEXT_DEFS } from '../kernel/prompt-texts.js'
 
 // ============================================================
@@ -57,6 +58,11 @@ export const CORE_CONTROLS = [
 
   // ── 出站（回复长度 / 长文卡片 / 引用）───────────────────────
   {
+    key: 'outbound.submissionFailureText', group: '消息设置', type: 'text', label: '消息提交失败提示',
+    default: SUBMISSION_FAILURE_TEXT,
+    hint: '普通对话建会话或提交失败时发给 QQ 的文字。不会附加内部错误。留空后不发，主动接话失败始终保持安静。',
+  },
+  {
     key: 'outbound.replyMaxLength', group: '消息设置', type: 'int', label: '单条字数上限',
     min: 100, max: 100000, step: 100, default: 3000,
     hint: '网关硬上限：超过直接报错，让模型精简重发；兜底路径会在换行处切段逐条发。',
@@ -85,16 +91,21 @@ export const CORE_CONTROLS = [
     key: 'outbound.groupContextCount', group: '群聊', type: 'int', label: '入站条数上限',
     min: 0, max: 50, step: 1, default: 10,
     hint: '**每轮最多带几条“还没给它看过的”群消息**（不是固定带这么多）。\n'
-      + '怎么算：只取上一次回复之后群里新来的消息，最多 N 条（按时间旧→新，只取 30 分钟内的，本条消息本身不算）；'
+      + '只取新来的群消息，按时间从旧到新排列，不含本条。回看时长在「群聊上文与总结」中设置。'
       + '新消息超过 N 条时**只给最后 N 条，更早的直接丢弃、之后也不会补** —— 所以这是个封顶值。\n'
-      + '调大 = 它更能接上前文（尤其是它沉默一阵、群里刷了几十条之后），代价是每轮多几十个 token（每条约 20 token，走的是未缓存输入）。\n'
+      + '调大后可参考更多前文。实际输入量还取决于消息长度和引用层数。\n'
       + '0 = 完全不带上文；一般 10~20 够用；要一次性看很多条用 `/history N`，别靠这里顶。',
   },
 
   // ── 静默合批（连发的几条并成一轮）──────────────────────────
   {
     key: 'pacing.merge.enabled', group: '消息设置', type: 'bool', label: '静默合批（连发的几条并成一轮）', default: true,
-    hint: '同一群里几百毫秒内连着叫它的几条消息并成一轮 —— 省钱、也更像“等别人说完再开口”。',
+    hint: '同群连着叫它的几条消息并成一轮。普通私聊还需设置下方的等待时间。',
+  },
+  {
+    key: 'pacing.merge.privateWindowMs', group: '消息设置', type: 'int', label: '私聊连发等待', unit: '毫秒',
+    min: 0, max: 10000, step: 1, default: MERGE_DEFAULTS.privateWindowMs,
+    hint: '0 立即提交。填 500 会等最后一条之后安静 500 毫秒再一起回答，受合批最长等待限制。正在回复时直接插话，临时会话不合并。',
   },
   {
     key: 'pacing.merge.windowMs', group: '消息设置', type: 'int', label: '合批等待（冷清时）', unit: '毫秒',

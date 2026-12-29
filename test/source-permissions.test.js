@@ -165,32 +165,41 @@ test('共享参考目录的软链不能把其它会话文件变成公共参考�
   await assert.rejects(h.tools.get('generate_image').execute({ prompt: '测试', image: path.join(refs, 'leak', 'private.png') }), /来源权限/)
 })
 
-test('主人/memory群内仅本群，猜其它作用域ID不能管理，主人私聊仍可全局管理', async t => {
+test('主人/memory只查状态，群内工具只读本群，旧命令不能读取或改写任何范围的条目', async t => {
   const dir = fixtureDir(t), h = harness(t, dir, { enabled: true, autoOrganize: false, groupsMode: 'all', privateAll: true })
   memory.setup(h.bot)
   const store = h.bot.shared.longMemory.store
-  const rows = ['group:20001', 'group:20002', 'private:10001', 'private:10002'].map(scope => store.add({ scope, text: '正文-' + scope, importance: 0.8 }))
+  const scopes = ['group:20001', 'group:20002', 'private:10001', 'private:10002']
+  const rows = scopes.map(scope => store.add({ scope, text: '正文-' + scope, importance: 0.8 }))
   store.recordOrganize({ error: 'private:10002 的合成私聊整理失败 PRIVATE-ERROR-DETAIL' })
   const cmd = h.commands.get('memory')
   const ev = { chatKey: 'group:20001', sender: { qq: 10001, isMaster: true } }
   await cmd.handler(ev, ['list', '50'])
-  assert.match(h.sent.at(-1).text, /正文-group:20001/)
-  assert.doesNotMatch(h.sent.at(-1).text, /正文-group:20002|正文-private:/)
+  assert.match(h.sent.at(-1).text, /控制台/)
+  assert.doesNotMatch(h.sent.at(-1).text, /正文-/)
   await cmd.handler(ev, ['status'])
   assert.match(h.sent.at(-1).text, /长期记忆：1 条/)
   assert.doesNotMatch(h.sent.at(-1).text, /private:10002|PRIVATE-ERROR-DETAIL/)
   h.setTurn({ chatKey: ev.chatKey, isMaster: true })
   assert.equal((await h.tools.get('memory_status').execute()).lastError, '')
+  const read = await h.tools.get('recall_memory').execute({ query: '正文' })
+  assert.deepEqual(read.items.map(item => item.text), ['正文-group:20001'])
   for (const sub of ['forget', 'restore']) {
-    await cmd.handler(ev, [sub, rows[2].id])
-    assert.match(h.sent.at(-1).text, /没有.*管理权限/)
-    assert.equal(Number(store.get(rows[2].id).forgottenAt) || 0, 0)
+    for (const row of [rows[0], rows[2]]) {
+      if (sub === 'restore') store.forget(row.id)
+      const before = store.get(row.id).forgottenAt
+      await cmd.handler(ev, [sub, row.id])
+      assert.match(h.sent.at(-1).text, /控制台/)
+      assert.equal(store.get(row.id).forgottenAt, before)
+    }
   }
   await cmd.handler(ev, ['organize'])
   assert.match(h.sent.at(-1).text, /主人私聊/)
   await cmd.handler({ ...ev, chatKey: 'private:10001' }, ['list', '50'])
-  for (const scope of ['group:20001', 'group:20002', 'private:10001', 'private:10002']) assert.ok(h.sent.at(-1).text.includes('正文-' + scope))
+  assert.doesNotMatch(h.sent.at(-1).text, /正文-/)
   await cmd.handler({ ...ev, chatKey: 'private:10001' }, ['status'])
+  assert.match(h.sent.at(-1).text, /长期记忆：2 条（已忘 2 条）/)
+  assert.deepEqual(h.bot.shared.longMemory.resolvedRows().map(row => row.text).sort(), scopes.map(scope => '正文-' + scope))
   assert.match(h.sent.at(-1).text, /PRIVATE-ERROR-DETAIL/)
   h.setTurn({ chatKey: 'private:10001', isMaster: true })
   assert.match((await h.tools.get('memory_status').execute()).lastError, /PRIVATE-ERROR-DETAIL/)

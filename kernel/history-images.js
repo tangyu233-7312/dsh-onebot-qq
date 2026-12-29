@@ -1,14 +1,16 @@
 import { extractText } from './format.js'
 import { loadIncomingImages } from './incoming-images.js'
 import { renderPromptText } from './prompt-texts.js'
+import { mediaValue } from './media-settings.js'
 
 /** 图片每轮从最近窗口重选；文字仍可沿用增量水位，不要求模型翻旧图。 */
 export async function appendHistoryImages(ev, { config = {}, messages, count = 10, cache, onebot, tmp, shrink, readGif, log, now = Date.now,
   // 提示词渲染器（控制台「提示词」页可改）；不传就按出厂文案
   promptText = renderPromptText } = {}) {
-  if (!ev.isGroup || config.enabled === false || !(count > 0)) return null
+  // 明确追问某份素材时，不能再用背景图改变“第几张”的含义，尤其在原图取回失败时。
+  if (!ev.isGroup || ev._scratch.mediaFollowup || config.enabled === false || !(count > 0)) return null
   if (ev.wake?.kind === 'proactive' ? config.proactiveEnabled === false : config.groupEnabled === false) return null
-  const since = now() - 30 * 60000
+  const since = now() - mediaValue(config, 'historyMaxAgeMin') * 60000
   let images = []
   if (Array.isArray(messages)) {
     for (const msg of messages.slice(-count).reverse()) {
@@ -35,7 +37,7 @@ export async function appendHistoryImages(ev, { config = {}, messages, count = 1
   // 为判定重复图可多检查少量候选，但不能因一条刷屏消息下载数百个文件。
   const selected = images.slice(0, history.maxMedia * 3)
   const result = await loadIncomingImages(ev, { images: selected, history, cache, onebot, tmp, shrink, readGif, log,
-    promptText, limits: { totalMs: 10000, downloadMs: 5000 } })
+    promptText, now, config })
   result.candidates = images.length
   result.skipped += images.length - selected.length
   ev.hint.push(promptText('historyImages.status', {

@@ -178,6 +178,9 @@ export function registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, fail
 
   bot.registerCommand('draw', {
     permission: 'any',
+    visible: ev => cfg.enabled !== false && cfg.drawCommand !== false
+      && (cfg.drawPermission !== 'master' || ev.sender?.isMaster)
+      && bot.allowedInGroup?.(ev.chatKey, 'image') !== false,
     description: '直接生成图片（不经过聊天模型）；群聊需 @ 本机，可附图或引用一张图做图生图',
     async handler(ev) {
       const m = String(ev.text || '').trim().match(DRAW_RE)

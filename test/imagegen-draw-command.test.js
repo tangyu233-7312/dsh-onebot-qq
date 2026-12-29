@@ -22,6 +22,7 @@ import http from 'node:http'
 import { bootKernel, emitRaw, groupAtEvent, privateEvent, ADMIN_QQ, MEMBER_QQ, GROUP_ID } from './helpers.mjs'
 import { createEvent, createTurnContext } from '../contracts.js'
 import { turnStore } from '../kernel/state-pipeline.js'
+import { DeliveryError } from '../kernel/onebot-adapter.js'
 import { collectSchema } from '../admin/schema.js'
 
 const PNG = Buffer.from(
@@ -31,7 +32,7 @@ const PNG = Buffer.from(
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** 假生图站点：/images/generations 与 /images/edits 都回一张 1x1 PNG；另外提供 /ref.png */
-async function fakeStation({ delayMs = 0 } = {}) {
+async function fakeStation({ delayMs = 0, fail = false } = {}) {
   const hits = []
   const server = http.createServer((req, res) => {
     const chunks = []
@@ -45,6 +46,11 @@ async function fakeStation({ delayMs = 0 } = {}) {
         return
       }
       if (delayMs) await sleep(delayMs)
+      if (fail) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'fixture unavailable' } }))
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }))
     })
@@ -129,6 +135,54 @@ test('DRAW-2 群里 @ 本机：文生图，提示词原样发出去，不进模�
   assert.equal(h.ctx._prompts.length, 0, '不该把消息交给模型')
   assert.equal(h.ctx._sessions.size, 0, '不该建会话')
 })
+
+test('生图确认投递后只有同一人能用“你刚才画的那张图”追问，不会重画', async t => {
+  const station = await fakeStation()
+  t.after(() => station.close())
+  const h = await boot(t, station, { config: { pacing: { merge: { enabled: false } } } })
+  await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', messageId: 75 }))
+  let reads = 0
+  h.kernel.onebot.msgById = async message_id => {
+    reads++
+    return { message_id, group_id: GROUP_ID, sender: { user_id: h.kernel.onebot.selfId },
+      message: [{ type: 'image', data: { url: station.root + '/ref.png' } }] }
+  }
+  for (const [i, userId] of [MEMBER_QQ, ADMIN_QQ].entries()) {
+    await emitRaw(h.kernel, groupAtEvent({ text: '你刚才画的那张图里有什么', messageId: 76 + i, userId }))
+    assert.equal(reads, i)
+    assert.equal(h.ctx._prompts[i].content.filter(p => p.type === 'image').length, i)
+  }
+  assert.match(h.ctx._prompts[1].content[0].text, /机器人成品图消息\d+第1张已加载/)
+  assert.equal(gens(station).length, 1)
+})
+
+for (const [outcome, receipt] of [['sent', '已发送'], ['missing', '投递未确认'], ['rejected', '投递被拒绝']]) {
+  test('生成失败只尝试一次代答，工具和任务均按失败通知回执标明' + receipt, async t => {
+    const station = await fakeStation({ fail: true })
+    t.after(() => station.close())
+    const h = await boot(t, station)
+    let attempts = 0
+    h.kernel.onebot.sendMessage = async () => {
+      attempts++
+      if (attempts % 2 === 1) return 400 + attempts // 开始提示成功，不得用它代替末条通知回执
+      if (outcome === 'rejected') throw new DeliveryError('模拟拒绝', { outcome })
+      return outcome === 'sent' ? -400 - attempts : 0
+    }
+    const target = 'group:' + GROUP_ID
+    const tool = h.kernel.toolDefs.get('generate_image')
+    await assert.rejects(() => turnStore.run({ chatKey: target, isMaster: true },
+      () => tool.execute({ prompt: '一只猫', target })), error => {
+      assert.ok(error.message.includes('失败提示：' + receipt))
+      if (outcome !== 'sent') assert.doesNotMatch(error.message, /已把原因发到对话里/)
+      return true
+    })
+    await emitRaw(h.kernel, groupAtEvent({ text: '/draw 一只猫', messageId: 88 }))
+    assert.equal(h.kernel.shared.drawJobs()[0].state, outcome === 'sent' ? '生图失败，提示已发送' : receipt)
+    assert.equal(attempts, 4)
+    assert.equal(gens(station).length, 2)
+    assert.equal(medias(h).length, 0)
+  })
+}
 
 test('DRAW-3 私聊不需要 @', async (t) => {
   const station = await fakeStation()

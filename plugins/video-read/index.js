@@ -24,13 +24,14 @@
  * 状态（额度窗口）进 `bot.state.get(chatKey)._scratch`，遵守契约：插件不开全局 Map。
  */
 import fs from 'node:fs'
-import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
+import { migrateTimeoutConfig, timeoutField } from '../../kernel/plugin-timeout.js'
 import { withVideoQuota } from '../../kernel/video-quota.js'
 import { loadQuotedMessage } from '../../kernel/quoted-message.js'
-import { frameMediaType, shouldReadMedia, videoFailureText } from '../../kernel/media-input.js'
-import { requestSidecar } from '../../platform/sidecar-client.js'
+import { shouldReadMedia } from '../../kernel/media-input.js'
+import { extractText } from '../../kernel/format.js'
+import { readVideoSamples, registerVideoReader, videoHostAllowed } from '../../kernel/video-samples.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
-import { mergeAdjacentFrames, frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
+import { frameTimeLabel, frameTimelineText } from '../../platform/frame-timeline.js'
 
 const VIDEO_EXTENSION = /\.(mp4|mov|m4v|avi|mkv|flv|webm|wmv|ts)$/i
 
@@ -49,52 +50,16 @@ function isVideoFile(data) {
   return false
 }
 
-/**
- * 从原始段里挖视频。
- *
- * OneBot v11 规范是 `{type:'video', data:{file, file_id, url, path}}`，但 **协议端实际给的字段
- * 不一定齐**：`file` 可能是个文件名、`file_id` 可能空、`url` 可能没有。所以这里按优先级收集
- * **所有可能的把手**，交给下游 resolveLocal 逐个试 —— 而不是只取第一个非空就返回。
- * @returns {{file:string, fileId:string, url:string, local:string, keys:string[]}|null} keys = 实际拿到值的字段名（排障用）
- */
-/**
- * 兜底：协议端可能把 `message` 给成 CQ 码字符串（message_format=string），而不是段数组。
- * 那种情况下 videoSegOf 拿不到段 —— 这里从 CQ 串里捞 [CQ:video,...] / [CQ:file,...mp4...]。
- */
-function videoSegOfCqString(str, { nativeOnly = false } = {}) {
-  const text = String(str || '')
-  if (!text.includes('[CQ:')) return null
-  for (const m of text.matchAll(/\[CQ:(video|file),([^\]]*)\]/g)) {
-    const kind = m[1]
-    if (nativeOnly && kind === 'file') continue
-    const kv = {}
-    for (const part of m[2].split(',')) {
-      const i = part.indexOf('=')
-      if (i > 0) kv[part.slice(0, i).trim()] = part.slice(i + 1).trim()
-    }
-    const name = String(kv.file || kv.name || '')
-    if (kind === 'file' && !isVideoFile(kv)) continue
-    const file = name
-    const fileId = String(kv.file_id || kv.fid || '')
-    const fileHash = String(kv.file_hash || kv.fileHash || '')
-    const url = String(kv.url || kv.file_url || '')
-    const local = String(kv.path || kv.file_path || '')
-    const keys = Object.entries({ file, fileId, url, local }).filter(([, v]) => v).map(([k]) => k)
-    if (keys.length) return { kind, file, fileId, fileHash, url, local, keys }
-  }
-  return null
-}
-
-/** 引用反查拿回来的消息 → 视频段（段数组与 CQ 串两种形态都认） */
-function videoSegOfMsg(msg, options) {
-  if (!msg) return null
+/** 引用中的 CQ 串复用入站解码，保留文件名、哈希和地址中的转义字符。 */
+function videoSegOfMsg(original, options) {
+  const body = original?.message ?? original?.raw_message
+  const msg = body?.message ?? body?.raw_message ?? body
   if (Array.isArray(msg)) return videoSegOf({ rawSegments: msg }, options)
-  if (typeof msg === 'string') return videoSegOfCqString(msg, options)
-  const segs = msg.message ?? msg.raw_message
-  return Array.isArray(segs) ? videoSegOf({ rawSegments: segs }, options) : videoSegOfCqString(segs, options)
+  if (typeof msg !== 'string' || !msg.includes('[CQ:')) return null
+  return videoSegOf(extractText(msg), { ...options, fromCq: true })
 }
 
-function videoSegOf(ev, { nativeOnly = false } = {}) {
+function videoSegOf(ev, { nativeOnly = false, fromCq = false } = {}) {
   const segs = Array.isArray(ev?.rawSegments) ? ev.rawSegments : []
   for (const seg of segs) {
     const t = String(seg?.type || '')
@@ -113,11 +78,11 @@ function videoSegOf(ev, { nativeOnly = false } = {}) {
       }
       return ''
     }
-    const file = pick('file', 'filename')
+    const file = pick('file', fromCq ? 'name' : 'filename')
     const fileId = pick('file_id', 'fileId', 'fid')
     const fileHash = pick('file_hash', 'fileHash')
     const url = pick('url', 'file_url')
-    const local = pick('path', 'file_path', 'local_path')
+    const local = pick('path', 'file_path') || (!fromCq ? pick('local_path') : '')
     const keys = Object.entries({ file, fileId, url, local }).filter(([, v]) => v).map(([k]) => k)
     if (!keys.length) continue
     return { kind: t, file, fileId, fileHash, url, local, keys }
@@ -219,6 +184,19 @@ export default {
     const urlOf = () => String(cfg().sidecarUrl || '').trim()
     const SLOT = 'video-read:seg'
     const LAST_SEG = 'video-read:lastSeg'
+    registerVideoReader(bot, 'native', {
+      parse(original) {
+        const seg = videoSegOfMsg(original, { nativeOnly: true })
+        if (seg) seg.sourceUserId = original.sender?.user_id ?? original.user_id
+        return seg
+      },
+      async resolve(ev, seg, signal) {
+        const req = await videoRequest(ev, seg, signal)
+        if (req?.platform === 'file') return req
+        return req && videoHostAllowed(req.url, ['qq.com', 'gtimg.com', 'qianp.com', 'myqcloud.com', 'nt.qq.com.cn']) ? req : null
+      },
+    })
+
     /**
      * 上一条消息里的视频段（"先发视频、再单独 @它"那种）。超时就不认，用完即弃 ——
      * 不然用户下一次 @ 它还会被翻出几十秒前的旧视频。
@@ -262,8 +240,8 @@ export default {
     bot.on('before-turn', async (ev) => {
       // 诊断（info 级，默认就能看到）：只在这条消息"可能跟视频有关"时打，避免刷屏。
       // 排查「@它看不到视频」这类问题时，第一眼要知道卡在哪一步。
+      const near = ev.replyToId || ev._scratch?.[SLOT] || ev.rawSegments?.some?.(seg => seg?.type === 'video')
       const diag = (stage, extra = '') => {
-        const near = ev.replyToId || ev._scratch?.[SLOT] || /video/.test(JSON.stringify(ev.rawSegments || []))
         if (!near) return
         bot.log.info?.(`[看视频] ${ev.chatKey} ${stage}：wake=${ev.wake?.kind || '-'} replyTo=${ev.replyToId || '-'} ${extra}`)
       }
@@ -275,6 +253,8 @@ export default {
       if (!shouldReadMedia(ev, cfg())) { diag('跳过', '没叫它（onlyWhenAddressed）'); return }
       let seg = seg0
       let sourceMessageId = seg0 ? ev.messageId : ev.replyToId
+      let author = seg0 || !ev.replyToId ? ev.sender?.qq
+        : ev.quotedSenderQq ?? ev.quotedSenderId ?? ev._scratch?.quote?.senderId
       const bySender = recent(ev), key = String(ev.sender?.qq)
       const last = bySender?.get(key)
       // 明确引用优先。当前视频读过即消费，不能误删准备期间同人新发的视频。
@@ -293,8 +273,16 @@ export default {
         const raw = ev._scratch?.replyRawSegments
         // 原生video维持原行为；普通file须在下方连同会话元数据反查，不能只信裸段。
         const byKernel = Array.isArray(raw) && raw.length ? videoSegOf({ rawSegments: raw }, { nativeOnly: true }) : null
-        if (byKernel) { byKernel.__via = '引用反查(内核)'; seg = byKernel; ev._scratch[SLOT] = byKernel }
-        else diag('内核没留原始段', 'replyRawSegments=' + (Array.isArray(raw) ? raw.length + '段' : typeof raw))
+        if (byKernel) {
+          if (ev._scratch.quotedMessage) {
+            const q = await loadQuotedMessage(ev, bot.onebot).catch(() => null)
+            author = q?.sender?.user_id ?? q?.user_id
+          }
+          byKernel.sourceUserId = author
+          byKernel.__via = '引用反查(内核)'
+          seg = byKernel
+          ev._scratch[SLOT] = byKernel
+        } else diag('内核没留原始段', 'replyRawSegments=' + (Array.isArray(raw) ? raw.length + '段' : typeof raw))
       }
       if (!seg) {
         // before-turn 早于正文装配。与唤醒、正文、文件和转发共用当前引用的查询。
@@ -304,19 +292,19 @@ export default {
             const msgSegs = q?.message ?? q?.raw_message ?? []
             diag('反查', `q=${q ? 'ok' : 'null'} msgSegs=${Array.isArray(msgSegs) ? msgSegs.length + '段' : typeof msgSegs}`
               + (Array.isArray(msgSegs) ? ' 类型=' + msgSegs.map((x) => x?.type).join('/') : ''))
-            const qSeg = q ? (videoSegOfMsg(q.message ?? q.raw_message) || videoSegOfMsg(q)) : null
+            const qSeg = videoSegOfMsg(q)
             if (qSeg) {
+              author = q.sender?.user_id ?? q.user_id
               if (qSeg.kind === 'file') {
                 const sameChat = ev.isGroup
                   ? q.message_type === 'group' && q.group_id != null && String(q.group_id) === String(ev.groupId)
                   : q.message_type === 'private' && String(q.user_id ?? q.sender?.user_id ?? '') === String(ev.sender?.qq)
-                const sourceUserId = q.sender?.user_id ?? q.user_id
                 if (!hasQuotedFileRequest(ev, bot.selfId ?? bot.onebot?.selfId) || !sameChat
-                  || !/^[1-9]\d{0,11}$/.test(String(sourceUserId ?? ''))) {
+                  || !/^[1-9]\d{0,11}$/.test(String(author ?? ''))) {
                   return tell(ev, '这是普通文件：必须原生引用具体文件，群聊还须同条原生@；并确认文件属于当前会话，才能读取画面。私聊引用即可。')
                 }
-                qSeg.sourceUserId = sourceUserId
               }
+              qSeg.sourceUserId = author
               if (last && String(last.messageId) === String(ev.replyToId)) bySender.delete(key)
               qSeg.__via = '引用反查'
               seg = qSeg
@@ -336,70 +324,30 @@ export default {
       return withVideoQuota(bot, ev, q => {
         bot.log.info(`[看视频] 额度用完（${q.why}：${q.used}/${q.max}）${ev.chatKey}`)
         return tell(ev, q.why === 'user' ? '你看太多视频啦，等会儿再看~' : '这群最近一小时看太多视频啦，等会儿再看~')
-      }, commit => readVideo(ev, seg, commit, sourceMessageId))
+      }, commit => readVideo(ev, seg, commit, sourceMessageId, author))
     })
 
-    async function readVideo(ev, seg, commit, sourceMessageId) {
+    async function readVideo(ev, seg, commit, sourceMessageId, author) {
       const req = await videoRequest(ev, seg)
-      if (!req) {
-        bot.log.warn(`[看视频] 拿不到本地文件（file=${seg?.file || '-'} id=${seg?.fileId || '-'}）`)
-        return tell(ev, '这视频我没拿到手，看不了…')
-      }
+      if (!req) return tell(ev, '这视频我没拿到手，看不了…')
 
-      bot.log.info?.(`[看视频] 请求侧车：${String(req.url || '').slice(0, 90)}（${req.platform}）`)
       const started = Date.now()
-      let data = null
-      try {
-        const res = await requestSidecar(bot, `${urlOf().replace(/\/+$/, '')}/read`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            url: req.url,
-            platform: req.platform,
-            frames: Number(cfg().frames) || 8,
-            // 动态抽帧：超过 framesSplitSec 就用 framesLong 帧（侧车按实际时长选）
-            framesLong: Number(cfg().framesLong) || 11,
-            framesSplitSec: Number(cfg().framesSplitSec) || 600,
-            maxSide: Number(cfg().maxSide) || 1024,
-            maxSeconds: Number(cfg().maxSeconds) || 600,
-          }),
-          signal: AbortSignal.timeout(timeoutMs(cfg().timeoutMs, 180)),
-        })
-        data = await res.json()
-      } catch (e) {
-        bot.log.warn(`[看视频] 侧车不可用（${ev.chatKey}）: ${e.name === 'TimeoutError' || e.name === 'AbortError' ? '超时' : e.message}`)
-        return tell(ev, '看视频的服务没起来，这视频我看不了…')
+      const { data, duration: dur, samples: pictures, failure, error } = await readVideoSamples(bot, req)
+      if (error) {
+        bot.log.warn(`[看视频] ${ev.chatKey} ${error}`)
+        return tell(ev, failure === 'sidecarDown' ? '看视频的服务没起来，这视频我看不了…'
+          : failure === 'noFrames' ? '这视频的画面我没抽出来，看不了…' : error)
       }
-
-      if (!data?.ok) {
-        bot.log.info(`[看视频] 侧车拒绝: ${data?.code} ${data?.error || ''}`)
-        return tell(ev, videoFailureText(data?.code))
-      }
-
       // 视频帧保留原始视频的消息 ID，避免被标为后续问题。
-      const samples = []
-      for (const f of Array.isArray(data.frames) ? data.frames : []) {
-        try {
-          const buf = await fs.promises.readFile(String(f.path || ''))
-          if (!buf.length) continue
-          samples.push({
-            mediaType: frameMediaType(buf),
-            data: buf.toString('base64'),
-            sec: Number(f.sec) || 0,
-          })
-        } catch (e) {
-          bot.log.warn(`[看视频] 读帧失败 ${f.path}: ${e.message}`)
-        }
-      }
-      const pictures = mergeAdjacentFrames(samples)
       const pushed = pictures.length
-      if (!pushed) return tell(ev, '这视频的画面我没抽出来，看不了…')
       ev.imageParts.push(...pictures.map((frame) => ({
         sourceMessageId, mediaType: frame.mediaType, data: frame.data, name: 'video-frame@' + frameTimeLabel(frame),
       })))
 
       commit()
-      const dur = Number(data.durationSec) || 0
+      if (seg.kind === 'video' && author && sourceMessageId != null) {
+        bot.shared?.offerVideoSamples?.(ev, { kind: 'native', messageId: sourceMessageId, author, duration: dur, samples: pictures })
+      }
       const mmss = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}`
       const title = String(data.title || '').trim()
       ev.hint.push(bot.prompt('video.frames', {
@@ -424,7 +372,7 @@ export default {
     }
 
     /** 视频段 → 请求参数：拿本地路径（优先协议端溯源，url 会过期，fileId 才是把手） */
-    async function videoRequest(ev, seg) {
+    async function videoRequest(ev, seg, signal) {
       const cands = [seg.local, seg.file].filter(Boolean)
       for (const c of cands) {
         try {
@@ -435,47 +383,43 @@ export default {
       }
       // 协议端溯源：**每个 handle 都试** —— file / file_id / url 在协议端眼里是同一个东西的
       // 不同叫法，哪个能用取决于版本。只试 seg.fileId || seg.file 会漏掉"file 有值但其实是文件名"的情况。
-      for (const id of [seg.fileId, seg.file].filter(Boolean)) {
-        if (typeof bot.onebot?.getFile !== 'function') break
+      for (const id of new Set([seg.fileId, seg.file].filter(Boolean))) {
+        if (signal?.aborted || typeof bot.onebot?.getFile !== 'function') break
         try {
           const info = await bot.onebot.getFile(id)
           const p = String(info?.file || '')
           if (p && fs.existsSync(p) && fs.statSync(p).isFile()) {
-            bot.log.debug(`[看视频] getFile(${String(id).slice(0, 20)}) → 本地 ${p}`)
+            bot.log.debug('[看视频] getFile → 本地文件')
             return { url: p, platform: 'file' }
           }
           const u = String(info?.url || '')
           if (/^https?:\/\//.test(u)) {
-            bot.log.debug(`[看视频] getFile(${String(id).slice(0, 20)}) → 直链 ${u.slice(0, 60)}`)
+            bot.log.debug('[看视频] getFile → 直链')
             return { url: u, platform: 'qq' }
           }
-        } catch (e) {
-          bot.log.debug(`[看视频] getFile(${String(id).slice(0, 20)}) 失败: ${e.message}`)
-        }
+        } catch { bot.log.debug('[看视频] getFile 反查失败') }
       }
       // 容器部署的兜底（2026-11-18）：NapCat 在 Docker 里，get_file 回的是**容器内**路径
       // （/app/.config/QQ/NapCat/temp/xxx），宿主机 existsSync 永远 false，url 也是同一个容器路径。
       // "群里把视频当文件发"走的就是这条路 —— 少了这一步就会报"没拿到手"。
+      if (signal?.aborted) return null
       if (seg.fileId && typeof bot.onebot?.getFileUrl === 'function') {
         try {
           const link = await bot.onebot.getFileUrl(seg.fileId, {
             groupId: ev.isGroup ? ev.groupId : null,
-            userId: seg.kind === 'file' ? seg.sourceUserId : (ev.sender?.qq ?? null),
+            userId: seg.sourceUserId ?? ev.sender?.qq ?? null,
             fileHash: seg.fileHash || '',
           })
           if (/^https?:\/\//.test(String(link || ''))) {
-            bot.log.debug(`[看视频] getFileUrl → 直链 ${String(link).slice(0, 60)}`)
+            bot.log.debug('[看视频] getFileUrl → 直链')
             return { url: link, platform: 'qq' }
           }
-        } catch (e) {
-          bot.log.debug(`[看视频] getFileUrl 失败: ${e.message}`)
-        }
+        } catch { bot.log.debug('[看视频] getFileUrl 反查失败') }
       }
       if (/^https?:\/\//.test(seg.url || '')) return { url: seg.url, platform: 'qq' }
       // 走到这里 = 所有把手都试过还拿不到。留一笔 warn（不是 debug），真机排障要靠它：
       // 会直接告诉你协议端给的段里到底有什么字段。
-      bot.log.warn(`[看视频] 拿不到视频文件：keys=[${(seg.keys || []).join(',')}] `
-        + `file=${String(seg.file || '-').slice(0, 40)} id=${String(seg.fileId || '-').slice(0, 40)}`)
+      bot.log.warn(`[看视频] 拿不到视频文件：keys=[${(seg.keys || []).join(',')}]`)
       return null
     }
   },

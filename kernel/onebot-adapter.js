@@ -205,7 +205,7 @@ export class OneBotAdapter {
     }
   }
 
-  /** 链路健康快照（供 /status、自检用） */
+  /** 链路健康快照，供控制台和自检使用。 */
   health() {
     const ago = this.lastFrameAt ? Date.now() - this.lastFrameAt : null
     return {

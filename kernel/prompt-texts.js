@@ -291,7 +291,39 @@ export const PROMPT_TEXT_DEFS = [
     default: '[{label}：{time}；判断现在日期、几点、时间间隔时调用 get_current_time，对照消息时间，不要猜测]',
   },
 
+  {
+    id: 'time.gap',
+    section: '时间',
+    label: '对话间隔',
+    vars: ['minutes', 'dateChange'],
+    hint: '达到设备时间中的间隔阈值时，仅在本批开头提示。{minutes} 是距上次互动的整分钟，{dateChange} 标明北京时间是否跨日。清空后省略。',
+    default: '[本聊天距上次互动约 {minutes} 分钟{dateChange}，请按实际时间理解前文。]',
+  },
   // ══════════════════ 群历史与图片 ══════════════════
+  {
+    id: 'incoming.sourceStatus',
+    section: '群历史与图片',
+    label: '图片来源和读取结果',
+    vars: ['msgId', 'notes'],
+    hint: '标明提问消息号、图片的来源及读取情况，提醒模型不猜测未读图片。',
+    default: '[消息 {msgId} 的图片来源与读取结果：{notes}。仅以本轮实附画面为准，未读图片不要猜。]',
+  },
+  {
+    id: 'incoming.videoFollowup',
+    section: '群历史与图片',
+    label: '追问聊天视频画面',
+    vars: ['source'],
+    hint: '聊天视频的来源和回看方法。已有上下文足够时不必再取画面。',
+    default: '[视频追问：{source}]',
+  },
+  {
+    id: 'incoming.followup',
+    section: '群历史与图片',
+    label: '追问近期图片',
+    vars: ['source'],
+    hint: '同一聊天中追问图片的来源或需要重新确认的原因。',
+    default: '[图片追问：{source}]',
+  },
   {
     id: 'history.groupHeader',
     section: '群历史与图片',
@@ -538,9 +570,9 @@ export const PROMPT_TEXT_DEFS = [
     id: 'forward.followupMatch',
     section: '文件与转发',
     label: '转发 · 接上了刚才那份',
-    vars: ['messageId'],
-    hint: '追问时自动关联到同一发送者五分钟内请求过的那份转发。',
-    default: '[转发追问：关联同一发送者五分钟内明确请求读取的消息{messageId}；若用户指别的材料，请让其引用原卡片。]',
+    vars: ['messageId', 'minutes'],
+    hint: '追问时自动关联到同一发送者在指定时段内请求过的那份转发。',
+    default: '[转发追问：关联同一发送者{minutes}分钟内明确请求读取的消息{messageId}。若用户指别的材料，请让其引用原卡片。]',
   },
   {
     id: 'forward.gone',
@@ -657,6 +689,14 @@ export const PROMPT_TEXT_DEFS = [
 
   // ══════════════════ 异常与降级 ══════════════════
   {
+    id: 'quote.unavailable',
+    section: '异常与降级',
+    label: '引用原文不可用',
+    vars: ['msgId'],
+    hint: '无法读取或核实引用归属时，标明哪条提问缺少原文。{msgId} 是本条提问的消息号。清空后不提示。',
+    default: '[消息 {msgId} 未能读取引用原文。别猜引用内容，需要时请对方重发原文或截图。]',
+  },
+  {
     id: 'driver.imageUnsupported',
     section: '异常与降级',
     label: '丢图降级 · 模型不支持看图',
@@ -675,6 +715,16 @@ export const PROMPT_TEXT_DEFS = [
   },
 
   // ══════════════════ 生图 ══════════════════
+  {
+    id: 'imagegen.failNoteUnconfirmed', section: '生图', label: '生图失败提示投递未确认', vars: [],
+    hint: '发出的失败提示未拿到有效回执时说明状态。',
+    default: '｜生图失败提示未获确认，可能已送达。不要补发、不要重试生图。',
+  },
+  {
+    id: 'imagegen.failNoteRejected', section: '生图', label: '生图失败提示被拒绝', vars: [],
+    hint: '协议端明确拒绝失败提示时说明状态。',
+    default: '｜失败提示的投递被明确拒绝。不要重试生图或重复发送提示。',
+  },
   {
     id: 'imagegen.failNote',
     section: '生图',

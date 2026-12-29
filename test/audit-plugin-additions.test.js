@@ -96,6 +96,51 @@ test('ANTI-REPEAT 同句超限 → 甩一句 + 整条线冷却；冷却期静默
   assert.equal(h.sent.filter((s) => String(s.wire).includes('别刷了')).length, 1, '同窗口只甩一次')
 })
 
+test('ANTI-REPEAT 按人冷却热切换不重算到期时间，同群其他人和私聊可继续', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const h = await boot(t, { config: { ...mergeOff,
+    pluginConfig: { 'anti-repeat': { repeatLimit: 1, cooldownMin: 2, notice: '稍等' } } } })
+  const key = 'anti-repeat.cooldownScope'
+  const send = (text, messageId, userId = MEMBER_QQ) => emitRaw(h.kernel, groupAtEvent({ text, messageId, userId }))
+  assert.equal(h.kernel.adminSchema().controls.find(c => c.key === key).value, 'chat')
+  await send('看这里', 1)
+  await send('看这里！', 2)
+  await send('原规则整群冷却', 3, ADMIN_QQ)
+  assert.equal(h.ctx._prompts.length, 1)
+  assert.equal((await h.kernel.handleAdminRpc('set', { key, value: 'sender' })).ok, true)
+  await send('我也有个问题', 4, ADMIN_QQ)
+  assert.match(h.ctx._prompts[1].content[0].text, /我也有个问题/)
+  h.kernel.onebot.friendList = async () => [{ user_id: MEMBER_QQ }]
+  await emitRaw(h.kernel, privateEvent({ text: '私聊不受影响', userId: MEMBER_QQ }))
+  assert.match(h.ctx._prompts[2].content[0].text, /私聊不受影响/)
+  t.mock.timers.tick(119999)
+  await send('嗯', 5)
+  await send('再问一个', 6)
+  assert.equal(h.ctx._prompts.length, 3)
+  t.mock.timers.tick(1)
+  await send('现在可以了', 7)
+  assert.match(h.ctx._prompts[3].content[0].text, /现在可以了/)
+  assert.equal(h.sent.filter(s => s.wire.includes('稍等')).length, 1)
+})
+
+test('ANTI-REPEAT 计数到期按首次提问计时，窗口内交错的新问题保留次数', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const h = await boot(t, { config: { ...mergeOff,
+    pluginConfig: { 'anti-repeat': { repeatLimit: 2, windowMin: 1, silent: true } } } })
+  const send = (text, messageId) => emitRaw(h.kernel, groupAtEvent({ text, messageId }))
+  await send('第一问', 1)
+  t.mock.timers.tick(30000)
+  await send('第二问', 2)
+  await send('第一问', 3)
+  await send('第二问', 4)
+  t.mock.timers.tick(30000)
+  await send('第一问', 5)
+  await send('第二问', 6)
+  assert.equal(h.ctx._prompts.length, 5)
+  assert.match(h.ctx._prompts.at(-1).content[0].text, /第一问/)
+  assert.equal(h.sent.length, 0)
+})
+
 // ── private-friend-gate ───────────────────────────────────────
 test('PRIVATE-GATE 好友放行；陌生人拦下且不进模型', async (t) => {
   const h = await boot(t, { config: mergeOff })

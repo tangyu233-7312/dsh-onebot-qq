@@ -7,6 +7,18 @@ import { readJsonFile, atomicWriteFile } from '../platform/atomic.js'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const validHash = (value) => /^[a-f0-9]{64}$/.test(String(value || ''))
 
+// extractText 只保留有地址的图片。按原始段序映射，缺地址时后续图片不能被提前一位。
+export function imageSlots(segments) {
+  const positions = [], missing = []
+  let count = 0
+  for (const seg of segments || []) if (seg?.type === 'image') {
+    const data = seg.data ?? seg
+    const target = data.file || data.url ? positions : missing
+    target.push(++count)
+  }
+  return { count, positions, missing }
+}
+
 export function mediaSource(ev, image, index = 0) {
   const source = image._mediaSource || {}
   return {

@@ -22,10 +22,10 @@
  *   ② **不叫它就不看**：群里随手贴个链接，不该触发下载 + 多模态。
  *   ③ **不搬媒体**：只抽帧给模型看，不往群里发视频（那是 `link-parser` 的活，它开着就它干）。
  */
-import fs from 'node:fs'
-import { migrateTimeoutConfig, timeoutField, timeoutMs } from '../../kernel/plugin-timeout.js'
+import { migrateTimeoutConfig, timeoutField } from '../../kernel/plugin-timeout.js'
 import { withVideoQuota } from '../../kernel/video-quota.js'
-import { frameMediaType, videoFailureText } from '../../kernel/media-input.js'
+import { extractText } from '../../kernel/format.js'
+import { readVideoSamples, registerVideoReader, videoHostAllowed, videoSubtitleSettings } from '../../kernel/video-samples.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 
 const URL_RE = /https?:\/\/[^\s<>"'`，。；、！？（）【】《》「」]+/gi
@@ -57,10 +57,8 @@ function bvLinksOf(text) {
   return out
 }
 
-function platformOf(url) {
-  const u = String(url || '').toLowerCase()
-  if (/bilibili\.com|b23\.tv|bili2233\.cn/.test(u)) return 'bilibili'
-  return ''
+function isBiliUrl(url) {
+  return videoHostAllowed(url, ['bilibili.com', 'b23.tv', 'bili2233.cn'])
 }
 
 /**
@@ -203,62 +201,42 @@ export default {
 
   setup(bot) {
     const cfg = () => bot.cfg || {}
-    // 字幕设置只在此处维护，链接搬运下载时读取同一份设置。
-    if (bot.shared) bot.shared.videoSubtitleSettings = () => ({
-      subtitle: cfg().subtitle !== false,
-      subtitleMaxChars: Math.max(500, Math.min(20000, Number(cfg().subtitleMaxChars) || 6000)),
-    })
+    if (bot.shared) bot.shared.videoSubtitleSettings = () => videoSubtitleSettings(cfg())
     const urlOf = () => String(cfg().sidecarUrl || '').trim()
-
-    /**
-     * 这条消息是不是"冲它来的"（=「只在被叫到时看」的判据）。
-     *
-     * 为什么不用 `ev.wake`：内核只在「被叫」（@ / 引用 / 唤醒词 / 接续）时才置 wake，
-     * 而**私聊**由 gate-wake 置 `{kind:'private'}`、**主动接话轮**则根本没有 wake 语义。
-     * 旧实现一律 `if (!ev.wake) return`，等于"私聊里贴链接永远不看"——现在是按来源判断：
-     *   · 私聊（非群）→ 只要对方发了就看
-     *   · 群聊 → @它 / 引用它 / 叫了唤醒词 / 接续补发 都算；主动接话轮（proactive）不算
-     */
-    function isAddressed(ev) {
-      if (!ev) return false
-      if (!ev.isGroup) return true
-      if (ev.mentionedSelf) return true
-      const kind = String(ev.wake?.kind || '')
-      if (['at', 'quote', 'keyword', 'followup'].includes(kind)) return true
-      // 没有 wake（主动接话轮 / 没被叫）→ 不看
-      return false
-    }
-
-    bot.on('before-turn', async (ev) => {
-      if (cfg().enabled === false || !urlOf()) return
-      // 已经在别处（比如群文件视频）成功塞过帧 = 这一轮已经"看过东西"了，别再看第二段
-      if (Array.isArray(ev.imageParts) && ev.imageParts.length) return
-      // 「只在被叫到时看」：判据是这条消息**是不是冲它来的**，不是 ev.wake 有没有值。
-      // ⚠️ 内核只在「被叫」时置 ev.wake；主动接话轮（wake.kind=proactive）没有 wake 语义，
-      //    但它们也不该触发下载（见 isAddressed 的注释）。
-      if (cfg().onlyWhenAddressed !== false && !isAddressed(ev)) return
-
-      // 链接来源有两条，**都要看**：
-      //   ① 正文里的链接（用户直接打字贴的）
-      //   ② `ev.cards` —— QQ 小程序/分享卡片。⚠️ 内核 format.js:405-407 把卡片里的链接
-      //      抽出来单独放 cards，**不塞进 text**（注释：保持"卡片不算文字"的旧行为）。
-      //      所以只搜 rawText 会漏掉所有卡片分享 —— 这是踩过的坑，别再改回去。
+    const allowed = () => !Array.isArray(cfg().platforms) || cfg().platforms.includes('bilibili')
+    function linkOf(ev) {
+      if (!allowed()) return null
       const text = String(ev.rawText ?? ev.text ?? '')
       const candidates = [
         ...extractUrls(text),
         ...(Array.isArray(ev.cards) ? ev.cards.map(String) : []),
         ...urlsFromRawSegments(ev.rawSegments),
       ]
-      // ③ 裸 BV 号：群里经常只贴一串 BV1xxxxxxxxx，不给链接 —— 补成完整地址再走同一条路
-      if (cfg().allowBvOnly !== false) candidates.push(...bvLinksOf(text))
-      const allowed = Array.isArray(cfg().platforms) ? cfg().platforms.map(String) : ['bilibili']
-      const hit = candidates.map((u) => ({ url: u, platform: platformOf(u) }))
-        .find((x) => x.platform && allowed.includes(x.platform))
+      // 只把正文里独立的 BV 号补为链接，不从其他站点的 URL 中截取视频编号。
+      if (cfg().allowBvOnly !== false) candidates.push(...bvLinksOf(text.replace(URL_RE, ' ')))
+      const url = candidates.find(isBiliUrl)
+      return url ? { url, platform: 'bilibili' } : null
+    }
+    registerVideoReader(bot, 'link', {
+      parse: original => linkOf(extractText(original.message ?? original.raw_message, bot.onebot?.selfId)),
+      allowed,
+    })
+
+    bot.on('before-turn', async (ev) => {
+      if (cfg().enabled === false || !urlOf()) return
+      // 已经在别处（比如群文件视频）成功塞过帧 = 这一轮已经"看过东西"了，别再看第二段
+      if (Array.isArray(ev.imageParts) && ev.imageParts.length) return
+      // 私聊可以直接发链接，群聊主动接话不算被叫到。
+      if (cfg().onlyWhenAddressed !== false && ev.isGroup && !ev.mentionedSelf
+        && !['at', 'quote', 'keyword', 'followup'].includes(ev.wake?.kind)) return
+
+      const text = String(ev.rawText ?? ev.text ?? '')
+      const hit = linkOf(ev)
       if (!hit) return                                   // 不是支持的平台 → 完全不碰
       const src = text.includes(hit.url) ? '正文'
         : ev.cards?.some?.((c) => String(c) === hit.url) ? '卡片'
           : 'BV号'
-      bot.log.debug(`[看链接] 命中 ${hit.platform} ${hit.url.slice(0, 80)}（来源=${src}）`)
+      bot.log.debug(`[看链接] 命中 ${hit.platform}（来源=${src}）`)
 
       // 额度（跟 video-read 共用一个槽）
       return withVideoQuota(bot, ev, q => {
@@ -272,67 +250,25 @@ export default {
 
     async function readLink(ev, hit, commit) {
       const started = Date.now()
-      let data = null
       try {
         await bot.shared?.syncVideoSidecar?.(urlOf())
-        const res = await requestSidecar(bot, `${urlOf().replace(/\/+$/, '')}/read`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            url: hit.url,
-            platform: hit.platform,
-            subtitle: cfg().subtitle !== false,
-            subtitleMaxChars: Math.max(500, Math.min(20000, Number(cfg().subtitleMaxChars) || 6000)),
-            frames: Number(cfg().frames) || 8,
-            // 动态抽帧：超过 framesSplitSec 就用 framesLong 帧（侧车按实际时长选）
-            framesLong: Number(cfg().framesLong) || 11,
-            framesSplitSec: Number(cfg().framesSplitSec) || 600,
-
-            maxSide: Number(cfg().maxSide) || 1024,
-            maxSeconds: Number(cfg().maxSeconds) || 600,
-          }),
-          signal: AbortSignal.timeout(timeoutMs(cfg().timeoutMs, 240)),
-        })
-        data = await res.json()
-      } catch (e) {
-        // 侧车不可用 → 完全让路，链接照旧交下游。
-        // 但**要说一句**：否则模型只拿到标题简介，会顺着简介编画面（用户看到的就是"它其实没看"）。
-        bot.log.warn(`[看链接] 侧车不可用（${ev.chatKey}）: ${e.name === 'TimeoutError' || e.name === 'AbortError' ? '超时' : e.message}`)
-        if (cfg().tellOnFail !== false) {
-          ev.hint.push(bot.prompt('videoLink.sidecarDown'))
-        }
+      } catch {
+        bot.log.warn(`[看链接] 同步侧车设置失败（${ev.chatKey}）`)
+        if (cfg().tellOnFail !== false) ev.hint.push(bot.prompt('videoLink.sidecarDown'))
         return
       }
-      if (!data?.ok) {
-        bot.log.info(`[看链接] 侧车拒绝: ${data?.code} ${data?.error || ''}`)
-        if (cfg().tellOnFail !== false) {
-          ev.hint.push(bot.prompt('videoLink.rejected', { reason: videoFailureText(data?.code) }))
-        }
-        return    // 让路：link-parser / 模型照常处理这条链接
-      }
-
-      let pushed = 0
-      for (const f of Array.isArray(data.frames) ? data.frames : []) {
-        try {
-          const buf = await fs.promises.readFile(String(f.path || ''))
-          if (!buf.length) continue
-          ev.imageParts.push({
-            mediaType: frameMediaType(buf),
-            data: buf.toString('base64'),
-            name: `link-frame@${Number(f.sec) || 0}s`,
-          })
-          pushed += 1
-        } catch (e) {
-          bot.log.warn(`[看链接] 读帧失败 ${f.path}: ${e.message}`)
-        }
-      }
-      if (!pushed) {
-        if (cfg().tellOnFail !== false) ev.hint.push(bot.prompt('videoLink.noFrames'))
+      const { data, duration: dur, samples, failure, error } = await readVideoSamples(bot, hit)
+      if (error) {
+        bot.log.warn(`[看链接] ${ev.chatKey} ${error}`)
+        if (cfg().tellOnFail !== false) ev.hint.push(bot.prompt('videoLink.' + (failure || 'sidecarDown'), { reason: error }))
         return
       }
-
+      const pushed = samples.length
+      for (const { mediaType, data, sec } of samples) {
+        ev.imageParts.push({ sourceMessageId: ev.messageId, mediaType, data, name: `link-frame@${sec}s` })
+      }
       commit()
-      const dur = Number(data.durationSec) || 0
+      bot.shared?.offerVideoSamples?.(ev, { kind: 'link', messageId: ev.messageId, author: ev.sender?.qq, duration: dur, samples })
       const mmss = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}`
       const title = String(data.title || '').trim()
       const plat = data.platform === 'bilibili' ? 'B 站' : '视频'
@@ -341,10 +277,11 @@ export default {
         title: title ? `「${title.slice(0, 40)}」` : '',
         duration: mmss,
         frames: pushed,
-        times: (data.frames || []).map((f) => `${f.sec}s`).join('/'),
+        times: samples.map(f => `${f.sec}s`).join('/'),
       }))
       // 字幕（2026-11-10）：B 站有 UP 字幕 / AI 自动字幕就当文字线索；没有就跳过
-      const subText = cfg().subtitle === false ? '' : String(data?.subtitle?.text || '').trim().slice(0, Math.max(500, Math.min(20000, Number(cfg().subtitleMaxChars) || 6000)))
+      const { subtitle, subtitleMaxChars } = videoSubtitleSettings(cfg())
+      const subText = subtitle ? String(data?.subtitle?.text || '').trim().slice(0, subtitleMaxChars) : ''
       bot.log.info(`[看链接] 字幕状态=${data.subtitleStatus || (subText ? 'available' : 'unavailable')} 字数=${subText.length}`)
       if (subText) {
         ev.hint.push(bot.prompt('videoLink.subtitle', { subtitle: subText }))

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { DeliveryError } from '../kernel/onebot-adapter.js'
+import { createVoiceJobs } from '../plugins/voice/jobs.js'
 import { bootKernel, tmpDir, ADMIN_QQ, GROUP_ID, MEMBER_QQ, waitFor, emitRaw, groupAtEvent } from './helpers.mjs'
 
 const audio = Buffer.from('fixture-mp3').toString('base64')
@@ -82,6 +84,28 @@ test('PC 唱歌工具先返回任务号，完成后经受控出口回到原聊�
   assert.equal(jobState(h), 'sent')
 })
 
+test('后台歌曲区分明确拒绝和未收到确认，两种情况都不再发第二次语音', async t => {
+  for (const rejected of [true, false]) await t.test(rejected ? 'QQ 明确拒绝' : '协议未返回消息号', async st => {
+    const { h, sessionId } = await makeBot(st)
+    const execution = { agent: { session: { id: sessionId } } }
+    const send = st.mock.method(h.kernel.onebot, 'sendMedia', async () => {
+      if (rejected) throw new DeliveryError('QQ 拒绝', { outcome: 'rejected' })
+      return null
+    })
+    const job = await h.ctx.dispatchTool('mcp__qq__sing', { song: '测试歌曲' }, execution)
+    assert.equal(job.accepted, true)
+    const state = rejected ? 'failed' : 'delivery_unknown'
+    await waitForJobState(h, state, '后台唱歌送达异常')
+    const { tasks } = await h.ctx.dispatchTool('mcp__qq__chat_tasks', {}, execution)
+    assert.equal(tasks.find(task => task.id === job.taskId)?.state, state)
+    if (rejected) {
+      await waitFor(() => h.sent.some(item => item.wire.includes('QQ 明确拒绝')), { label: '明确拒绝后仅发失败提示' })
+    }
+    assert.equal(h.sent.length, rejected ? 1 : 0)
+    assert.equal(send.mock.callCount(), 1)
+  })
+})
+
 test('后台投递重新检查原 session、群黑名单、全局允许名单与私聊临时会话门禁', async t => {
   const cases = [
     { name: '会话已重置', action: ({ h, sessionId, turn }) => h.kernel.dsh.sessions.set(turn.chatKey, sessionId + '-new') },
@@ -131,14 +155,40 @@ test('/cancel_song 入站命令可取消本会话任务', async t => {
   assert.equal(h.sent.some(item => item.kind === 'media'), false)
 })
 
-test('被明确唤醒后说“别唱了”会取消本人任务', async t => {
+test('群里主人不带任务号不会取消他人的歌曲，指定任务号才能代管', async t => {
+  const { h, sessionId, turn, pollStarted } = await makeBot(t, { pauseJob: true })
+  const execution = { agent: { session: { id: sessionId } } }
+  const song = await h.ctx.dispatchTool('mcp__qq__sing', { song: '群友点的歌' }, execution)
+  await pollStarted
+  h.kernel.turnBySession.set(sessionId, { ...turn, senderQq: ADMIN_QQ, isMaster: true })
+  assert.equal((await h.ctx.dispatchTool('mcp__qq__cancel_song', {}, execution)).ok, false)
+  await emitRaw(h.kernel, groupAtEvent({ text: '/cancel_song', userId: ADMIN_QQ, messageId: 7111 }))
+  assert.equal(jobState(h), 'running')
+  await emitRaw(h.kernel, groupAtEvent({ text: `/cancel_song ${song.taskId}`, userId: ADMIN_QQ, messageId: 7112 }))
+  await waitForJobState(h, 'cancelled', '主人用任务号代管当前群的歌曲')
+})
+
+test('取消唱歌的否定、引用和明确请求都先交模型，只有工具调用才取消', async t => {
   const ctx = await makeBot(t, { pauseJob: true })
   const { h, sessionId, pollStarted, requests } = ctx
   await h.ctx.dispatchTool('mcp__qq__sing', { song: '测试歌曲' }, {
     agent: { session: { id: sessionId } },
   })
   await pollStarted
-  await emitRaw(h.kernel, groupAtEvent({ text: '别唱了', userId: MEMBER_QQ, messageId: 7002 }))
+  const execution = { agent: { session: { id: sessionId } } }
+  const jobs = await h.ctx.dispatchTool('mcp__qq__chat_tasks', {}, execution)
+  assert.equal(jobs.tasks[0].label, '唱歌')
+  h.kernel.pacing.apply({ merge: { enabled: false } })
+  for (const [i, text] of ['我刚才没说让你别唱了呀。', '他说“停止唱歌”是什么意思', '别唱了'].entries()) {
+    await emitRaw(h.kernel, groupAtEvent({ text, userId: MEMBER_QQ, messageId: 7002 + i }))
+    const request = h.ctx._prompts[i]
+    assert.ok(request.content[0].text.includes(text))
+    h.ctx.emit('session/event', execution.agent.session, { type: 'user/message', data: { source: { rpcId: request.requestId } } })
+    assert.notEqual(jobState(h), 'cancelled')
+  }
+  const read = await h.ctx.dispatchTool('mcp__qq__read_persona', { which: 'md' }, execution)
+  assert.equal(read.ok, true)
+  assert.equal((await h.ctx.dispatchTool('mcp__qq__cancel_song', { taskId: jobs.tasks[0].id }, execution)).ok, true)
   await waitForJobState(h, 'cancelled', '自然语言取消任务')
   assert.equal(requests.includes('/to-silk'), false)
   assert.equal(h.sent.some(item => item.kind === 'media'), false)
@@ -173,6 +223,49 @@ test('自由时间同一任务重复请求被去重且不多扣额度', async t 
   assert.equal((await h.ctx.dispatchTool('mcp__qq__cancel_song', {}, execution)).ok, true)
   const next = await h.ctx.dispatchTool('mcp__qq__sing', { song: '第三首歌' }, execution)
   assert.equal(next.accepted, true, '重复请求不应吃掉第二次自由时间额度')
+  ctx.finishPoll()
+  await waitFor(() => h.sent.some(item => item.kind === 'media'), { label: '本段自主歌曲正常投递' })
+  assert.equal(h.sent.filter(item => item.kind === 'media').length, 1)
+})
+
+test('自由时间未选请求时不能查看、占用或取消最后发话人的歌曲', async t => {
+  const { h, sessionId, pollStarted } = await makeBot(t, { pauseJob: true })
+  const execution = { agent: { session: { id: sessionId } } }
+  const call = (name, args = {}) => h.ctx.dispatchTool('mcp__qq__' + name, args, execution)
+  h.kernel.pacing.apply({ merge: { enabled: false } })
+  await emitRaw(h.kernel, groupAtEvent({ text: '点一首歌', userId: MEMBER_QQ, messageId: 7113 }))
+  const request = h.ctx._prompts[0]
+  h.ctx.emit('session/event', execution.agent.session, { type: 'user/message', data: { source: { rpcId: request.requestId } } })
+  assert.equal((await call('read_persona', { which: 'md' })).ok, true)
+  assert.equal((await call('start_awake')).ok, true)
+  const song = await call('sing', { request_id: '7113', song: '群友点的歌' })
+  assert.equal(song.accepted, true)
+  await pollStarted
+  assert.deepEqual((await call('song_jobs')).tasks, [])
+  assert.equal((await call('cancel_song', { taskId: song.taskId })).ok, false)
+  assert.equal((await call('cancel_song')).ok, false)
+  const autonomous = await call('sing', { song: '自主歌曲' })
+  assert.equal(autonomous.accepted, true)
+  assert.deepEqual((await call('song_jobs')).tasks.map(task => task.id), [autonomous.taskId])
+  assert.deepEqual((await call('song_jobs', { request_id: '7113' })).tasks.map(task => task.id), [song.taskId])
+  assert.equal((await call('cancel_song')).taskId, autonomous.taskId)
+  assert.equal((await call('cancel_song', { request_id: '7113' })).taskId, song.taskId)
+})
+
+test('下一段自由时间不能查看、占用或取消上一段的自主唱歌任务', t => {
+  const jobs = createVoiceJobs({ run: async () => {} })
+  t.after(() => jobs.close())
+  const chatKey = `group:${GROUP_ID}`
+  const reserve = awakeEpoch => jobs.reserve({ chatKey, requesterQq: 0, free: true, turnCtx: { awakeEpoch } })
+  const first = reserve('first')
+  const scope = { chatKey, autonomousEpoch: 'second' }
+  assert.deepEqual(jobs.list(scope), [])
+  assert.equal(jobs.cancel(first.taskId, scope).ok, false)
+  assert.equal(jobs.cancel(null, scope).ok, false)
+  const second = reserve('second')
+  assert.equal(second.ok, true)
+  assert.equal(jobs.cancel(null, scope).taskId, second.taskId)
+  assert.equal(first.signal.aborted, false)
 })
 
 test('语音合成轮询随本轮中止，不再等待或转码投递', async t => {

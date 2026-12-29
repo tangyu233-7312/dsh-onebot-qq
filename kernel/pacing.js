@@ -2,7 +2,7 @@
  * kernel/pacing.js — 回复节奏：**静默合批** + **主动接话**。
  *
  * 一块是时间维度、一块是"要不要自己开口"，都只有内核知道：
- *   · 合批：同群几百毫秒内的多条**被叫**消息并成一​轮（省 token，也更像"等别人说完"）
+ *   · 合批：同群被叫消息或同一私聊的连续输入并成一轮。
  *   · 主动接话：没人叫也偶尔接一句（群聊 / 私聊都适用）。一次"机会"= 最多一轮模型调用；
  *     到点后等一个**合适的时机**（按语境打分），拿不到就放弃这一次，绝不硬凑。
  *     命中后发一条**候选入站**给模型，由模型自己判断接不接（不调发送工具 = 不接）。
@@ -364,8 +364,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     if (!o) return
     const text = String(ev.text || '').trim()
     // 窗口里至少得有几条消息才按"话题"挑时机：单条孤零零的消息不接（冷场路径另算）。
-    // 私聊例外：一对一对话本来就话少，n 句话就是一整段对话 —— 只要有一条就够判。
-    const need = Math.max(1, ev.isGroup ? num(cfg.reply.topicMinMsgs, 3) : 1)
+    const need = Math.max(1, num(cfg.reply.topicMinMsgs, 3))
     const recent = (rings.get(key) || []).filter((m) => now - m.ts < Math.max(60000, num(cfg.reply.topicWindowMs, REPLY_DEFAULTS.topicWindowMs) / 2))
     if (recent.length < need) return
     const last = recent[recent.length - 1]
@@ -645,54 +644,75 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
   function stop() {
     if (timer) clearInterval(timer)
     timer = null
-    for (const slot of pending.values()) clearTimeout(slot.timer)
-    pending.clear()
+    takePending()
   }
 
   // ── 静默合批 ────────────────────────────────────────────────
-  /**
-   * 把一轮"已唤醒"的提交推迟 windowMs，窗口内的后续唤醒消息并进来。
-   * @param {object} ev 已唤醒事件（ev.wake 有值）
-   * @param {(ev:object)=>Promise} run 真正执行的入口
-   */
-  function submit(ev, run) {
+  // 分别计算本条等待时间，两个入口共享同一会话的最长等待与取消逻辑。
+  function mergeWait(ev, key, first) {
     const c = cfg.merge
-    // 主动接话轮与入群欢迎轮都是"系统自己发起的轮"，不和群友消息合批（会被延迟/串进普通对话）
-    if (!c.enabled || !ev?.isGroup || isBusy(String(ev.chatKey)) || ev.wake?.kind === 'proactive' || ev.wake?.kind === 'welcome') return run(ev)
-    const key = String(ev.chatKey)
+    if (!c.enabled) return 0
+    if (!ev.isGroup) {
+      if (ev.wake?.kind !== 'private' || (ev.subType && ev.subType !== 'friend')) return 0
+      const wait = num(c.privateWindowMs, MERGE_DEFAULTS.privateWindowMs)
+      return wait > 0 && !isBusy(key) ? wait : 0
+    }
+    // 首条开窗不应把正在收集的同一批明确呼叫拆成多个回合。
+    if (isBusy(key, ev.sender?.qq, !first)) return 0
     const ring = inbound.get(key) || []
     const prev = ring.length >= 2 ? ring[ring.length - 2] : 0
     const now = Number(ev.time) > 0 ? Number(ev.time) : nowMs()
     const gap = prev > 0 ? now - prev : 0
-    if (gap > num(c.skipIfSlowMs, 30000)) return run(ev)
+    if (gap > num(c.skipIfSlowMs, MERGE_DEFAULTS.skipIfSlowMs)) return 0
+    const base = gap > 0 && gap <= num(c.activeGapMs, MERGE_DEFAULTS.activeGapMs)
+      ? num(c.windowActiveMs, MERGE_DEFAULTS.windowActiveMs)
+      : num(c.windowMs, MERGE_DEFAULTS.windowMs)
+    // 只加快有正文的明确呼叫。宽松群里的普通消息也可能标作 at，须核对真实提及。
+    const direct = first && String(ev.text || '').trim()
+      && (ev.wake?.kind === 'quote' || (ev.wake?.kind === 'at' && ev.mentionedSelf))
+    const cap = num(c.directWindowMs, MERGE_DEFAULTS.directWindowMs)
+    return direct && cap > 0 ? Math.min(base, cap) : base
+  }
 
-    const slot = pending.get(key) || { evs: [], quotes: new Map(), firstAt: nowMs(), timer: null, run }
+  function submit(ev, run) {
+    if (ev.wake?.kind === 'proactive' || ev.wake?.kind === 'welcome') return run(ev)
+    const key = String(ev.chatKey)
+    const existing = pending.get(key)
+    const base = mergeWait(ev, key, !existing)
+    const max = num(cfg.merge.maxWaitMs, MERGE_DEFAULTS.maxWaitMs)
+    if (base <= 0 || max <= 0) {
+      // 热改为立即回答、转忙或切换私聊来源时，后发消息不能抢在旧批前面。
+      if (existing) flush(key)
+      return run(ev)
+    }
+    const slot = existing || { evs: [], quotes: new Map(), firstAt: nowMs() }
     if (ev.replyToId && ev._scratch.quotedMessage) slot.quotes.set(String(ev.replyToId), ev._scratch.quotedMessage)
     slot.evs.push(ev)
     slot.run = run
-    if (slot.timer) clearTimeout(slot.timer)
-    const baseWait = gap > 0 && gap <= num(c.activeGapMs, 15000)
-      ? num(c.windowActiveMs, 4000)
-      : num(c.windowMs, 800)
-    // 只加快有正文的明确呼叫。宽松群里的普通消息也可能标作 at，须核对真实提及。
-    const direct = slot.evs.length === 1 && String(ev.text || '').trim()
-      && (ev.wake?.kind === 'quote' || (ev.wake?.kind === 'at' && ev.mentionedSelf))
-    const cap = num(c.directWindowMs, MERGE_DEFAULTS.directWindowMs)
-    const waited = nowMs() - slot.firstAt
-    const wait = Math.max(0, Math.min(baseWait, direct && cap > 0 ? cap : Infinity, num(c.maxWaitMs, 6000) - waited))
+    clearTimeout(slot.timer)
+    const wait = Math.min(base, max - (nowMs() - slot.firstAt))
+    pending.set(key, slot)
+    if (wait <= 0) return flush(key)
     slot.timer = setTimeout(() => flush(key), wait)
     slot.timer.unref?.()
-    pending.set(key, slot)
     return undefined
   }
 
+  function takePending(chat) {
+    if (chat == null) return [...pending.keys()].flatMap(takePending)
+    const slot = pending.get(chat)
+    if (!slot) return []
+    pending.delete(chat)
+    clearTimeout(slot.timer)
+    return slot.evs
+  }
+
   /** 把缓冲里的一批并成一条事件，交给最近一次提交的 run */
-  function flush(key) {
+  function flush(key, sender) {
     const slot = pending.get(key)
     if (!slot) return
-    pending.delete(key)
-    if (slot.timer) clearTimeout(slot.timer)
-    const evs = slot.evs
+    if (sender != null && !slot.evs.some(ev => ev.sender?.qq === sender)) return
+    const evs = takePending(key)
     const last = evs[evs.length - 1]
     if (!last) return
     // Keep every event intact: references, files and privilege belong to their own sender.
@@ -733,7 +753,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
           ? `，私聊=开（冷场≥${Math.round(num(r.privateColdSilenceMs, REPLY_DEFAULTS.privateColdSilenceMs) / 60000)}分钟，每私聊≤${r.privateHourlyMax}次/时、${r.privateMaxPerDay}次/天，指定人数=${Object.keys(r.privateQqs || {}).length}）`
           : '，私聊=关')
         + '）'
-        + ` 合批=${cfg.merge.enabled ? '开' : '关'}(${num(cfg.merge.windowMs, 800)}/${num(cfg.merge.windowActiveMs, 4000)}ms 冷清/在聊)`)
+        + ` 合批=${cfg.merge.enabled ? '开' : '关'}(群聊 ${cfg.merge.windowMs}/${cfg.merge.windowActiveMs}ms 冷清/在聊，私聊 ${cfg.merge.privateWindowMs}ms)`)
     } catch { /* 日志失败不影响配置生效 */ }
     return cfg
   }
@@ -836,7 +856,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
     apply, start, stop,
     noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed, pause,
     markProactiveSent: markSent,
-    submit, flush,
+    submit, flush, takePending,
     pendingBatches: () => pending.size,
     pendingQuote: (chatKey, id) => pending.get(String(chatKey))?.quotes.get(String(id)),
     consider,

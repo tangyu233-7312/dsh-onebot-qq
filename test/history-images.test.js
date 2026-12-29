@@ -5,7 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { loadIncomingImages } from '../kernel/incoming-images.js'
-import { bootKernel, emitRaw, groupAtEvent, privateEvent, GROUP_ID } from './helpers.mjs'
+import { normalizeEvent } from '../kernel/format.js'
+import { appendQuotedMessage } from '../kernel/quoted-message.js'
+import { bootKernel, emitRaw, groupAtEvent, privateEvent, GROUP_ID, ADMIN_QQ, MEMBER_QQ } from './helpers.mjs'
 
 const STILL = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c00000000010001000002024401003b', 'hex')
 const GIF = Buffer.concat([STILL.subarray(0, -1), STILL.subarray(19)])
@@ -36,6 +38,126 @@ async function fixture(t, token = '') {
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }) })
   return { url: 'http://127.0.0.1:' + server.address().port, calls }
 }
+
+test('混合图片保留本条和引用的原始序号，缺地址、下载失败和错误格式都说明且不泄露链接', async t => {
+  const h = await bootKernel()
+  t.after(() => h.dispose())
+  const img = url => ({ type: 'image', data: { url } })
+  const message = groupAtEvent({ messageId: 701, replyTo: -702, text: '比较这几张' })
+  message.message.push(img('https://test.invalid/a'), img(''), img('https://test.invalid/gone?secret=never'), img('https://test.invalid/b'))
+  h.kernel.onebot.msgById = async () => ({ group_id: GROUP_ID, sender: { user_id: MEMBER_QQ },
+    message: [img('https://test.invalid/error')] })
+  const ev = normalizeEvent(message, h.kernel.onebot.selfId)
+  await appendQuotedMessage(ev, { onebot: h.kernel.onebot })
+  await loadIncomingImages(ev, { tmp: h.kernel.tmp, log: { warn() {} },
+    fetchImpl: async url => url.includes('gone') ? new Response('', { status: 404 }) : new Response(url.endsWith('/error') ? 'not an image' : PNG) })
+  assert.equal(ev.imageParts.length, 2)
+  const text = ev.hint.join('')
+  assert.match(text, /本条第2张缺少地址/)
+  assert.match(text, /本条第3张未读，图片下载失败/)
+  assert.match(text, /本条第4张已加载，路径序号2/)
+  assert.match(text, /引用消息-702第1张未读，下载内容不是有效图片/)
+  assert.doesNotMatch(text, /secret|never|\.invalid|不支持图片/)
+})
+
+async function sendPair(h, message) {
+  for (const [name, body] of [['one', PNG], ['two', STILL]]) {
+    const file = path.join(h.dataDir, name)
+    fs.writeFileSync(file, body)
+    message.message.push({ type: 'image', data: { file } })
+  }
+  await emitRaw(h.kernel, message)
+  const first = h.ctx._prompts[0]
+  return () => {
+    h.ctx.emit('session/event', { id: first.sessionId }, { type: 'turn/start' })
+    h.ctx.emit('session/event', { id: first.sessionId }, { type: 'user/message', data: { source: { rpcId: first.requestId } } })
+    h.ctx.emit('session/event', { id: first.sessionId }, { type: 'turn/end' })
+  }
+}
+
+test('追问同一人已读的图片组，区分原序号、群和作者，热改关闭后不再关联', async t => {
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } } } })
+  t.after(() => h.dispose())
+  const group = GROUP_ID
+  const message = groupAtEvent({ messageId: -708, text: '看两张' })
+  let requests = 0
+  h.kernel.onebot.msgById = async () => { requests++; return message }
+  const ask = async (messageId, userId = ADMIN_QQ, group_id = group, text = '第二张呢？') => {
+    await emitRaw(h.kernel, { ...groupAtEvent({ messageId, text, userId }), group_id })
+    return h.ctx._prompts.at(-1).content
+  }
+  const consume = await sendPair(h, message)
+  await ask(709)
+  assert.equal(requests, 0, '尚未消费的输入不能关联')
+  consume()
+  await ask(710, MEMBER_QQ)
+  await ask(711, ADMIN_QQ, group + 1)
+  await ask(712, ADMIN_QQ, group, '那张图呢？')
+  assert.equal(requests, 0, '其他人、其他群和多图未选序号不拿原图')
+  const parts = await ask(713)
+  assert.equal(requests, 1)
+  assert.match(parts[0].text, /本人发图消息-708第2张已加载/)
+  assert.deepEqual(parts.filter(p => p.type === 'image').map(p => p.mediaType), ['image/gif'])
+  h.kernel.onebot.msgById = async () => { requests++; return { ...message, sender: { user_id: MEMBER_QQ } } }
+  assert.match((await ask(714))[0].text, /未能重新核实/)
+  assert.equal((await h.kernel.handleAdminRpc('set', { key: 'media-context.groupEnabled', value: false })).ok, true)
+  await ask(715)
+  assert.equal(requests, 2, '全局关闭普通群聊历史图时不追溯图片')
+  assert.equal((await h.kernel.handleAdminRpc('set', { key: 'media-context.groupEnabled', value: true })).ok, true)
+  assert.equal((await h.kernel.handleAdminRpc('set', { key: 'media-context.imageFollowUpMin', value: 0 })).ok, true)
+  await ask(716, ADMIN_QQ, group, '我发的第二张呢')
+  assert.equal(requests, 2)
+})
+
+test('编辑刚才那个角色时明确关联同人单图，材料不唯一则不擅自选择', async t => {
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } } } })
+  t.after(() => h.dispose())
+  const file = path.join(h.dataDir, 'character.png')
+  fs.writeFileSync(file, PNG)
+  const add = async messageId => {
+    const original = privateEvent({ text: '这个角色' + messageId, messageId })
+    original.message.push({ type: 'image', data: { file } })
+    h.kernel.onebot.msgById = async () => original
+    await emitRaw(h.kernel, original)
+    const req = h.ctx._prompts.at(-1)
+    const session = { id: req.sessionId }
+    h.ctx.emit('session/event', session, { type: 'turn/start' })
+    h.ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+    h.ctx.emit('session/event', session, { type: 'turn/end' })
+  }
+  await add(721)
+  await emitRaw(h.kernel, privateEvent({ text: '把刚才那个角色换成红色衣服', messageId: 722 }))
+  const prompt = h.ctx._prompts.at(-1).content
+  assert.match(prompt[0].text, /本人发图消息721第1张已加载/)
+  assert.equal(prompt.filter(p => p.type === 'image').length, 1)
+  await add(723)
+  await emitRaw(h.kernel, privateEvent({ text: '把刚才那个角色换成蓝色', messageId: 724 }))
+  const ambiguous = h.ctx._prompts.at(-1).content
+  assert.match(ambiguous[0].text, /多份候选素材/)
+  assert.equal(ambiguous.filter(p => p.type === 'image').length, 0)
+})
+
+test('私聊追问按指定顺序复用同一消息的图片，不猜他人的图，到自定分钟边界即失效', async t => {
+  let now = Date.now(), reads = 0
+  t.mock.method(Date, 'now', () => now)
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } },
+    pluginConfig: { 'media-context': { imageFollowUpMin: 2 } } } })
+  t.after(() => h.dispose())
+  const message = privateEvent({ messageId: 731 })
+  h.kernel.onebot.msgById = async () => { reads++; return message }
+  const consume = await sendPair(h, message)
+  consume()
+  const ask = async (messageId, text) => {
+    await emitRaw(h.kernel, privateEvent({ messageId, text }))
+    return h.ctx._prompts.at(-1).content.filter(p => p.type === 'image').map(p => p.mediaType)
+  }
+  now += 119999
+  assert.deepEqual(await ask(732, '他发的第二张图呢'), [])
+  assert.deepEqual(await ask(733, '第二张跟第一张比呢'), ['image/gif', 'image/png'])
+  now++
+  assert.deepEqual(await ask(734, '我刚才发的第二张图'), [])
+  assert.equal(reads, 1)
+})
 
 test('群聊与主动接话均读取历史GIF并保留发送者，同图多发送者去重，受2媒体/4画面预算约束', async (t) => {
   const token = 'EXAMPLE_HISTORY_GIF_TOKEN'
@@ -83,6 +205,9 @@ test('群聊与主动接话均读取历史GIF并保留发送者，同图多发�
         await emitRaw(h.kernel, groupAtEvent({ text: '再看看这几个表情', messageId: 701 }))
         assert.equal(h.ctx._prompts[1].content.filter((p) => p.type === 'image').length, 4, '文字水位推进后历史图仍重新附上')
         assert.equal(f.calls.length - requests, 2, '跨轮复用两个GIF的抽帧')
+        assert.equal((await h.kernel.handleAdminRpc('set', { key: 'media-context.historyMaxAgeMin', value: 1 })).ok, true)
+        await emitRaw(h.kernel, groupAtEvent({ text: '再看最近发了哪些', messageId: 702 }))
+        assert.equal(h.ctx._prompts[2].content.filter(p => p.type === 'image').length, 0, '一分钟窗口排除九十秒前的历史画面')
       }
     } finally { h.dispose(); t.mock.restoreAll() }
   }

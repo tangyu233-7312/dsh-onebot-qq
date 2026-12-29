@@ -49,8 +49,11 @@ test('1. 全量装配：子插件 / 原生工具 / 命令全部注册 + 单例�
   assert.ok(h.kernel.toolDefs.size >= 9, `原生工具至少 9 个，实际 ${[...h.kernel.toolDefs.keys()].join(',')}`)
   // 命令数量不写死（/qzone、/空间 是空间日记加的），只查关键命令都在
   assert.ok(h.kernel.commands.size >= 7, `命令至少 7 个，实际 ${[...h.kernel.commands.keys()].join(',')}`)
-  for (const cmd of ['help', 'status', 'reset', 'resetall', 'cancel', 'history', 'quota']) {
+  for (const cmd of ['help', 'quiet', 'reset', 'resetall', 'cancel', 'history', 'tone', 'draw_jobs', 'cancel_song']) {
     assert.ok(h.kernel.commands.has(cmd), `应注册 /${cmd}`)
+  }
+  for (const cmd of ['status', 'quota', 'cancel_draw', 'watch_jobs', 'cancel_watch']) {
+    assert.equal(h.kernel.commands.has(cmd), false)
   }
   const again = await h.kernel.constructor // 保持断言 API 形状
   assert.equal(again, h.kernel.constructor)
@@ -142,7 +145,7 @@ test('3. 入站协调：黑名单拦截不写留档；纯 @ callAck + 接续窗�
   await emitRaw(h.kernel, groupAtEvent({ text: '/help', messageId: 13 }))
   await waitFor(() => h.sent.length > beforeSent, { label: '/help 回复' })
   assert.equal(h.ctx._prompts.length, beforePrompts, '/help 不进模型')
-  assert.ok(h.sent.at(-1).wire.includes('/status'), '/help 动态列出命令')
+  assert.ok(h.sent.at(-1).wire.includes('/draw_jobs'), '/help 动态列出命令')
 })
 
 test('4. 可选兼容网关：compatServer=true 监听动态端口（/health、/send）；端口占用只降级不崩', async (t) => {

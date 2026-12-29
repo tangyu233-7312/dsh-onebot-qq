@@ -1,6 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isMasterPrivate } from '../contracts.js'
 import { turnStore } from './state-pipeline.js'
+import { withToolReceipt } from './tool-receipt.js'
 import { createQQWebLookupPolicy } from './web-lookup-policy.js'
 import { compactQQSystemPrompt } from './system-prompt-policy.js'
 import { admitVideoToolImages, renderVideoToolOutput } from './video-tool-output.js'
@@ -25,13 +26,18 @@ function promptTools(ctx, context) {
   }
 }
 
-const REQUEST_TOOLS = new Set(['sing', 'watch_video', 'set_alarm', 'update_alarm', 'cancel_alarm', 'list_alarms', 'remember'])
+const TASK_TOOLS = new Set(['sing', 'watch_video', 'chat_tasks', 'cancel_media_task', 'song_jobs', 'cancel_song'])
+const REQUEST_TOOLS = new Set([...TASK_TOOLS, 'set_alarm', 'update_alarm', 'cancel_alarm', 'list_alarms', 'remember'])
 
 // 只从本轮已消费的消息中选择请求者。不修改其他并发工具的归属，不赋予额外权限。
-function selectRequester(turn, tool, requestId, adminQq) {
-  if (!turn?.isGroup || turn.awakeEpoch || turn.alarmId || !turn._replyAuthors?.size || !REQUEST_TOOLS.has(tool)) return turn
+function selectRequester(turn, tool, args, adminQq) {
+  if (!turn?.isGroup || turn.awakeEpoch || turn.alarmId || !turn._replyAuthors?.size) return turn
+  const bindSender = (tool === 'generate_image' && args?.background === true)
+    || (tool === 'watch_read' && args?.message_id != null)
+  if (!bindSender && !REQUEST_TOOLS.has(tool)) return turn
+  const requestId = args?.request_id
   if (!requestId) {
-    if ((tool === 'sing' || tool === 'watch_video') && new Set(turn._replyAuthors.values()).size > 1) {
+    if ((bindSender || TASK_TOOLS.has(tool)) && new Set(turn._replyAuthors.values()).size > 1) {
       throw new Error('本轮有多人参与，请用 request_id 指明发起请求的消息')
     }
     return turn
@@ -101,7 +107,7 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
             const turn = resolveToolTurn(exec)
             const turnCtx = turn?.awakeEpoch
               ? kernel.awake.toolTurn(turn, args, exec)
-              : selectRequester(turn, toolName, args?.request_id, kernel.adminQq)
+              : selectRequester(turn, toolName, args, kernel.adminQq)
             if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId, turnCtx)) {
               if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
               throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
@@ -138,7 +144,7 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
                 callArgs = { ...args, target: turnCtx.chatKey }
               }
             }
-            const execute = () => turnStore.run(turnCtx, () => def.execute(callArgs, exec))
+            const execute = () => withToolReceipt(() => turnStore.run(turnCtx, () => def.execute(callArgs, exec)))
             const value = toolName === 'wait_for_events' ? await execute() : await replyTrace.runTool(turnCtx?._traceIds,
               () => turnCtx?.awakeEpoch ? kernel.awake.trackTool(turnCtx, toolName, execute) : execute())
             return videoImages ? admitVideoToolImages(value, child.get('attachments'), log) : value

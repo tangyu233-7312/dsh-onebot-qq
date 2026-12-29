@@ -15,7 +15,7 @@
  *     所以这里只做代码能判的：@ 段、被引发送者、唤醒词，不猜语义。
  *   · 纯 @ / 纯呼名 / 只引用但无正文 → **先回一句罐头话（callAck）+ 开接续窗口，不进模型、零 token**
  *     （群线一次调用 ≈1 万 token，不值得为"干嘛呀"花）。但**纯 @ + 带引用**例外：引用本身就是
- *     "我在说这条"，直接按被引内容答，不开窗口。
+ *     "我在说这条"，直接按被引内容答。
  *   · **纯呼名不参与关键词冷却**：它不拦、也不写冷却时间戳 —— 两处沾一样就会出现
  *     "刚聊完再喊一声 + 补正文 → 整段没人应"。
  *   · 引用反查拿不到发送者 → 当**没叫本机**（宁可漏唤醒，也不越界插话）。
@@ -36,10 +36,6 @@ const NAME_ONLY_FILLERS = /[呀啊欸诶嘛啦哦喔咯嗯哎哟呜呦]/g
 const DEFAULT_ACK = ['在', '嗯？', '怎么了？', '听着呢']
 /** 没有 poke 句池时的兜底 */
 const DEFAULT_POKE = ['嗯？', '在', '怎么了？', '别戳', '有事说事']
-/** 同一人同群"不重复答应"间隔（旧 callAckMs 默认 20000；schema 没这项，内置） */
-const ACK_DEDUPE_MS = 20000
-/** 同一人回戳冷却（旧 pokeCooldownMs 默认 3000） */
-const POKE_COOLDOWN_MS = 3000
 
 /** 本插件开关表（控制台据此渲染；值每轮现读 bot.cfg） */
 const configSchema = {
@@ -73,31 +69,49 @@ const configSchema = {
     hint: 'QQ 号列表（逗号分隔）。非空时：只有名单内的 QQ 和主人能使用本机（群聊 + 私聊都生效）；空 = 不限制。'
       + '和「群内白名单」的区别：这个限制所有群和私聊，群内白名单只限制某一个群。适合「只给自己和几个朋友用」的场景。',
   },
+  countUnwokenGroups: {
+    type: 'bool', default: false, group: '唤醒', label: '汇总群聊未唤醒次数',
+    hint: '默认不统计。开启后计入每日入站和未唤醒总数，仍不逐条记录回复诊断。不影响群历史和聊天留档。',
+  },
   groupAtRequired: { type: 'bool', default: true, group: '唤醒', label: '群聊必须被叫才回', hint: '开：群里必须 @ 它或叫到唤醒词才回；关：没人叫也会接话（容易吵，一般保持开）。' },
-  // 2026-11-25：口径修正。原来写的是 unit:'秒', scale:1000 —— 但**子插件项不做 scale 换算**
-  // （admin/schema.js 文件头：子插件 raw 里存的就是面板单位），于是面板显示「10000 秒」、
-  // 玩家以为自己设了近 3 小时，而 conversation-window.js 的 duration() 按「值 <1000 当秒、否则当毫秒」
-  // 把它当成 10000ms = **10 秒**。线上实测就是这个值（现网 groupFollowUpMs=10000）。
-  // 现在面板直接按**秒**填，存储也按秒，duration() 本来就兼容（<1000 当秒）×1000、跨度上限抬到 600 秒。
+  followUpRefresh: {
+    type: 'enum', default: 'wake', group: '唤醒', label: '接话窗口刷新时机',
+    options: [
+      { value: 'wake', label: '明确唤醒时' },
+      { value: 'both', label: '明确唤醒及回复送达时' },
+      { value: 'reply', label: '回复送达时（旧规则）' },
+    ],
+    hint: '同群同人独立计时。默认 @、唤醒词、引用机器人立即开窗或刷新，机器人回复不延长。普通补充不刷新。纯呼名始终立即开窗。',
+  },
   groupFollowUpMs: {
-    type: 'int', default: 60, unit: '秒', unitKey: 'groupFollowUpUnit', group: '唤醒', label: '回复后接话窗口',
+    type: 'int', default: 60, unit: '秒', unitKey: 'groupFollowUpUnit', group: '唤醒', label: '免唤醒接话窗口',
     min: 0, max: 600, step: 5,
-    hint: '回复发出或纯呼名应答后，同一人在窗口内无需再次唤醒，由模型判断是否在接话；不发不续期。独立于主动接话。0 = 关闭。\n'
-      + '按**秒**填：60 = 回完话后这 1 分钟内对方接着说，它会接住。默认 60 秒，最大 600 秒（10 分钟）。\n'
-      + '⚠️ 窗口期内对方每说一句都会进一次模型，填太大既费 token 又容易像在抢话。',
+    hint: '窗口内同一人在本群继续说话，无需再喊名字，交模型判断是否接话。0 关闭，最大 600 秒。时间越长，提交给模型的闲聊可能越多。',
   },
   followUpDebounceMs: {
     type: 'int', default: 1000, min: 0, max: 3000, unit: '毫秒', group: '唤醒', label: '接话连发收集时间',
-    hint: '同一人分条发出的候选接话短暂合并，默认 1 秒，连续收集最多 3 秒。',
+    hint: '同一人分条发出的候选接话短暂合并，默认 1 秒，0 立即提交。另受接话最长等待限制。',
+  },
+  followUpMaxWaitMs: {
+    type: 'int', default: 3000, min: 0, max: 15000, unit: '毫秒', group: '唤醒', label: '接话最长等待',
+    hint: '从同一人首条候选接话开始计时，再次发言也不会延长这个上限。0 立即提交。',
   },
   keywordCooldownMs: {
     type: 'int', default: 60000, min: 0, unit: '毫秒', unitKey: 'keywordCooldownUnit', group: '唤醒', label: '关键词冷却',
-    hint: '同群同一人命中唤醒词后这段时间内再命中只记日志；接话窗口内放行（防刷屏）；纯呼名不参与冷却。',
+    hint: '仅限制同群同一人在自己窗口外重复用唤醒词提问。本人窗口内、纯呼名、@ 和引用机器人不受限。0 关闭。冷却长于接话窗口时，窗口结束后可能还有剩余冷却。',
   },
   callAck: { type: 'bool', default: true, group: '唤醒', label: '被叫但没正文时先答应一声', hint: '开：有人只叫了它名字却没接着说事，先回一声「在」再等下文；关：安静等对方把话说完。' },
+  callAckMs: {
+    type: 'int', default: 20000, min: 0, unit: '毫秒', group: '唤醒', label: '纯呼名重复应答间隔',
+    hint: '同群同人在间隔内再次只喊名字、只 @ 或只引用机器人，照常刷新窗口但不重复答应。0 每次都答应。',
+  },
   pokeBack: {
     type: 'bool', default: true, group: '唤醒', label: '被戳回一句',
     hint: '有人戳一戳（双击头像）它时：开 = 回戳时再加一句（句子从人设 `.lines.txt` 的 `## poke` 节里挑，回戳失败也照常回话）；关 = 完全不理。戳一戳不算唤醒，不会进模型、不花 token。',
+  },
+  pokeCooldownMs: {
+    type: 'int', default: 3000, min: 0, unit: '毫秒', group: '唤醒', label: '回戳冷却',
+    hint: '同一聊天中，同一个人在冷却内重复戳机器人时，不重复回戳和回话。0 不限制。',
   },
 }
 
@@ -249,17 +263,13 @@ function matchKeyword(bot, ev) {
 /**
  * "叫了本机但没正文" → 先答应一声（纯 @ / 纯呼名 / 只引用 三种入口共用）。
  * ⚠️ 直接发罐头句、**不走模型**：秒回且零 token；引用[对方那条呼叫消息]回复，看起来才像在应他；
- *    同一人同群 ACK_DEDUPE_MS 内只答应一次（防连点）。
+ *    重复应答的间隔不影响接话窗口。
  */
 async function ackCall(bot, ev, why) {
   const scratch = scratchOf(bot, ev.chatKey)
   const key = `callAck:${ev.sender?.qq ?? ''}`
-  if (Date.now() - (scratch[key] || 0) < ACK_DEDUPE_MS) {
-    bot.log.debug(`${why}: ${ACK_DEDUPE_MS}ms 内已答应过, 不重复答应`)
-    return
-  }
   if (effective(bot, 'callAck') === false) return
-  scratch[key] = Date.now()
+  if (inCooldown(scratch, key, effective(bot, 'callAckMs'))) return
   const line = pickLine(bot, 'callAck', DEFAULT_ACK)
   bot.log.debug(`${why}: 先答应一声「${line}」`)
   // ⚠️ 必须走 deliver（唯一出站口）：脱敏/留档/引用定夺都在里面
@@ -270,6 +280,7 @@ async function ackCall(bot, ev, why) {
 async function ackAndWait(bot, ev, why) {
   // Register before awaiting the send, so a quick supplement cannot slip through.
   bot.conversation.open(ev.chatKey, ev.sender?.qq, { replyToId: ev.replyToId, images: [...ev.images] })
+  ev._scratch.finishWake?.()
   await ackCall(bot, ev, why)
   ev.stopped = true
   ev.stopReason = `gate-wake:followup(${why})`
@@ -291,10 +302,7 @@ async function handlePoke(bot, ev, notice) {
   if (effective(bot, 'pokeBack') === false || !ev.mentionedSelf) return
   const poker = notice?.userId ?? ev.sender?.qq ?? null
   const scratch = scratchOf(bot, ev.chatKey)
-  if (inCooldown(scratch, `poke:${poker ?? ''}`, POKE_COOLDOWN_MS)) {
-    bot.log.debug(`[戳一戳] ${POKE_COOLDOWN_MS}ms 内已回过, 跳过 user=${poker}`)
-    return
-  }
+  if (inCooldown(scratch, `poke:${poker ?? ''}`, effective(bot, 'pokeCooldownMs'))) return
   // 回戳是锦上添花：适配器没有 poke / 本机 QQ 不支持 send_poke / 接口抽风，都不该连带着把话也吞了
   let poked = false
   try {
@@ -374,29 +382,16 @@ export default {
   order: 10,
   configSchema,
 
-  /**
-   * 老配置迁移（2026-11-25）：`groupFollowUpMs` 从「毫秒存储 + 面板谎报秒」改成「按秒存储」。
-   *
-   * 历史：老配置里存的是 10000，面板却显示「10000 秒」，实际被 duration() 当 10000ms = 10 秒。
-   * 改成按秒存之后，10000 会被当成 10000ms 兜底分支（仍然 10 秒），行为不变；
-   * 但**面板会显示 10000 秒**——还是骗人。
-   * 所以这里把 ≥1000 的老值折成它**真实生效的秒数**：10000ms → 10 秒。
-   * 迁移后再进控制台看到的就是「10 秒」= 它一直以来真正在跑的时长，不会因升级突然变长或变短。
-   */
+  // 只在装配时迁移旧单位。关键词冷却使用毫秒，接话窗口沿用旧键名、值按秒存。
   migrateConfig(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
     const cd = Number(raw.keywordCooldownMs)
     if (raw.keywordCooldownUnit !== '毫秒' && Number.isFinite(cd) && cd > 0) {
       raw = { ...raw, keywordCooldownMs: Math.round(cd < 1000 ? cd * 1000 : cd), keywordCooldownUnit: '毫秒' }
     }
-    const v = raw.groupFollowUpMs
-    if (v === undefined || v === null || v === '') return raw
-    const n = Number(v)
-    // <1000 已经是秒口径（新写入的值），不用动；≥1000 是老的毫秒值，折成秒
+    const n = Number(raw.groupFollowUpMs)
     if (!Number.isFinite(n) || n < 1000) return raw
-    const out = { ...raw }
-    out.groupFollowUpMs = Math.max(0, Math.min(600, Math.round(n / 1000)))
-    return out
+    return { ...raw, groupFollowUpMs: Math.min(600, Math.round(n / 1000)) }
   },
 
   setup(bot) {
@@ -495,6 +490,8 @@ export default {
       }
     })
 
+    // 只在同一人的明确呼叫尚未完成准入时排一下顺序。其他人、命令、模型和媒体处理都不在此队列里。
+    const admitting = new Map()
     // ── wake：唤醒判定（顺序:@ → 引用本机 → 关键词 → 候选接话窗口） ──
     bot.on('wake', async (ev) => {
       if (ev.stopped || ev.wake) return // 别的插件（/history、自发接话）已经定了就不抢
@@ -520,6 +517,19 @@ export default {
         return
       }
 
+      const keyword = ev.mentionedSelf ? null : matchKeyword(bot, ev)
+      const key = ev.chatKey + '/' + ev.sender.qq
+      const prior = admitting.get(key)
+      if (prior || ev.mentionedSelf || ev.replyToId || keyword) {
+        const { promise, resolve } = Promise.withResolvers()
+        admitting.set(key, promise)
+        ev._scratch.finishWake = () => {
+          if (admitting.get(key) === promise) admitting.delete(key)
+          delete ev._scratch.finishWake
+          resolve()
+        }
+        if (prior) await prior
+      }
       const hasBody = Boolean(String(ev.text || '').trim())
         || (ev.images?.length ?? 0) > 0
         || (ev.files?.length ?? 0) > 0
@@ -537,14 +547,13 @@ export default {
       }
 
       // ② 引用本机消息 = 在跟本机说话（哪怕没 @）—— 靠**代码**反查被引发送者，引用别人的不算（不越界）
-      if (await isQuotingSelf(bot, ev)) {
+      if (ev.replyToId && await isQuotingSelf(bot, ev)) {
         if (!hasBody) return ackAndWait(bot, ev, '纯引用(无正文)')
         ev.wake = { kind: 'quote' }
         return
       }
 
       // ③ 关键词（支持人设热读词表；取不到 = 不启用，回落由 persona-voice 负责）
-      const keyword = matchKeyword(bot, ev)
       if (keyword) {
         // 纯呼名：复用"纯 @"那套（开窗口等补正文），且**在冷却之前**、**不点冷却** ——
         // 否则"刚聊完再喊一声 + 补正文"整段没人应
@@ -552,14 +561,12 @@ export default {
           return ackAndWait(bot, ev, `纯呼名「${keyword}」(不参与冷却)`)
         }
         const scratch = scratchOf(bot, ev.chatKey)
-        const cdMs = bot.conversation.hasOpen(ev.chatKey) ? 0 : Math.max(0, Number(effective(bot, 'keywordCooldownMs')) || 0)
-        if (Date.now() - (scratch['keywordWakeAt:' + ev.sender?.qq] || 0) < cdMs) {
-          // 冷却中：只记日志不回复，也绝不点新时间戳（冷却窗口不因被挡而延长）；不设 stopped 以免堵死下游主动接话
-          bot.log.debug(`关键词「${keyword}」命中但冷却中(${cdMs}ms), 忽略`)
+        const cdMs = bot.conversation.hasOpen(ev.chatKey, ev.sender.qq) ? 0 : Math.max(0, Number(effective(bot, 'keywordCooldownMs')) || 0)
+        if (inCooldown(scratch, 'keywordWakeAt:' + ev.sender.qq, cdMs)) {
+          // 被挡不延长冷却，不逐条写未唤醒日志，也不堵死下游主动接话。
           ev.stopReason = 'gate-wake:keyword-cooldown'
           return
         }
-        scratch['keywordWakeAt:' + ev.sender?.qq] = Date.now()
         bot.log.debug(`关键词唤醒「${keyword}」 user=${ev.sender?.qq}`)
         ev.wake = { kind: 'keyword', keyword }
         return
@@ -575,7 +582,6 @@ export default {
       }
       // 未被 @/引用/接续/关键词唤醒：不设 ev.stopped —— 这条消息本身不进模型，
       // 但内核会把它交给「主动接话」看看要不要捡成接话时机（见 kernel/pacing.js 的 consider）。
-      bot.log.debug(`群 ${ev.groupId} 未唤醒, 忽略（没 @、没引用本机、没接续、没关键词）`)
       ev.stopReason = 'gate-wake:not-woken'
     })
   },

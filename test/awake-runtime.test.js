@@ -552,7 +552,9 @@ test('取消在队列清理结束前通知宿主，等待工具不会单独放�
 })
 
 test('开启前合批的文件授权按原消息归属，自主行动和同批其他人不能借用', async t => {
-  const h = await boot(t, { config: { pacing: { merge: { enabled: true, windowMs: 20, windowActiveMs: 20,
+  // 关闭启动问候带来的免唤醒窗口，确保下面两条是同一批新请求。
+  const h = await boot(t, { config: { pluginConfig: { 'gate-wake': { groupFollowUpMs: 0 } },
+    pacing: { merge: { enabled: true, windowMs: 20, windowActiveMs: 20,
     maxWaitMs: 40, skipIfSlowMs: 30000 } } } })
   h.ctx.emit('session/event', h.agent.session, { type: 'turn/end', data: { turn: 1 } })
   const file = path.join(h.dataDir, 'qq_uploads', 'request.txt')

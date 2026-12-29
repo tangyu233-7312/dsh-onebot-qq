@@ -70,6 +70,7 @@ export const REPLY_DEFAULTS = {
 /** 合批默认参数（与 config-store v2 的默认配置对齐） */
 export const MERGE_DEFAULTS = {
   enabled: true,
+  privateWindowMs: 0,     // 普通私聊连发，0 沿用立即提交
   windowMs: 2000,         // 冷清时（上一条隔了很久）窗口 —— 单条提问要快
   directWindowMs: 1000,   // 首条明确 @ 或引用本机的文字提问最多等 1 秒，0 沿用常规窗口
   windowActiveMs: 4000,   // 对话进行中（上一条 ≤ activeGapMs）等更久，收得住连发

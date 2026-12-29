@@ -1,4 +1,5 @@
 import { extractText, promptMessageBody, promptSpeakerName, senderNameOf } from './format.js'
+import { renderPromptText } from './prompt-texts.js'
 
 // 两条引用可能在第一条完成唤醒判定前同时到达。只共享正在进行的请求。
 export function createQuoteLookup() {
@@ -77,16 +78,23 @@ export async function loadQuotedMessage(ev, onebot) {
   }
 }
 
-export async function appendQuotedMessage(ev, { onebot, promptText }) {
+export async function appendQuotedMessage(ev, { onebot, promptText = renderPromptText }) {
   if (!ev.replyToId || ev._scratch.quoteText) return
   let message
-  try { message = await loadQuotedMessage(ev, onebot) } catch { return }
-  if (!message) return
+  try { message = await loadQuotedMessage(ev, onebot) } catch { /* 与找不到原消息同样处理 */ }
+  const body = message?.message?.message ?? message?.message
+  if (!body?.length && !message?.raw_message) {
+    const msgId = /^-?\d+$/.test(String(ev.messageId)) ? ev.messageId : '-'
+    const hint = promptText('quote.unavailable', { msgId })
+    if (hint) ev.hint?.push(hint)
+    return
+  }
 
   let parsed = extractText(message.message ?? message.raw_message ?? '', onebot.selfId)
   if (!parsed.text && !parsed.images.length && !parsed.files.length && !parsed.forwards.length && message.raw_message) {
     parsed = extractText(message.raw_message, onebot.selfId)
   }
+  ev._scratch.quotedBody = parsed.text
   const qq = message.sender?.user_id ?? message.user_id
   const name = senderNameOf(message.sender, qq)
   const imageTag = parsed.images.length ? ` [被引图×${parsed.images.length}]` : ''
@@ -106,6 +114,6 @@ export async function appendQuotedMessage(ev, { onebot, promptText }) {
       ev.hint.push(promptText('file.failed', { name: '引用文件', error: '无法核实附件属于当前会话，请在当前会话重新发送文件' }))
     }
   }
-  ev._scratch.replyRawSegments = Array.isArray(message.message) ? message.message : []
+  ev._scratch.replyRawSegments = parsed.rawSegments
   ev._scratch.replyForwards = parsed.forwards
 }

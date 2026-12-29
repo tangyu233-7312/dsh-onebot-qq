@@ -1,31 +1,11 @@
 /**
  * tone-guard — 语气守卫（id: 'tone-guard', order: 17）
  *
- * 用模型判断这条消息是不是「辱骂 / 垃圾消息」，判出来之后按**确定的状态机**处置：
- *   · 辱骂：同一会话里这个人 windowMin 内累计第 strikeLimit 次 → 进攻击态 attackMin 分钟，
- *     往 prompt 压一段「放开怼」的指令；**前两次什么都不加**，模型完全按人设回话。
- *   · 垃圾消息：第一次不回（0 token）；连续第二次 → 屏蔽 spamMuteMin 分钟，期间连判定都不做。
- *
- * 为什么用模型、不用关键词：群里「笨鱼」「傻子」是调侃，「傻逼」「有病吧你」才是骂，
- * 同一个词换个语气意思就变了 —— 只能看语境。
- *
- * 为什么判定接口单独配：判定是每轮多出来的一次调用，用宿主主模型等于每句话都多花钱。
- * 所以默认要求自己填一条接口（地址 / 模型 / Key）；
- * **没填就整个功能不启用**：不判定、不记账、不改语气，机器人行为与以前完全一样，
- * 只在控制台（总览 + 本页）提醒 —— 绝不往 QQ 上说话。
- *
- * 四个挂点，顺序有讲究：
- *   pre-gate(11)     屏蔽窗口内直接拦下：比谁都早，连群历史都不拉，0 token。
- *   passive-tap(12)  记「这个人说过话」（序号 + 最近几条正文，给判定当语境），不阻塞主流程。
- *   wake(18)         gate-wake(10) / anti-repeat(15) 都过了才点火判定：没人叫它的消息不花钱；
- *                    点火即走，promise 交给 before-turn 收，中间几个插件的网络活正好盖住延迟。
- *   before-turn(300) 最后收判定 → 记账 → 需要时往 ev.hint 压指令（拼在 prompt 靠尾巴，最显眼）。
- *
- * 三条纪律（改之前先读）：
- *   1. 判定失败一律 fail-open：超时 / 坏 JSON / HTTP 报错 = 这条不判，照常回话，只记日志。
- *      宁可漏判也别乱判 —— 误判成辱骂会让它莫名其妙骂人，比漏判难看得多。
- *   2. 前两次什么都不加：hint 里一个字符都不出现，模型不可能察觉在被记账。
- *   3. 只算冲它来的：主动接话 / 入群欢迎轮一律不判（那是它自己起念，不是别人骂它）。
+ * 本地触发词只筛出需要辅助判定的消息。副模型结合语境区分调侃、辱骂和广告。
+ * 同一聊天内按人记账。辱骂在 windowMin 内累计到 strikeLimit 才为主模型添加
+ * 临时语气提示，持续 attackMin 分钟。广告按 spamSilent 决定是否拦下本次消息，
+ * 连续达到 spamStreakLimit 时屏蔽 spamMuteMin 分钟。
+ * 接口缺失、超时或结果无法解析时不新增记账。已有屏蔽和语气状态按原时限生效。
  */
 
 import path from 'node:path'
@@ -36,6 +16,14 @@ const TITLE = '语气守卫'
 const STATE_FILE = 'tone-guard.json'
 /** 只有这几种唤醒才算「这个人冲着它说话」。proactive / welcome 都是它自己起念，不算。 */
 const COUNTED_WAKES = new Set(['at', 'quote', 'keyword', 'private'])
+// 字面命中只发起辅助判定，语气、对象和置信度由判定模型给出。
+const DEFAULT_KEYWORDS = [
+  '傻逼', '傻比', '傻叉', '煞笔', '傻子', '蠢货', '蠢猪', '弱智', '智障', '白痴', '脑残',
+  '有病', '废物', '废柴', '垃圾', '没用', '丢人', '恶心', '下贱', '贱人', '畜生', '狗东西',
+  '闭嘴', '滚', '去死', '死妈', '臭鱼', '你配吗', '跪下', '操你', '草你', '你妈', 'sb', 'nmsl',
+  '加群', '加微信', '加微', '领资料', '刷单', '返利', '代充',
+].join('\n')
+const normalized = text => String(text).normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]+/gu, '')
 const RECENT_MAX = 6          // 语境缓存条数（给判定看最近聊了什么）
 const RECENT_CLIP = 120       // 每条语境截断（花的是判定的 token）
 const CASE_CLIP = 300         // 待判正文截断
@@ -221,8 +209,9 @@ function statusLinesOf(g) {
   const lines = []
   try {
     const info = g.judgeInfo()
+    lines.push(info.keywordOnly ? `自动判定先匹配 ${info.keywordCount} 个触发词` : '自动判定不筛触发词')
     if (info.mode === 'host') {
-      lines.push('✅ 判定走宿主默认模型（每次多一次短调用；想省钱就填自己的接口）')
+      lines.push('✅ 判定走宿主默认模型，结果只供语气守卫使用')
     } else if (info.ready) {
       lines.push('✅ 判定接口已配置：' + info.model + ' @ ' + info.baseUrl + (info.hasKey ? '' : '（未填 Key）'))
     } else {
@@ -243,7 +232,7 @@ function statusLinesOf(g) {
       lines.push('判定调用：' + info.calls.total + ' 次（失败 ' + info.calls.fail + '），最近一次 ' + info.calls.lastMs + 'ms')
     }
     lines.push('')
-    lines.push('命令（主人）：/tone status 看状态 · /tone test <一句话> 试判一条 · /tone clear [QQ] 清记录')
+    lines.push('命令（主人）：/tone status 看状态 · /tone test <一句话> 试判一条 · /tone clear 清本聊天 · /tone clear all 清全部')
   } catch (e) {
     lines.push('语气守卫状态读取失败：' + (e && e.message ? e.message : String(e)))
   }
@@ -276,6 +265,14 @@ export default {
       hint: '开：按下面填的判定接口判断辱骂 / 垃圾消息，并按三次规则切攻击态；'
         + '关：完全不动（不判定、不记账、不改语气）。没填判定接口时它本来就不动，这里可以留着开。',
     },
+    keywordOnly: {
+      type: 'bool', default: true, group: TITLE, section: '判定规则', label: '只在命中触发词时判定',
+      hint: '先在本地筛选，再由判定模型区分玩笑、辱骂和广告。关闭后沿用逐条判定。已有语气状态、主人豁免和手动试判不受影响。',
+    },
+    triggerWords: {
+      type: 'text', default: DEFAULT_KEYWORDS, group: TITLE, section: '判定规则', label: '语气守卫触发词',
+      hint: '每行一个词，也可用逗号分隔。按字面包含匹配，忽略大小写、空白和标点。开启筛选后清空词表就不自动请求判定。',
+    },
     judgeSource: {
       type: 'enum', default: 'custom', group: TITLE, section: '判定接口', label: '判定走哪条接口',
       options: [
@@ -283,7 +280,7 @@ export default {
         { value: 'host', label: '宿主默认模型' },
       ],
       hint: '默认「我填的接口」：填好地址 / 模型 / Key 才会开始判定，没填就整功能不启用。'
-        + '选「宿主默认模型」= 直接用 DSH 的默认模型判定（不用填 Key），代价是每轮多一次主模型调用，'
+        + '选「宿主默认模型」使用 DSH 的默认模型做单独的辅助判定，每次触发会发起一次短请求，'
         + '忙的时候还可能和主调用的限流撞上。',
     },
     model: {
@@ -448,7 +445,7 @@ export default {
       if (!r && create) {
         r = {
           chat: String(chatKey), qq: Number(qq), name: '',
-          seen: 0, count: 0, firstAt: 0, lastAt: 0, attackUntil: 0,
+          count: 0, firstAt: 0, lastAt: 0, attackUntil: 0,
           spamStreak: 0, lastSpamSeq: null, lastSpamAt: 0, muteUntil: 0, lastSeenAt: 0,
         }
         records[k] = r
@@ -477,6 +474,15 @@ export default {
     }
 
     const enabledNow = () => cfg().enabled !== false
+    let lastWords, words
+    function triggerWords() {
+      const raw = String(cfg().triggerWords ?? DEFAULT_KEYWORDS)
+      if (raw !== lastWords) {
+        words = [...new Set(raw.split(/[\n,，;；]+/).map(normalized).filter(Boolean))]
+        lastWords = raw
+      }
+      return words
+    }
 
     // 接口就绪状态切换时各记一行日志（热改配置也能看见"从什么时候开始判的"）
     let lastReady = null
@@ -638,7 +644,7 @@ export default {
       return false
     }
 
-    /** 是否值得判这条（唤醒种类 / 主人 / 豁免 / 有没有正文）。 */
+    /** 是否适用语气守卫（唤醒种类、主人、豁免及正文）。 */
     function shouldJudge(ev) {
       if (!enabledNow()) return false
       if (!ev || !ev.wake) return false
@@ -684,14 +690,15 @@ export default {
       const arr = recentOf(ev.chatKey)
       arr.push({ id: ev.messageId, qq, name: nameOf(ev), text: line })
       while (arr.length > RECENT_MAX) arr.shift()
-      const r = recOf(ev.chatKey, qq, true)
-      r.lastSeenAt = Date.now()
-      if (r.name !== nameOf(ev)) r.name = nameOf(ev)
     }, { order: 12 })
 
     // ── ③ wake：点火判定（点火即走，结果在 before-turn 收） ────────
     bot.on('wake', (ev) => {
       if (!shouldJudge(ev)) return
+      if (cfg().keywordOnly !== false) {
+        const text = normalized(ev.text)
+        if (!triggerWords().some(word => text.includes(word))) return
+      }
       const ep = endpointNow()
       noteReady(ep)
       if (!ep.ready) return
@@ -717,34 +724,31 @@ export default {
     // ── ④ before-turn：收判定 → 记账 → 压 hint ───────────────────
     bot.on('before-turn', async (ev) => {
       if (!shouldJudge(ev)) return
-      const qq = Number(ev.sender.qq)
+      const pending = ev._scratch?.['tone-guard:judge']
+      const judged = pending ? await pending : null // wake 已把判定失败转为无结论
+      if (pending && !shouldJudge(ev)) return // 等待期间可能已关闭或豁免
+      const verdict = judged?.ok && judged.verdict?.confidence >= minConfidenceNow() ? judged.verdict : null
+      const spam = verdict?.intent === INTENT.SPAM
+      const insult = verdict?.intent === INTENT.INSULT && targetIsBot(verdict, ev)
+      // 未命中只读取已有攻击态，不能随其他人的违规记录把普通群友写入状态文件。
+      const rec = recOf(ev.chatKey, ev.sender.qq, spam || insult)
+      if (!rec) return
       const now = Date.now()
-      const rec = recOf(ev.chatKey, qq, true)
       rec.name = nameOf(ev)
       rec.lastSeenAt = now
-
-      const pending = ev._scratch ? ev._scratch['tone-guard:judge'] : null
-      let judged = null
-      if (pending) {
-        try { judged = await pending } catch (e) { judged = null }
-      }
-      const verdict = judged && judged.ok ? judged.verdict : null
-      const minConf = minConfidenceNow()
-      const why = judged && judged.verdict
-        ? '〔' + judged.verdict.intent + ' ' + judged.verdict.confidence.toFixed(2) + (judged.verdict.reason ? ' ' + judged.verdict.reason : '') + '〕'
+      const why = verdict
+        ? '〔' + verdict.intent + ' ' + verdict.confidence.toFixed(2) + (verdict.reason ? ' ' + verdict.reason : '') + '〕'
         : ''
 
       // 垃圾消息：第一次不回；连续第二次 → 屏蔽
-      if (verdict && verdict.intent === INTENT.SPAM && verdict.confidence >= minConf) {
+      if (spam) {
         applySpam(ev, rec, now, why)
         saveState()
         return
       }
 
       // 辱骂：累计（窗口内不因"中间说了正常话"重置）
-      if (verdict && verdict.intent === INTENT.INSULT && verdict.confidence >= minConf && targetIsBot(verdict, ev)) {
-        applyInsult(ev, rec, now, why)
-      }
+      if (insult) applyInsult(ev, rec, now, why)
 
       // 攻击态：只要还在窗口里，这条也照样怼（不管他这轮说的是什么）
       if (Number(rec.attackUntil) > now) pushAttackHint(ev, rec, now)
@@ -835,6 +839,8 @@ export default {
       const ep = endpointNow()
       return {
         enabled: enabledNow(),
+        keywordOnly: cfg().keywordOnly !== false,
+        keywordCount: triggerWords().length,
         mode: ep.mode,
         ready: ep.ready,
         missing: ep.missing,

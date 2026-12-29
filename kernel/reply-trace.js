@@ -1,6 +1,15 @@
 import { createDailyStats } from './reply-daily.js'
 
 const CAPACITY = 80
+const gateReasons = new Set(['gate-wake:blocklist', 'gate-wake:ignore-group', 'gate-wake:group-allowlist', 'gate-wake:allowed-users'])
+
+function inboundOutcome(ev) {
+  const reason = String(ev.stopReason || '')
+  if (reason === 'gate-wake:not-woken') return 'not_woken'
+  if (reason === 'gate-wake:keyword-cooldown') return 'cooldown'
+  if (reason.startsWith('private-friend-gate:') || reason.startsWith('pre-gate ') || gateReasons.has(reason)) return 'gated'
+  return ev.stopped ? 'handled_or_blocked' : 'not_woken'
+}
 
 export function createReplyTrace(file, log) {
   const stats = createDailyStats(file, log)
@@ -73,22 +82,29 @@ export function createReplyTrace(file, log) {
     }
   }
 
-  function finishInbound(ev) {
-    const id = ev._scratch.traceId
-    const item = recent.get(id)
-    if (!item || item.outcome !== 'processing') return
-    const reason = String(ev.stopReason || '')
-    let outcome = 'not_woken'
-    if (reason === 'gate-wake:keyword-cooldown') outcome = 'cooldown'
-    else if (reason.startsWith('private-friend-gate:') || reason.startsWith('pre-gate ')
-      || ['blocklist', 'ignore-group', 'group-allowlist', 'allowed-users'].some(name => reason === `gate-wake:${name}`)) outcome = 'gated'
-    else if (reason !== 'gate-wake:not-woken' && ev.stopped) outcome = 'handled_or_blocked'
-    if (outcome === 'not_woken') stats.add(item.at, 'notWoken')
-    if (outcome === 'gated') stats.add(item.at, 'gated')
-    mark([id], 'ingressFinished', outcome)
+  // 群消息先判唤醒。提前占位再删除会挤掉仍在等待回执的记录。
+  function trackInbound(ev, at) {
+    return ev._scratch.traceId ??= begin(ev, at)
   }
 
-  return { begin, mark, context, finishInbound, runTool, daily: stats.snapshot, flush: stats.flush,
+  function finishInbound(ev, at, countUnwokenGroups = false) {
+    const id = ev._scratch.traceId
+    if (id && recent.get(id)?.outcome !== 'processing') return
+    const outcome = inboundOutcome(ev)
+    if (ev.isGroup && outcome === 'not_woken') {
+      if (countUnwokenGroups && !ev._scratch.notice) {
+        stats.add(at, 'incoming')
+        stats.add(at, 'notWoken')
+      }
+      return
+    }
+    const traceId = trackInbound(ev, at)
+    if (outcome === 'not_woken') stats.add(at, 'notWoken')
+    if (outcome === 'gated') stats.add(at, 'gated')
+    mark([traceId], 'ingressFinished', outcome)
+  }
+
+  return { begin, mark, context, trackInbound, finishInbound, runTool, daily: stats.snapshot, flush: stats.flush,
     snapshot: () => [...recent.values()].reverse().slice(0, 20).map(item => ({ ...item, stages: { ...item.stages },
       ...(item.context ? { context: { ...item.context } } : {}),
       ...(item.tools ? { tools: { ...item.tools } } : {}) })),

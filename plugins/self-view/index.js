@@ -6,15 +6,15 @@
  *     （写空间才需要原文，那里已经有 material.js；私聊里塞原文会把家变成第二个群）
  *   · 想知道自己干过什么 → 读流水账（kernel/self-log.js）
  *
- * 两个工具都是**只读**：不产生出站消息、不新建会话。
- * 摘要完全由代码算（不调模型），所以翻一次群不花 token。
+ * 只读工具不产生出站消息或新会话。主人按需检索全文仅限本聊天。
  */
 import fs from 'node:fs/promises'
-import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import path from 'node:path'
+import { clipChars, sanitizeSensitive } from '../../kernel/format.js'
 import { localHourMinute } from '../../platform/device-time.js'
 import { visibleSelfRows } from '../../platform/self-visibility.js'
+import { openArchiveFile, registerChatHistory, searchSchema, visibleArchiveRow } from './chat-history.js'
 
 /** 留档文件名：group_<群号>.jsonl[.N] / private_<QQ>.jsonl[.N] */
 const ARCHIVE_RE = /^(group|private)_(\d{4,12})\.jsonl(?:\.(\d+))?$/
@@ -26,9 +26,10 @@ export default {
 
   configSchema: {
     enabled: {
-      type: 'bool', default: true, group: '看自己', label: '「翻翻群 / 看自己」两个工具',
-      hint: '关掉后它就不能主动翻群、也看不到自己的流水账（只剩每轮头顶那一行）。',
+      type: 'bool', default: true, group: '看自己', label: '翻群、看自己和聊天记录检索',
+      hint: '关闭后暂停翻群、当前聊天检索及主动读取流水账。',
     },
+    ...searchSchema,
     lookbackHours: {
       type: 'int', default: 6, min: 1, max: 72, step: 1, group: '看自己', label: '翻群看最近多少小时', unit: '小时',
       hint: '默认 6 小时。读的是本地聊天留档（不是协议端接口），所以不消耗协议端配额。',
@@ -51,19 +52,24 @@ export default {
       const raw = String(bot.core?.archive?.dir || 'logs/qq_chat')
       return path.isAbsolute(raw) ? raw : path.join(dataDir(), raw)
     }
+    registerChatHistory(bot, archiveDir)
 
     // 文件可能轮换，行也可能乱序。逐行计数，只保留最近几条需要展示的消息。
-    const summarizeChat = async (chatKey, files, since, maxLines) => {
+    const summarizeChat = async (chatKey, files, since, maxLines, receivedBefore) => {
       let messages = 0, mine = 0, lastAt = 0
       const rows = []
       const who = new Map()
       for (const file of files) {
-        const stream = createReadStream(file, { encoding: 'utf8' })
+        let opened
         try {
+          opened = await openArchiveFile(file)
+          if (!opened) continue
+          const stream = opened.handle.createReadStream({ encoding: 'utf8', autoClose: false })
           for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
             let row
             try { row = JSON.parse(line.trim()) } catch { continue }
-            const at = Number(row?.ts)
+            if (!visibleArchiveRow(row, chatKey, receivedBefore)) continue
+            const at = Number(row.ts)
             if (!Number.isFinite(at) || at < since) continue
             messages++
             lastAt = Math.max(lastAt, at)
@@ -78,16 +84,16 @@ export default {
             if (rows.length > maxLines) rows.shift()
           }
         } catch (error) { bot.log?.debug?.(`读取群留档失败 ${error.code || ''}`) }
-        finally { stream.destroy() }
+        finally { await opened?.handle.close() }
       }
       if (!messages) return null
-      const top = [...who.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map((e) => e[0])
+      const top = [...who.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => sanitizeSensitive(name).text)
       const tail = (maxLines > 0 ? rows.slice(-maxLines) : []).map((r) => {
         const s = r && r.sender ? r.sender : {}
         return {
           at: localHourMinute(r.ts),
-          who: r.dir === 'out' ? '我' : String(s.card || s.name || '某人').slice(0, 12),
-          text: String(r.text || '').replace(/\s+/g, ' ').slice(0, 40),
+          who: r.dir === 'out' ? '我' : clipChars(sanitizeSensitive(s.card || s.name || '某人').text, 12),
+          text: clipChars(sanitizeSensitive(r.text).text.replace(/\s+/g, ' '), 40),
         }
       })
       return {
@@ -125,7 +131,9 @@ export default {
         await bot.flushArchive?.()
         const dir = archiveDir()
         const archives = new Map()
-        for (const name of await fs.readdir(dir).catch(() => [])) {
+        for (const entry of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+          if (!entry.isFile()) continue
+          const name = entry.name
           const m = ARCHIVE_RE.exec(name)
           if (!m || m[1] !== 'group') continue
           if (!archives.has(m[2])) archives.set(m[2], [])
@@ -140,7 +148,9 @@ export default {
           seen.add(g.id)
           const configuredLines = Number(cfg().maxLines)
           const maxLines = Number.isFinite(configuredLines) ? Math.max(0, Math.min(6, Math.floor(configuredLines))) : 3
-          const s = await summarizeChat('group:' + g.id, archives.get(g.id) || [], since, maxLines)
+          const key = 'group:' + g.id
+          const s = await summarizeChat(key, archives.get(g.id) || [], since, maxLines,
+            key === turn?.chatKey ? turn._receivedAt : undefined)
           if (!s) continue
           out.push({ group: g.id, name: g.name, ...s })
         }

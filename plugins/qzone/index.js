@@ -799,6 +799,7 @@ export default {
     }
     for (const name of ['qzone', '空间']) {
       bot.registerCommand(name, {
+        permission: 'master',
         description: '立刻让它回顾今天并决定写不写空间（仅主人）；/空间 群聊 = 只按本群的事写',
         async handler(ev, args = []) {
           if (ev.sender?.isMaster !== true) return cmdReply(ev, '🙅 这个命令只有主人能用', 'qzone')

@@ -1,25 +1,8 @@
 ﻿/**
  * anti-repeat — 重复刷屏冷却（id: 'anti-repeat', order: 15）
  *
- * 从旧机器人（`bot.py` 的 `repeat_check` / `/群聊行为规范.md` §3.2）移植：
- * **同一句话问第 4 次 → 甩一句「怎么一直重复，我不干了！」→ 冷却 10 分钟不理人。**
- *
- * 为什么值得单独一个插件：这台机器人的每一次回话 = 一次真实模型调用（约 1 万 token）。
- * 有人连刷同一句话时，没有这道闸门就是**一路烧钱**，而且群里看起来像复读机。
- *
- * 挂 `wake` 阶段而不是 `intercept`：
- *   · `intercept` 对**没唤醒**的消息也跑，会去计数一堆本来就不打算回的闲聊；
- *   · `wake` 阶段在 gate-wake(10) 之后（本插件 order 15），此时 `ev.wake` 才是"这条真要回"。
- *
- * 三条纪律（改之前先读）：
- *   ① **指纹必须归一化再比**：去空白/标点/符号、转小写、连续同字压成一个（「好好好」「……」「？？？」
- *      都要能认出来）。精确匹配拦不住真刷屏的人。
- *   ② **计数只记"被唤醒的轮次"**：群里没人叫它的消息本来就不回，不该消耗重复额度，
- *      更不该让"大家各说各话重复了一个词"把某人封掉。
- *   ③ **冷却到点自动解**，不做累加惩罚；甩句子的动作**只做一次**（同一冷却窗口内不重复甩）。
- *
- * 状态位置：`bot.state.get(chatKey)._scratch['anti-repeat:...']`（契约纪律：插件不自己开全局 Map）。
- * 每条线（群 / 私聊）各自独立计数 —— 群里有人刷屏不影响私聊。
+ * 在 gate-wake 之后，只对已唤醒消息按会话、发送人和指纹计数。
+ * 触发后只通知一次，不滑动延长冷却。范围热切换保留每位触发者原来的到期时间。
  */
 
 import { scratchOf } from '../../contracts.js'
@@ -48,8 +31,15 @@ export default {
     enabled: {
       type: 'bool', default: true, group: '唤醒',
       label: '重复刷屏冷却',
-      hint: '开：同一个人在同一会话里连续问同一句话，超过次数就请他先停一会儿；关：不拦。'
-        + '这条主要防的是"一次刷屏烧掉几十次模型调用"。',
+      hint: '同一个人在计数窗口内重复提问，超过次数后按下面的范围冷却。',
+    },
+    cooldownScope: {
+      type: 'enum', default: 'chat', group: '唤醒', label: '刷屏冷却范围',
+      options: [
+        { value: 'chat', label: '当前聊天（原规则）' },
+        { value: 'sender', label: '仅当前聊天中的刷屏者' },
+      ],
+      hint: '原规则只拦可计数的消息。仅刷屏者模式不影响同群其他人，触发者在冷却期内的单字、图片也会被拦。切换范围立即生效。',
     },
     repeatLimit: {
       type: 'int', default: 3, min: 1, max: 50, step: 1, group: '唤醒',
@@ -94,40 +84,44 @@ export default {
       const qq = Number(ev.sender?.qq)
       if (!Number.isInteger(qq) || qq <= 0) return
 
-      const fp = fingerprint(ev.text)
-      if (!fp) return                                  // 纯图/纯表情/纯符号：不算"同一句话"
-      if (fp.length < 2) return                        // 「？？」「嗯」这种单字不拦（太容易误伤）
-
       const now = Date.now()
       const scratch = scratchOf(bot, ev.chatKey)
-      const limit = Math.max(1, Number(c.repeatLimit) || 3)
-      const windowMs = msOf(c.windowMin)
-      const cooldownMs = msOf(c.cooldownMin)
-
-      // ── ① 冷却中：一句话都不回，连计数都不做（别给刷屏的人送反馈） ──
-      const cd = scratch['anti-repeat:cooldown']
-      if (cd && Number(cd.until) > now) {
+      const senderOnly = c.cooldownScope === 'sender'
+      const fp = fingerprint(ev.text)
+      // 原整群策略保留短句和纯媒体豁免。按人冷却时仅触发者不能换成短句绕过。
+      if (!senderOnly && fp.length < 2) return
+      const cooldowns = scratch['anti-repeat:cooldowns']
+      const until = senderOnly ? cooldowns?.get(qq) : scratch['anti-repeat:until']
+      if (until > now) {
         ev.stopped = true
         ev.stopReason = 'anti-repeat:cooldown'
         return
       }
+      if (fp.length < 2) return
 
       // ── ② 计数（按"同一个人的同一句话"）──
+      const limit = Math.max(1, Number(c.repeatLimit) || 3)
+      const windowMs = msOf(c.windowMin)
       const key = `${qq}\u0000${fp}`
       const table = (scratch['anti-repeat:hits'] ||= new Map())
-      const hit = table.get(key)
-      const count = hit && now - Number(hit.firstAt) < windowMs ? Number(hit.count) + 1 : 1
-      table.set(key, { count, firstAt: hit && now - Number(hit.firstAt) < windowMs ? hit.firstAt : now, lastAt: now })
-      // 顺手清掉过期条目，别让 Map 无限长（100 人群会一直有人说话）
-      if (table.size > 200) {
-        for (const [k, v] of table) if (now - Number(v.lastAt) > windowMs) table.delete(k)
+      // 固定计数窗口按首次命中顺序排列。遇到未过期的第一条就停，不逐条扫描全群。
+      for (const [k, v] of table) {
+        if (now - v.firstAt < windowMs) break
+        table.delete(k)
       }
+      const hit = table.get(key) ?? { count: 0, firstAt: now }
+      const count = ++hit.count
+      table.set(key, hit)
 
       if (count <= limit) return
 
       // ── ③ 超限：记冷却 → 甩一句 → 不再进模型 ──
       table.delete(key)
-      scratch['anti-repeat:cooldown'] = { until: now + cooldownMs, at: now }
+      const cooldownMs = msOf(c.cooldownMin)
+      const blocked = scratch['anti-repeat:cooldowns'] ??= new Map()
+      for (const [user, end] of blocked) if (end <= now) blocked.delete(user)
+      blocked.set(qq, now + cooldownMs)
+      scratch['anti-repeat:until'] = Math.max(scratch['anti-repeat:until'] || 0, now + cooldownMs)
       bot.log.info(`[防刷屏] ${ev.chatKey} user=${qq} 同句第 ${count} 次 → 冷却 ${Math.round(cooldownMs / 60000)} 分钟`)
 
       if (c.silent !== true) {

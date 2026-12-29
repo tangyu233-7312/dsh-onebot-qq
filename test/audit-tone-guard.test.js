@@ -137,7 +137,43 @@ test('TONE-GUARD 文案占位符：{name}/{qq} 被替换，未知占位符原样
   assert.equal(out, '怼 三胖(QQ:10002) 第 3 次 {nope}')
 })
 
-// ── 降级：没填接口 = 不启用 ────────────────────────────────────
+test('TONE-GUARD 本地词表只筛候选，热改支持英文、中文、清空和恢复全判', async t => {
+  const { h, llm, guard } = await boot(t)
+  const set = async (field, value) => assert.equal((await h.kernel.handleAdminRpc('set',
+    { key: 'tone-guard.' + field, value })).ok, true)
+  let id = 200
+  const say = text => emitRaw(h.kernel, groupAtEvent({ text, messageId: id++, userId: MEMBER_QQ }))
+  await say('约周末去玩吗')
+  assert.equal(llm.calls.length, 0)
+  await say('你这个废 物！')
+  assert.equal(llm.calls.length, 1)
+  assert.equal(guard.rows('').length, 0, '玩笑由副模型判别，触发词不能直接记账')
+  await set('triggerWords', '特 殊 词，abc\nABC')
+  for (const line of ['不要灰心', '这是废物利用', '特.殊词', 'ＡｂＣ']) await say(line)
+  assert.equal(llm.calls.length, 3)
+  await set('triggerWords', '')
+  await say('特殊词仍然出现')
+  assert.equal(llm.calls.length, 3)
+  await set('keywordOnly', false)
+  await say('再问一条普通问题')
+  assert.equal(llm.calls.length, 4)
+  assert.equal(h.ctx._prompts.length, 8, '普通提问均由主会话消费')
+})
+
+test('TONE-GUARD 未唤醒、普通发言和玩笑不随他人的违规记录落盘或计入清理数', async t => {
+  const { h, guard } = await boot(t, { llm: (_, n) => ({ ok: true, text: n === 1 ? TEASE : INS }) })
+  const say = (id, text, at = true) => emitRaw(h.kernel, groupAtEvent({
+    messageId: id, userId: MEMBER_QQ + id, text, at,
+  }))
+  await say(1, '一起去玩吧', false)
+  await say(2, '今天吃什么')
+  await say(3, '你个小傻子')
+  await say(4, '你个傻逼')
+  const saved = JSON.parse(fs.readFileSync(guard.judgeInfo().statePath, 'utf8'))
+  assert.deepEqual(Object.values(saved.records).map(r => r.qq), [MEMBER_QQ + 4])
+  assert.equal(guard.clear('group:' + GROUP_ID), 1)
+})
+
 test('TONE-GUARD 没填判定接口 → 完全不判（不调模型、不动语气）', async (t) => {
   const h = await bootKernel({ config: { ...mergeOff } })
   t.after(() => h.dispose())
@@ -239,8 +275,8 @@ test('TONE-GUARD 垃圾消息：第一次不回，连续第二次才屏蔽，屏
 })
 
 test('TONE-GUARD 垃圾消息被打断 → 重新数（不算连续）', async (t) => {
-  // 第 1 次判 spam，第 2 次判"正常"，之后又 spam
-  const { h, guard } = await boot(t, { llm: (opts, n) => ({ ok: true, text: n === 2 ? TEASE : SPAM, reason: '' }) })
+  // 中间的普通消息不触发判定，也会打断连续广告。
+  const { h, guard } = await boot(t, { llm: SPAM })
   const send = (id, text) => emitRaw(h.kernel, groupAtEvent({ text, messageId: id, userId: MEMBER_QQ }))
 
   await send(1, '加群领资料')
@@ -376,6 +412,9 @@ test('TONE-GUARD /tone test 试判 + /tone clear 清零', async (t) => {
 
   await emitRaw(h.kernel, groupAtEvent({ text: '你个傻逼', messageId: 3, userId: MEMBER_QQ }))
   await waitFor(() => guard.rows('').length >= 1, { label: '记上账' })
+  await emitRaw(h.kernel, groupAtEvent({ text: '/tone clear ' + MEMBER_QQ, messageId: 31 }))
+  assert.match(h.sent.at(-1).wire, /未清除/)
+  assert.equal(guard.rows('').length, 1, '删除旧参数不能误清整群')
   // clear 的作用域 = 发命令的这条会话（私聊清私聊、群里清本群）；这里在群里清
   await emitRaw(h.kernel, groupAtEvent({ text: '/tone clear', messageId: 4, userId: ADMIN_QQ }))
   await settle(60)

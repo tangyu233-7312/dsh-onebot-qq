@@ -347,15 +347,15 @@ test('watch_video：任务号只允许原会话请求者取消，取消不再交
   try {
     const r = await s.tools.watch_video.execute({}, { agent: { session: { id: 'normal' } } })
     assert.ok(r.taskId)
-    const cancel = (chatKey, qq) => s.shared.commands.cancel_watch.handler({ chatKey, sender: { qq } }, [r.taskId])
-    await cancel('group:12345', 10001)
-    await cancel(turnCtx.chatKey, 10002)
+    const cancel = (chatKey, senderQq) => s.shared.chatTasks.watch.cancel({ chatKey, senderQq }, r.taskId)
+    assert.equal(cancel('group:12345', 10001).ok, false)
+    assert.equal(cancel(turnCtx.chatKey, 10002).ok, false)
     assert.equal(s.shared.watchJobs()[0].state, '进行中')
-    await cancel(turnCtx.chatKey, 10001)
+    assert.equal(cancel(turnCtx.chatKey, 10001).ok, true)
     assert.equal(s.shared.watchJobs()[0].state, '已取消')
     for (let i = 0; i < 40 && s.shared.videoWanderStatus().running; i++) await new Promise(resolve => setTimeout(resolve, 25))
     assert.equal(s.shared.videoWanderStatus().running, false)
-    assert.equal(s.delivered.length, 3)
+    assert.equal(s.delivered.length, 0, '取消工具只返回结果，由模型决定如何回复')
   } finally { s.restore() }
 })
 
