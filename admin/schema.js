@@ -82,8 +82,7 @@ function visibleActions() {
     label: a.label,
     hint: a.hint || '',
     confirm: a.confirm || null,
-    // 要填字段再跑的动作（如「🧪 试优化一条提示词」）：前端据此弹出"填几个框 + 看结果"的弹窗。
-    // 不在这里透传，按钮点了就会只发 {id}，后端只能报"先写一条需求"—— 看着像没反应。
+    // 保留可填字段供支持该动作的客户端使用。内置面板只显示操作说明。
     prompt: a.prompt || null,
     // 附带参数（危险动作预演/确认两段用同一份参数）
     params: a.params || null,

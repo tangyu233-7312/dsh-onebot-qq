@@ -156,6 +156,64 @@ test('详情只返回摘要计数、替换区估值和累计用量，强制刷�
   assert.equal((await read(payload)).rows[0].state, 'missing')
 })
 
+test('临近压缩以实际触发量判断，缺少读数排除未建会话、关闭和其他预设，可叠加聊天筛选', () => {
+  const rows = [
+    { name: '刚到九成', tokens: 27000 }, { name: '差一', tokens: 26999 }, { name: '过线', tokens: 30001, type: 'private' },
+    { name: '会话丢失', state: 'missing' }, { name: '暂时不可用', state: 'unavailable' }, { name: '未计量' },
+    { name: '关闭', issue: 'off', thresholdTokens: null }, { name: '其他预设', issue: 'external', thresholdTokens: null },
+  ].map((r, i) => ({ type: 'group', state: 'cold', thresholdTokens: 30000, ...r, chatKey: (r.type || 'group') + ':' + (20000 + i) }))
+  const view = renderClientPage({ tab: 'qq-context', schema: { controls: [] },
+    status: { groupList: [{ id: '20010', name: '尚未关联' }] }, page: [{ rows, total: rows.length }, false] })
+  const click = text => {
+    findElement(view.tree, e => e.type === 'button' && textOfNode(e) === text).props.onClick()
+    return textOfNode(view.rerender())
+  }
+  assert.match(textOfNode(view.tree), /差一.*<90%/)
+  const meter = findElement(view.tree, e => e.props['aria-label'] === '差一 压缩进度')
+  assert.equal(meter.props['aria-valuetext'], '<90%')
+  assert.ok(meter.props['aria-valuenow'] < 90)
+  const near = click('临近压缩 2')
+  assert.match(near, /刚到九成.*过线/)
+  assert.doesNotMatch(near, /差一/)
+  assert.doesNotMatch(click('群聊'), /过线/)
+  const unavailable = click('缺少读数 3')
+  assert.match(unavailable, /会话丢失.*暂时不可用.*未计量/)
+  assert.doesNotMatch(unavailable, /尚未关联|关闭|其他预设/)
+  assert.match(click('清除筛选'), /已关联会话 8.*未建会话 1.*尚未关联/)
+  assert.deepEqual(view.requests, [])
+})
+
+test('上下文断页区分部分数据与上次完整结果，重试成功后才可编辑，重复会话不能冒充完整页', async () => {
+  let mode = '断页'
+  const view = renderClientPage({ tab: 'qq-context', schema: { controls: [] }, page: [null, false],
+    rpc: (endpoint, { offset }) => {
+      assert.equal(endpoint, 'context')
+      if (offset && mode === '断页') return { ok: false, error: '连接中断' }
+      const i = mode === '重复' ? 0 : offset
+      return { ok: true, total: 2, next: offset ? null : 1, rows: [
+        { state: 'loaded', chatKey: 'group:' + (20001 + i), type: 'group', name: mode + i },
+      ] }
+    } })
+  const click = async text => {
+    await findElement(view.tree, e => e.type === 'button' && textOfNode(e) === text).props.onClick()
+    return textOfNode(view.rerender())
+  }
+  const locked = () => findElement(view.tree, e => e.type === 'button' && textOfNode(e) === '详情与策略').props.disabled
+  assert.match(await click('刷新用量'), /连接中断.*1 \/ 2.*仅显示已读取的部分.*断页0/)
+  assert.ok(locked())
+  mode = '完整'
+  assert.match(await click('重试'), /已关联会话 2.*完整0.*完整1/)
+  assert.equal(locked(), false)
+  mode = '重复'
+  const stale = await click('刷新用量')
+  assert.match(stale, /分页异常.*上次完整结果.*完整0.*完整1/)
+  assert.doesNotMatch(stale, /重复0/)
+  assert.ok(locked())
+  mode = '新结果'
+  assert.match(await click('重试'), /新结果0.*新结果1/)
+  assert.equal(locked(), false)
+})
+
 test('按压缩差额排序，控制台可搜索会话，未知用量不画空进度', async () => {
   const { read } = monitor({ records: { 'private:10001': { tokens: 2048 }, 'group:20001': { tokens: 296417 }, 'group:20002': {} } })
   const data = await read()

@@ -25,9 +25,9 @@ function loadClient(react) {
 
 function makeShellReact({ shell, page = [] }) {
   let mode = 'other'
-  let shellStore = shell.slice()
+  const shellStore = shell.slice()
   let shellIdx = 0
-  let pageStore = page.slice()
+  let pageStore
   let pageIdx = 0
   const components = new Map()
   let seededPage = page.slice()
@@ -37,7 +37,6 @@ function makeShellReact({ shell, page = [] }) {
       if (children.length) p.children = children.length === 1 ? children[0] : children
       return { type, props: p }
     },
-    Fragment: Symbol('Fragment'),
     useState(init) {
       const arr = mode === 'shell' ? shellStore : (mode === 'page' ? pageStore : null)
       if (!arr) return [typeof init === 'function' ? init() : init, () => {}]
@@ -52,7 +51,6 @@ function makeShellReact({ shell, page = [] }) {
     useLayoutEffect() { if (mode === 'shell') shellIdx++; else if (mode === 'page') pageIdx++ },
   }
   mk.__shell = () => { mode = 'shell'; shellIdx = 0 }
-  mk.__page = () => { mode = 'page'; pageIdx = 0 }
   mk.__other = () => { mode = 'other' }
   mk.__component = (key, render) => {
     const saved = { mode, pageStore, pageIdx }
@@ -77,23 +75,22 @@ const findComponent = (node) => {
 }
 
 /** 渲染某一页：外壳给页面组件的那份 props 一并拿走（group / call / run … 都在里面）。 */
-function renderClientPage({ tab, schema, status = { reply: { enabled: true } }, page = [], click = null }) {
+function renderClientPage({ tab, schema, status = { reply: { enabled: true } }, page = [], click = null, rpc = null }) {
   const requests = []
   const ctx = { connection: { rpc: { call: async (...args) => {
     requests.push(args)
-    return { ok: true, value: {} }
+    return { ok: true, value: rpc ? await rpc(args[1], args[2]) : {} }
   } } } }
-  const react = makeShellReact({ shell: [schema, status, '', false, null, null, tab, '', '', undefined], page })
+  const react = makeShellReact({ shell: [schema, status, '', false, null, null, tab], page })
   const client = loadClient(react)
   let Shell = null
   client.apply({ slots: { inject: (n, f) => f(), register: (o, c) => { if (o.name === 'settings.section') Shell = c; return () => {} } }, connection: ctx.connection })
   assert.ok(Shell, '控制台组件没注册上')
   const ShellComp = Shell({ ctx }).type
-  react.__shell()
-  const shellOut = ShellComp({ ctx })
-  react.__other()
-  let pageEl = findComponent(shellOut)
-  assert.ok(pageEl, 'tab=' + tab + ' 没渲染出页面')
+  const renderShell = () => {
+    react.__shell()
+    try { return ShellComp({ ctx }) } finally { react.__other() }
+  }
   const expand = (node, key = 'root') => {
     if (!node || typeof node !== 'object') return node
     if (Array.isArray(node)) return node.map((n, i) => expand(n, key + '/' + (n?.props?.key ?? i)))
@@ -103,11 +100,8 @@ function renderClientPage({ tab, schema, status = { reply: { enabled: true } }, 
     return { ...node, props: { ...node.props, children: expand(node.props?.children, key + '/children') } }
   }
   const rerender = () => {
-    react.__shell()
-    const currentShell = ShellComp({ ctx })
-    react.__other()
-    pageEl = findComponent(currentShell)
-    assert.ok(pageEl, '当前 tab 页面组件仍应存在')
+    const pageEl = findComponent(renderShell())
+    assert.ok(pageEl, 'tab=' + tab + ' 没渲染出页面')
     return expand(pageEl)
   }
   let tree = rerender()
@@ -117,12 +111,7 @@ function renderClientPage({ tab, schema, status = { reply: { enabled: true } }, 
     btn.props.onClick()
     tree = rerender()
   }
-  return { get tree() { return tree }, rerender() { tree = rerender(); return tree }, page, requests, renderShell() {
-    react.__shell()
-    const shell = ShellComp({ ctx })
-    react.__other()
-    return shell
-  } }
+  return { get tree() { return tree }, rerender() { tree = rerender(); return tree }, requests, renderShell }
 }
 
 /** 遍历**已渲染**的树（函数组件会被调用，因为调用方决定它的内容）。 */

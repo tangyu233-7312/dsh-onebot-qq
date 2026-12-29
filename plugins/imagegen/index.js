@@ -122,7 +122,7 @@ function defaultOptimizePromptText() {
 }
 
 /**
- * 控制台「试优化一条提示词」：用**当前（或面板上正在编辑的）**提示词跑一次优化，只返回结果、不画图。
+ * 试优化接口用指定或当前的提示词运行一次文本优化，只返回结果。
  * payload: { text: 需求原话, system?: 面板上正在编辑的优化提示词 }
  */
 async function previewOptimizeText({ bot, cfg, log, payload }) {
@@ -385,8 +385,7 @@ export default {
         const cur = String(loaded?.cfg?.promptOptimizeText || '').trim()
         return '上面那步"优化"用的提示词，**可以随便改**——它决定大模型把你的需求翻译成什么样。\n'
           + '末尾保留了「用户需求：」这一行：你的原话会接在它后面；想加约束（画风偏好、比例习惯、写实 or 二次元）就写在这里。\n'
-          + `当前状态：${cur ? '用你改过的版本（清空并保存 = 回到内置默认）' : '内置默认（没改过，默认提示词升级会自动跟上）'}。改完下一张图就生效。\n`
-          + '想先看效果再去聊天里试：点本页底部「🧪 试优化一条提示词」。'
+          + `当前状态：${cur ? '用你改过的版本（清空并保存 = 回到内置默认）' : '内置默认（没改过，默认提示词升级会自动跟上）'}。改完下一张图就生效。`
       },
     },
     promptOptimizeTimeoutMs: {
@@ -969,7 +968,7 @@ export default {
 
     const rememberGen = registerDrawCommand({ bot, cfg, log, runGenerate, credsNow, failReplyText, busyText: FALLBACK_BUSY })
 
-    // 控制台「🧪 试优化一条提示词」的后端（admin/endpoints 经 kernel.previewImagePrompt 调它）。
+    // 供 admin/endpoints 的 imagegen-optimize-preview 调用。
     // 注意 coreOf() **每次调用都新建对象** —— 往 bot.core 上挂东西等于扔掉，白写一场。
     // 所以内核启动时显式装配：kernel.shared.imagegen.previewOptimize。
     if (bot.shared && typeof bot.shared === 'object') {

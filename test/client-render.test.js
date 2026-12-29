@@ -54,6 +54,35 @@ test('配置方案只提交所选分组与名称，内置方案只读，差异�
   assert.equal(payload.values, undefined)
 })
 
+test('筛选方案差异只改变预览，隐藏项目时明确确认实际范围，保留原有风险提示', () => {
+  const data = { revision: 'rev', groups: [], items: [{ id: 'demo', name: '测试', count: 2, changed: 2, shorter: true }] }
+  const changes = [
+    { key: 'archive.days', group: '存储', label: '保留期限', unit: '天', from: 7, to: 3 },
+    { key: 'mode', group: '聊天', label: '模式', from: 'auto', to: 'model', restart: true },
+  ]
+  const view = renderClientPage({ tab: 'profiles', schema: { controls: [] }, page: [data, null, { id: 'demo', changes }] })
+  const change = (label, value) => {
+    findElement(view.tree, e => e.props['aria-label'] === label).props.onChange({ target: { value } })
+    return textOfNode(view.rerender())
+  }
+  const click = text => {
+    findElement(view.tree, e => e.type === 'button' && textOfNode(e) === text).props.onClick()
+    return textOfNode(view.rerender())
+  }
+  assert.match(change('搜索方案差异', '存储 DAYS'), /显示 1 \/ 2 项.*7天.*3天/)
+  assert.match(change('差异分组', '聊天'), /没有匹配的差异/)
+  assert.match(click('清除筛选'), /显示 2 \/ 2 项/)
+  const restarts = click('仅需重启')
+  assert.doesNotMatch(restarts, /保留期限/)
+  assert.match(restarts, /模式.*重启后生效.*自动.*模型/)
+  click('应用全部')
+  const dialog = findElement(view.renderShell(), e => e.type === 'dialog')
+  assert.match(textOfNode(dialog), /全部 2 项差异.*隐藏的 1 项.*缩短/)
+  assert.deepEqual(view.requests, [])
+  findElement(dialog, e => e.type === 'button' && textOfNode(e) === '确认切换').props.onClick()
+  assert.deepEqual(view.requests[0].slice(1), ['profiles', { op: 'apply', id: 'demo', revision: 'rev' }])
+})
+
 test('专用预设只允许手动指定高活跃群，切回统一设置时名单不丢失', async t => {
   const schema = await bootSchema(t)
   const rules = defaultRules()
@@ -147,15 +176,50 @@ test('主动接话高级设置点击后真正显示；入群欢迎页面可展�
 
 test('总览区分主动候选、自由时间和工具耗时', async t => {
   const schema = await bootSchema(t)
-  const { tree } = renderClientPage({ tab: 'overview', schema, status: { recentReplies: [
+  const view = renderClientPage({ tab: 'overview', schema, status: { recentReplies: [
     { id: 1, at: 1, chatType: 'group', source: 'topic', outcome: 'proactive_suppressed', stages: { candidate: 0, suppressed: 10 } },
     { id: 2, at: 2, chatType: 'private', outcome: 'consumed', stages: { awakeBuffered: 1, consumed: 30 },
       tools: { calls: 2, failed: 1, running: 0, elapsedMs: 54 } },
     { id: 3, at: 3, chatType: 'group', outcome: 'sent', stages: { consumed: 80, sending: 180, sent: 210 } },
   ], chatArchive: { enabled: true, queued: 3, written: 20, failed: 1, refused: 2 } } })
+  const expand = label => {
+    const block = findElement(view.tree, e => e.type === 'details' && textOfNode(e.props.children[0]).includes(label))
+    block.props.onToggle({ currentTarget: { open: true } })
+    view.rerender()
+  }
+  assert.doesNotMatch(textOfNode(view.tree), /热聊接话/)
+  expand('最近回复诊断')
+  assert.doesNotMatch(textOfNode(view.tree), /开始发送 \+/)
+  expand('#2')
+  expand('#3')
+  const { tree } = view
   assert.match(textOfNode(tree), /聊天留档.*待写 3.*已写 20.*写入未确认 1.*未入队 2/)
   assert.match(textOfNode(tree), /热聊接话.*主动候选已拦截.*自由时间缓冲.*QQ 工具 2 次.*54 ms.*失败 1/)
   assert.match(textOfNode(tree), /首回 210 ms.*开始发送 \+100 ms.*QQ 确认 \+30 ms/)
+})
+
+test('回复诊断按确认、处理失败和来源筛选，未唤醒与门禁不算失败，零毫秒也计为已发送', () => {
+  const rows = ['not_woken', 'gated', 'ended_without_confirmed_send', 'send_unconfirmed', 'ingress_failed', 'sent', 'sent']
+    .map((outcome, i) => ({ id: i + 1, at: i, outcome, chatType: 'group', stages: i > 4 ? { sent: (i - 5) * 100 } : {},
+      ...(i === 5 ? { tools: { failed: 1 }, source: 'topic' } : {}) }))
+  rows.push({ id: 8, at: 8, outcome: 'sent', stages: { sendFailed: 0, sent: 10 } },
+    { id: 9, at: 9, outcome: 'ended_without_confirmed_send', stages: { submissionFailed: 0, ended: 1 } })
+  const view = renderClientPage({ tab: 'overview', schema: { controls: [] }, status: { recentReplies: rows } })
+  const list = findElement(view.tree, e => e.type === 'details' && textOfNode(e).includes('最近回复诊断'))
+  list.props.onToggle({ currentTarget: { open: true } })
+  const ids = () => textOfNode(view.rerender()).match(/#\d+/g)
+  assert.equal(ids().length, 9)
+  assert.match(textOfNode(view.tree), /#8.*另有发送未确认.*#9.*提交失败/)
+  for (const [name, expected] of [['未确认', ['#3', '#4', '#8', '#9']], ['有失败', ['#5', '#6', '#9']], ['已发送', ['#6', '#7', '#8']]]) {
+    findElement(view.tree, e => e.type === 'button' && textOfNode(e).startsWith(name)).props.onClick()
+    assert.deepEqual(ids(), expected)
+  }
+  const select = (label, value) => findElement(view.tree, e => e.props['aria-label'] === label).props.onChange({ target: { value } })
+  select('回复排序', '首回最慢')
+  assert.deepEqual(ids(), ['#7', '#8', '#6'])
+  select('回复来源', '热聊接话')
+  assert.deepEqual(ids(), ['#6'])
+  assert.deepEqual(view.requests, [])
 })
 
 test('总览首屏和人格与语气的人设版本共用切换入口，预览前不修改人设', async t => {
