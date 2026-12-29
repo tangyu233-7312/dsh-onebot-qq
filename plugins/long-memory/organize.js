@@ -16,7 +16,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { stripBom } from '../../platform/atomic.js'
 import { chatComplete, llmConfigOf, parseMemoryJson } from './relay.js'
-import { memoryText } from './decay.js'
+import { boundedNumber as num, memoryText } from './decay.js'
 import { isMemoryControl } from './corrections.js'
 import { beijingTime } from '../../platform/device-time.js'
 import { dateOf, parseDeadline, referenceAt, validity } from './validity.js'
@@ -222,12 +222,6 @@ export function createOrganizer({
 }) {
   let running = null
   const scopeRuns = new Map()
-
-  const num = (v, d, min, max) => {
-    const n = Number(v)
-    const base = Number.isFinite(n) ? n : d
-    return Math.max(min, Math.min(max, base))
-  }
 
   /** 当前允许记忆的作用域列表（由 index.js 的 scope 配置决定）。 */
   function scopesOf(cfg = cfgOf() || {}) {

@@ -156,7 +156,7 @@ export default {
       const workspaceDir = workspaceDirNow()
       // 没配 qq-lines 工作区又没显式配置人设时，没有可靠的解析来源（别拿进程 cwd 猜）
       if (!configured && !workspaceDir) return ''
-      return resolveActivePersona({ configured, workspaceDir, personaDir: dirNow() })
+      return resolveActivePersona({ configured, workspaceDir })
     }
     /** 当前人设的源文件集（缺的给 ''）。 */
     const sourcesNow = () => personaSources(dirNow(), activePersona())

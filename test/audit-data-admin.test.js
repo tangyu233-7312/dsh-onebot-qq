@@ -63,6 +63,24 @@ test('readValue / writeValue：核心项按 scale 换算、插件项原样存；
   assert.throws(() => writeValue(h.kernel, 'group-welcome.mode', 'nope', raw), /可选项|未知/)
 })
 
+test('通用设置能编辑旧对象名单，错误输入不清空白名单或扩大许可', async t => {
+  const { kernel } = await boot(t)
+  const key = 'gate-wake.groupUserAllowlist'
+  const raw = { pluginConfig: { 'gate-wake': { groupUserAllowlist: { 123: [321] } } } }
+  assert.deepEqual(JSON.parse(readValue(kernel, key, raw)), { 123: [321] })
+  const before = structuredClone(raw)
+  for (const input of ['123:abc', '123:1e3', '123:1:2', '123:321;123:', '{"123":[false]}', '{']) {
+    assert.throws(() => writeValue(kernel, key, input, raw), /群/)
+  }
+  for (const name of ['gate-wake.ignoreGroups', 'pacing.reply.groups', 'group-welcome.groups']) {
+    assert.throws(() => writeValue(kernel, name, ['1e3'], raw), /正整数/)
+  }
+  assert.deepEqual(raw, before)
+  assert.deepEqual(writeValue(kernel, key, '{"123":[456]}', raw).stored, { 123: [456] })
+  assert.equal(writeValue(kernel, key, '123：456，789；234:', raw).stored, '123：456，789；234:')
+  assert.deepEqual(writeValue(kernel, 'group-welcome.groups', '*', raw).stored, ['*'])
+})
+
 test('旧时间配置按原时长展示，单项修改不影响其他值或接话窗口', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const h = await boot(t, { config: { pluginConfig: { imagegen: { cooldownMs: 60000, ackCooldownMs: 2500 },

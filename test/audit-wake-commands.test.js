@@ -93,6 +93,28 @@ test('GATE-1 四级门禁优先级：黑名单 > 群屏蔽(含 runtimeIgnore) > 
   assert.equal(ev.stopReason, 'gate-wake:not-woken', '都放行 → 只是没被叫（不是被门禁拦）')
 })
 
+test('门禁按群读取名单，文本热改、空名单和旧对象原地增删立即生效', async t => {
+  const h = await boot(t)
+  const cfg = h.kernel.plugins.find(p => p.id === 'gate-wake').cfg
+  const check = async reason => {
+    await emitRaw(h.kernel, memberGroupEvent('随便聊聊'))
+    assert.equal(h.tap.last().stopReason, 'gate-wake:' + reason)
+  }
+  cfg.groupUserAllowlist = `${GROUP_ID}：${ADMIN_QQ}；${GROUP_ID + 1}:${OTHER_QQ}`
+  await check('group-allowlist')
+  cfg.groupUserAllowlist += `;${GROUP_ID}:`
+  await check('not-woken')
+  cfg.groupUserBlocklist = `${GROUP_ID}:${OTHER_QQ}:多余字段`
+  await check('blocklist')
+  const members = []
+  cfg.groupUserBlocklist = { [GROUP_ID]: members }
+  await check('not-woken')
+  members.push(OTHER_QQ)
+  await check('blocklist')
+  members.pop()
+  await check('not-woken')
+})
+
 test('GATE-2 黑名单拦下后 passive-tap 不执行：不写留档、不触发 prompt', async (t) => {
   const archiveDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-arch-')), 'qq_chat')
   const h = await boot(t, {

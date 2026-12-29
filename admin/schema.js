@@ -26,6 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { defaultConfig } from '../kernel/config-store.js'
+import { enabledIds, parseGroupMap, validId } from '../kernel/group-behavior.js'
 import { CORE_CONTROLS, ACTIONS } from './controls.js'
 
 export { ACTIONS }
@@ -35,6 +36,9 @@ const coreDefaults = defaultConfig()
 export const SECRET_MASK = '••••••••'
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const memberLists = new Set(['gate-wake.groupUserAllowlist', 'gate-wake.groupUserBlocklist'])
+const idLists = new Set(['gate-wake.ignoreGroups', 'gate-wake.allowedUsers', 'private-friend-gate.allowList',
+  'pacing.reply.groups', 'pacing.reply.privateQqs', 'group-welcome.groups'])
 
 /** 点路径读取（`a.b.c` 或数组）。 */
 export function getPath(obj, dotted) {
@@ -266,10 +270,11 @@ export function panelValue(entry, rawConfig, kernel) {
     ? (typeof entry.helper === 'function' ? safeHelper(entry.helper, kernel) : entry.default)
     : stored
   if (entry.secret && value) return SECRET_MASK
+  if (memberLists.has(entry.key) && isPlainObject(value)) return JSON.stringify(value)
   // 列表型（group）：配置里既可能是数组，也可能是 {"编号": true} 这种对象写法（如 pacing.reply.privateQqs），
   // 面板一律显示成数组，否则前端 join 会得到 "[object Object]"
   if (entry.type === 'group' && value && typeof value === 'object' && !Array.isArray(value)) {
-    return Object.entries(value).filter(([, on]) => on === true).map(([k]) => k)
+    return enabledIds(value)
   }
   if (entry.kind === 'core' && entry.scale !== 1 && typeof value === 'number' && Number.isFinite(value)) {
     return round3(value / entry.scale)
@@ -300,6 +305,10 @@ function coercePanel(entry, raw) {
     return n
   }
   if (entry.type === 'str' || entry.type === 'text') {
+    if (memberLists.has(key)) {
+      if (isPlainObject(raw)) return JSON.stringify(raw)
+      if (typeof raw !== 'string') throw new Error('请填写群名单文本或 JSON 对象')
+    }
     const s = raw == null ? '' : String(raw)
     if (/[\u0000]/.test(s)) throw new Error(`${key} 不能包含空字符`)
     return s
@@ -313,18 +322,30 @@ function coercePanel(entry, raw) {
   if (entry.type === 'group') {
     // 群号列表这类：接受数组或逗号/空白分隔字符串 → 统一成字符串数组（去空、去重）
     const arr = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，\s]+/)
-    const out = []
+    const out = new Set()
     for (const x of arr) {
-      const s = String(x).trim()
-      if (s && !out.includes(s)) out.push(s)
+      const s = typeof x === 'string' ? x.trim() : x
+      if (s === '') continue
+      if (idLists.has(key) && !validId(s) && !(key === 'group-welcome.groups' && s === '*')) {
+        throw new Error('群号与 QQ 号须为十进制正整数')
+      }
+      out.add(String(s))
     }
-    return out
+    return [...out]
   }
   throw new Error(`${key} 的控件类型未知：${entry.type}`)
 }
 
 /** 面板值 → 存储值（核心项按 scale 乘，子插件项原样 —— 见文件头单位口径）。 */
 function storedOf(entry, panel) {
+  if (memberLists.has(entry.key)) {
+    let value = panel
+    if (panel.trimStart().startsWith('{')) {
+      try { value = JSON.parse(panel) } catch { throw new Error('群名单 JSON 格式有误') }
+    }
+    parseGroupMap(value, { strict: true })
+    return value
+  }
   if (entry.kind !== 'core' || entry.scale === 1 || typeof panel !== 'number') return panel
   const stored = round6(panel * entry.scale)
   return entry.type === 'int' && entry.scale >= 1 ? Math.round(stored) : stored

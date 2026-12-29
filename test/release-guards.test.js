@@ -88,6 +88,7 @@ test('隐私检查在打包和 Git 跟踪范围内拒绝实例记忆，报错不
   const marker = 'local-fixture-only'
   const samples = {
     'memories.jsonl': '',
+    'config-profiles.json.bak-local': '',
     '.revisions/book.json': '',
     '.organize-pending/task.json': '',
     'qq_chat/private_10001.jsonl': marker,
@@ -104,6 +105,7 @@ test('隐私检查在打包和 Git 跟踪范围内拒绝实例记忆，报错不
     const result = run(root, script, flags)
     assert.equal(result.status, 1)
     assert.equal(result.output.match(/private:memory-file/g)?.length, 4)
+    assert.match(result.output, /private:config-profiles/)
     assert.equal(result.output.match(/private:memory-export/g)?.length, 2)
     assert.doesNotMatch(result.output, /local-fixture-only|private_10001|renamed/)
   }
@@ -173,12 +175,14 @@ test('history guard finds removed intermediate secrets and commit messages witho
   fs.mkdirSync(path.join(root, 'sidecar'))
   fs.writeFileSync(path.join(root, 'sidecar', 'cookies.console.txt'), '')
   fs.writeFileSync(path.join(root, 'empty.txt'), '')
+  fs.writeFileSync(path.join(root, 'nested', 'config-profiles.json'), '')
   fs.writeFileSync(path.join(root, 'memories.jsonl'), '')
   git('add', '--', 'sidecar/cookies.console.txt', 'empty.txt')
   commit('empty cookie path')
   const paths = run(root, script, ['--range', beforeCookie + '..HEAD'])
   assert.equal(paths.status, 1, 'path bans survive identical-blob deduplication')
   assert.match(paths.output, /private:memory-file/)
+  assert.match(paths.output, /private:config-profiles/)
   assert.match(paths.output, /credential:cookie-file/)
   for (const range of ['missing-ref..HEAD', 'HEAD...HEAD', '--all', '']) {
     assert.equal(run(root, script, ['--range', range]).status, 1, 'invalid range must fail')

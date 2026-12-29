@@ -16,11 +16,14 @@ import { beijingTime } from '../../platform/device-time.js'
 export const DECAY_DEFAULTS = Object.freeze({ graceDays: 5, halfLifeDays: 9, weightRelevance: 0.6 })
 const DAY = 86400 * 1000
 
-/** 夹到 [0,1]（NaN / 非数一律当 0）。 */
+/** 整理、召回和评分共用的数值边界，非有限值回退到默认值。 */
+export function boundedNumber(value, fallback, min, max) {
+  const n = Number(value)
+  return Math.max(min, Math.min(max, Number.isFinite(n) ? n : fallback))
+}
+
 export function clamp01(n) {
-  const v = Number(n)
-  if (!Number.isFinite(v)) return 0
-  return v < 0 ? 0 : v > 1 ? 1 : v
+  return boundedNumber(n, 0, 0, 1)
 }
 
 /** 时钟注入：测试里传固定 now，生产传 Date.now。 */
@@ -68,8 +71,6 @@ export function isForgettable(m, o = {}) {
 
 // ── 相关性 ────────────────────────────────────────────────────────────────
 
-const isCjk = (ch) => /[\u3400-\u9fff]/.test(ch)
-const isAlnum = (ch) => /[0-9a-zA-Z]/.test(ch)
 const GENERIC_LINKS = new Set(['主人', '我', '本鱼', '机器人', '自己', '日常', '事情', '东西', '生活', '聊天', '记录',
   '表情', '图片', '语音', '视频', '游戏', '喜欢'])
 
@@ -87,29 +88,18 @@ export function memoryText(text) {
 export function grams(s) {
   const text = String(s ?? '').toLowerCase()
   const out = new Set()
-  let latin = ''
-  const flush = () => {
-    if (latin.length >= 2) out.add(latin)
-    latin = ''
+  for (const [word] of text.matchAll(/[\u3400-\u9fff]+|[a-z0-9]{2,}/g)) {
+    if (word.length <= 2 || /^[a-z0-9]/.test(word)) out.add(word)
+    else for (let i = 0; i + 1 < word.length; i++) out.add(word.slice(i, i + 2))
   }
-  let run = ''
-  const flushRun = () => {
-    if (run.length >= 2) {
-      for (let i = 0; i + 1 < run.length; i += 1) out.add(run.slice(i, i + 2))
-    } else if (run.length === 1) {
-      out.add(run)
-    }
-    run = ''
-  }
-  for (const ch of text) {
-    if (isCjk(ch)) { flush(); run += ch; continue }
-    flushRun()
-    if (isAlnum(ch)) latin += ch
-    else flush()
-  }
-  flush()
-  flushRun()
   return out
+}
+
+function sharedCount(a, b) {
+  if (a.size > b.size) return sharedCount(b, a)
+  let count = 0
+  for (const token of a) if (b.has(token)) count++
+  return count
 }
 
 /** Dice 系数：2|A∩B| / (|A|+|B|)，空集返回 0。 */
@@ -117,9 +107,7 @@ export function diceCoefficient(a, b) {
   const A = a instanceof Set ? a : grams(a)
   const B = b instanceof Set ? b : grams(b)
   if (!A.size || !B.size) return 0
-  let hit = 0
-  for (const g of A) if (B.has(g)) hit += 1
-  return (2 * hit) / (A.size + B.size)
+  return (2 * sharedCount(A, B)) / (A.size + B.size)
 }
 
 /**
@@ -133,24 +121,24 @@ export function diceCoefficient(a, b) {
  * @returns {{relevance:number, why:string[]}}
  */
 export function relevanceOf(m, ctx = {}) {
+  const text = String(ctx.text || '')
+  return compare(m, text, grams(text), grams(m?.text || ''))
+}
+
+function compare(m, text, gramsQ, body) {
   const why = []
   let score = 0
 
-  const text = String(ctx.text || '')
-  const gramsQ = grams(text)
-  const tags = (Array.isArray(m?.tags) ? m.tags : []).map((t) => String(t || '').trim()).filter(Boolean)
   let tagHit = 0
-  for (const t of tags) {
-    if (!t) continue
-    if (text.includes(t) || (grams(t).size && diceCoefficient(grams(t), gramsQ) >= 0.5)) tagHit += 1
+  for (const raw of Array.isArray(m?.tags) ? m.tags : []) {
+    const t = String(raw || '').trim()
+    if (t && (text.includes(t) || diceCoefficient(t, gramsQ) >= 0.5)) tagHit += 1
   }
   if (tagHit) { score += Math.min(0.5, tagHit * 0.2); why.push(`标签命中 ${tagHit}`) }
 
-  const dice = diceCoefficient(grams(m?.text || ''), gramsQ)
-  if (dice > 0) {
-    const memoryGrams = grams(m?.text || '')
-    let matched = 0
-    for (const gram of gramsQ) if (memoryGrams.has(gram)) matched += 1
+  const matched = sharedCount(gramsQ, body)
+  if (matched) {
+    const dice = (2 * matched) / (body.size + gramsQ.size)
     const coverage = matched / gramsQ.size
     score += 0.25 * dice + 0.35 * coverage
     why.push(`措辞相近 ${Math.round(coverage * 100)}%`)
@@ -170,7 +158,10 @@ export function relevanceOf(m, ctx = {}) {
  * @returns {{score:number, relevance:number, fresh:number, importance:number, why:string[]}}
  */
 export function scoreMemory(m, ctx = {}, o = {}) {
-  const { relevance, why } = relevanceOf(m, ctx)
+  return scoreHit(m, relevanceOf(m, ctx), o)
+}
+
+function scoreHit(m, { relevance, why }, o) {
   const fresh = freshness(m, o)
   const importance = clamp01(m?.importance)
   const w = {
@@ -252,15 +243,19 @@ export function hasTopic(text) {
   return value.length >= 2 && !genericTurn.test(value) && !COMMON_CUES.has(value)
 }
 
-function concreteMatch(m, query, words) {
+function concreteMatch(m, query, words, body) {
   if ((m.tags || []).some(tag => hasTopic(tag) && query.includes(String(tag).toLowerCase()))) return true
-  const body = grams(m.text)
-  const shared = words.filter(word => body.has(word))
-  return shared.length >= 2 || (shared.length === 1 && (query.trim() === shared[0] || /^[a-z][a-z0-9]+$/.test(shared[0])))
+  let matched = false
+  for (const word of words) if (body.has(word)) {
+    if (matched || query === word || /^[a-z][a-z0-9]+$/.test(word)) return true
+    matched = true
+  }
+  return false
 }
 export function userMentionsMemory(memory, text) {
   const query = memoryText(text).toLowerCase()
-  const words = [...grams(query)].filter((word) => word.length >= 2 && !COMMON_CUES.has(word))
+  const gramsQ = grams(query)
+  const words = [...gramsQ].filter((word) => word.length >= 2 && !COMMON_CUES.has(word))
   if (!words.length) return false
   if ((memory.tags || []).some((tag) => {
     const term = String(tag).trim().toLowerCase()
@@ -269,7 +264,7 @@ export function userMentionsMemory(memory, text) {
   const body = grams(memory.text)
   const shared = words.filter((word) => body.has(word))
   return shared.some((word) => /^[a-z][a-z0-9]+$/.test(word))
-    || (shared.length >= 2 && relevanceOf(memory, { text: query }).relevance >= 0.15)
+    || (shared.length >= 2 && compare(memory, query, gramsQ, body).relevance >= 0.15)
 }
 
 /**
@@ -293,18 +288,22 @@ export function rankMemories(memories, o = {}) {
     if (o.excludeForgotten !== false && Number(m.forgottenAt) > 0) return false
     return true
   })
-  const ctx = { text: o.currentOnly ? memoryText(o.text) : String(o.text || '') }
-  const hasQuery = ctx.text.trim().length > 0
+  const text = o.currentOnly ? memoryText(o.text) : String(o.text || '')
+  const query = text.trim().toLowerCase()
+  const hasQuery = query.length > 0
   const directFloor = Math.max(0, Number(o.relevanceFloor ?? (hasQuery ? 0.15 : 0)))
-  if (o.currentOnly && !hasTopic(ctx.text)) return []
-  const query = String(ctx.text).trim().toLowerCase()
-  const words = [...grams(query)].filter(word => word.length >= 2 && !COMMON_CUES.has(word))
+  if (o.currentOnly && !hasTopic(text)) return []
+  const gramsQ = grams(text)
+  const words = o.currentOnly && [...gramsQ].filter(word => word.length >= 2 && !COMMON_CUES.has(word))
   const historical = new Set(scoped.filter(m => validity(m, o).history))
   const terminal = m => historical.has(m)
-  const direct = scoped
-    .filter((m) => !terminal(m) || (!o.currentOnly && (hasQuery || o.excludeTerminal === false)))
-    .filter(m => !o.currentOnly || concreteMatch(m, query, words))
-    .map((memory) => ({ memory, ...scoreMemory(memory, ctx, o) }))
+  const direct = []
+  for (const memory of scoped) {
+    if (terminal(memory) && (o.currentOnly || (!hasQuery && o.excludeTerminal !== false))) continue
+    const body = grams(memory.text)
+    if (o.currentOnly && !concreteMatch(memory, query, words, body)) continue
+    direct.push({ memory, ...scoreHit(memory, compare(memory, text, gramsQ, body), o) })
+  }
   const seeds = direct.filter((x) => !terminal(x.memory) && x.relevance >= directFloor)
     .sort((a, b) => b.relevance - a.relevance || b.score - a.score)
     .slice(0, Math.max(1, Math.min(20, Number(o.maxSeeds) || 20)))
@@ -314,12 +313,15 @@ export function rankMemories(memories, o = {}) {
   if (hasQuery && o.allowRelated !== false && seeds.length) {
     const pool = direct.map(hit => hit.memory).filter(m => !terminal(m))
     const poolById = new Map(pool.filter(m => m.id).map(m => [String(m.id), m]))
-    const linkIndex = new Map()
+    const linkIndex = new Map(), incoming = new Map()
+    const addLink = (index, key, memory) => {
+      if (!index.has(key)) index.set(key, [])
+      index.get(key).push(memory)
+    }
     for (const memory of pool) {
-      for (const token of relationTokens(memory)) {
-        if (!linkIndex.has(token)) linkIndex.set(token, [])
-        linkIndex.get(token).push(memory)
-      }
+      for (const token of relationTokens(memory)) addLink(linkIndex, token, memory)
+      // 反向关联只从当前可用记录建立，保留原顺序，避免节点上限改变召回结果。
+      if (Array.isArray(memory.relatedIds)) for (const id of memory.relatedIds) addLink(incoming, String(id), memory)
     }
     const hubLimit = Math.max(4, Math.ceil(pool.length * 0.2))
     for (const [token, rows] of linkIndex) if (rows.length > hubLimit) linkIndex.delete(token)
@@ -328,8 +330,8 @@ export function rankMemories(memories, o = {}) {
       for (const token of relationTokens(memory)) for (const row of linkIndex.get(token) || []) out.add(row)
       const links = Array.isArray(memory.relatedIds) ? memory.relatedIds.map(String) : []
       for (const id of links) if (poolById.has(id)) out.add(poolById.get(id))
-      for (const row of pool) if (Array.isArray(row.relatedIds) && row.relatedIds.map(String).includes(String(memory.id || ''))) out.add(row)
-      return [...out]
+      for (const row of incoming.get(String(memory.id || '')) || []) out.add(row)
+      return out
     }
     const maxHops = Math.max(1, Math.min(4, Number(o.maxHops) || 4))
     const maxNodes = Math.max(1, Math.min(30, Number(o.maxNodes) || 30))

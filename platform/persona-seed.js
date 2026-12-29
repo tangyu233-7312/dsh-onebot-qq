@@ -33,7 +33,7 @@ export function ensureDefaultPersona({
     .filter((f) => fs.existsSync(path.join(workspaceRoot, f))).length
   if (configuredName || fs.existsSync(path.join(workspaceRoot, '.persona.json')) || delivered === 3) {
     let active = configuredName
-    try { active = active || activePersona({ workspaceDir: workspaceRoot, personaDir: personaRoot }) } catch { /* 解析失败就给空 */ }
+    try { active = active || activePersona({ workspaceDir: workspaceRoot }) } catch { /* 解析失败就给空 */ }
     return { skipped: true, name: active || name }
   }
 

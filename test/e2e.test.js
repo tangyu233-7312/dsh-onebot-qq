@@ -2,7 +2,7 @@
  * test/e2e.test.js — 端到端：假协议端（HTTP + 正向 WS）→ 入站五阶段 → mock 模型回合 → 原生工具 → 出站。
  *
  * 覆盖：
- *   1. 全量装配（9 个子插件自动发现、工具/命令注册、单例）
+ *   1. 全量装配（关键子插件自动发现、工具/命令注册、单例）
  *   2. 群消息 @ 本机 → 唤醒 → mock 模型调 `mcp__qq__send_message` → 假协议端 收到（六项脱敏生效）
  *   3. 主人私聊 → 脱敏豁免（配置里的 adminQq 私聊保留敏感信息）
  *   4. `/help` 命令零 token 拦截（不进模型、直接经 deliver 出站）
@@ -13,25 +13,30 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 
 import { apply, Config } from '../index.js'
 import { createConfigStore } from '../admin/store.js'
 import { createFakeOneBot } from './fake-onebot.mjs'
-import { createMockCtx as createSharedMockCtx } from './helpers.mjs'
+import { ADMIN_QQ, GROUP_ID, createMockCtx, tmpDir, waitFor } from './helpers.mjs'
 
-const ADMIN_QQ = 10001
-const GROUP_ID = 20001
-
-function tmpDir(tag = 'e2e') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `qqbot-${tag}-`))
-}
-
-function writeInstanceConfig(dataDir, onebotUrls, overrides = {}) {
+async function startE2E(t, { tag = 'e2e', adminQq = ADMIN_QQ, initialUrls, autoConnect = true } = {}) {
+  const fake = createFakeOneBot({ selfId: 999999, adminQq: ADMIN_QQ, groupId: GROUP_ID })
+  const ctx = createMockCtx()
+  // 启动前就登记清理，配置写入、装配或断言失败时也要断开连接。
+  t.after(async () => {
+    try {
+      for (const dispose of [...ctx._effects].reverse()) await dispose()
+    } finally {
+      await fake.close()
+    }
+  })
+  const fakeUrls = await fake.start()
+  const onebotUrls = initialUrls ?? fakeUrls
+  const dataDir = tmpDir(tag)
   const raw = {
     version: 2,
-    adminQq: ADMIN_QQ,
+    adminQq,
     onebot: {
       wsUrl: onebotUrls.wsUrl,
       wsToken: '',
@@ -47,52 +52,23 @@ function writeInstanceConfig(dataDir, onebotUrls, overrides = {}) {
       // 关掉需要外部服务/副作用大的能力，其余保持默认（验证自动发现）
       'link-parser': { enabled: false },
       'persona-voice': { splitReplyEnabled: false, quoteEnforce: false },
-      ...(overrides.pluginConfig || {}),
     },
-    ...overrides,
   }
-  fs.mkdirSync(dataDir, { recursive: true })
   fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(raw, null, 4))
-}
-
-async function waitFor(fn, { timeoutMs = 8000, label = '条件' } = {}) {
-  const started = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value) return value
-    if (Date.now() - started > timeoutMs) throw new Error(`等待超时：${label}`)
-    await new Promise((r) => setTimeout(r, 25))
-  }
+  await apply(ctx, { dataDir, autoConnect, compatServer: false })
+  return { fake, fakeUrls, ctx, dataDir, kernel: ctx.get('qqBot')?.kernel }
 }
 
 test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出站脱敏 / 私聊豁免 / 命令零token / 会话落盘）', async (t) => {
-  const fake = createFakeOneBot({ selfId: 999999, adminQq: ADMIN_QQ, groupId: GROUP_ID })
-  const urls = await fake.start()
-  const dataDir = tmpDir('e2e')
-  writeInstanceConfig(dataDir, urls)
-
-  const ctx = createSharedMockCtx()
-  // 先注册清理，再 apply：任何断言失败都不会留下假协议端 / 内核（否则测试进程不退出）
-  t.after(async () => {
-    for (const dispose of ctx._effects) {
-      try {
-        dispose()
-      } catch {
-        /* ignore */
-      }
-    }
-    await fake.close()
-  })
-  await apply(ctx, { dataDir, autoConnect: true, compatServer: false })
-  const kernel = ctx.get('qqBot')?.kernel
+  const { fake, ctx, dataDir, kernel } = await startE2E(t)
   assert.ok(kernel, 'apply 后应有 qqBot 服务（Cordis 语义：apply 不返回对象）')
 
   // ── 1. 装配与注册 ────────────────────────────────────────────
   assert.ok(kernel.plugins.length >= 9, '至少 9 个内置子插件全部自动发现并加载')
-    for (const id of ['gate-wake', 'commands', 'file-transfer', 'persona-voice', 'group-welcome',
-      'imagegen', 'link-parser', 'stickers', 'long-memory']) {
-      assert.ok(kernel.plugins.some((p) => p.id === id), `子插件 ${id} 应被加载`)
-    }
+  for (const id of ['gate-wake', 'commands', 'file-transfer', 'persona-voice', 'group-welcome',
+    'imagegen', 'link-parser', 'stickers', 'long-memory']) {
+    assert.ok(kernel.plugins.some((p) => p.id === id), `子插件 ${id} 应被加载`)
+  }
   assert.equal(kernel.pluginErrors.size, 0, `插件加载不应有错误：${[...kernel.pluginErrors.keys()].join(',')}`)
   const toolNames = [...ctx._registeredTools.keys()]
   assert.ok(toolNames.includes('mcp__qq__send_message'), `应注册 send_message：${toolNames.join(',')}`)
@@ -106,25 +82,26 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
   const sendTool = ctx._registeredTools.get('mcp__qq__send_message')
   const readPersona = ctx._registeredTools.get('mcp__qq__read_persona')
 
+  function replyOnce(target, text) {
+    ctx._prompts.length = 0
+    fake.sent.length = 0
+    ctx.setPromptHandler(async (req) => {
+      const sid = req.sessionId
+      const execution = { agent: { session: { id: sid } } }
+      // admission 本身不代表模型读到了输入；与宿主一致，先报告实际消费的 requestId。
+      ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
+      ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+      try {
+        assert.equal((await readPersona.execute({ which: 'md' }, execution)).ok, true)
+        await sendTool.execute({ target, text }, execution)
+      } finally {
+        ctx.emit('session/event', { id: sid }, { type: 'turn/end' })
+      }
+    })
+  }
+
   // ── 2. 群消息 @ 本机 → 唤醒 → mock 模型调工具 → 出站（脱敏）────
-  ctx._prompts.length = 0
-  fake.sent.length = 0
-  ctx.setPromptHandler(async (req) => {
-    // 模拟模型：只调一次发消息工具（带敏感内容，验证群聊出口脱敏）
-    const sid = req.sessionId
-    // admission 本身不代表模型读到了输入；与宿主一致，先报告实际消费的 requestId。
-    ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
-    ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
-    try {
-      assert.equal((await readPersona.execute({ which: 'md' }, { agent: { session: { id: sid } } })).ok, true)
-      await sendTool.execute(
-        { target: `group:${GROUP_ID}`, text: '回复：服务器 198.51.100.42:8444 密码 abc12345' },
-        { agent: { session: { id: sid } } },
-      )
-    } finally {
-      ctx.emit('session/event', { id: sid }, { type: 'turn/end' })
-    }
-  })
+  replyOnce(`group:${GROUP_ID}`, '回复：服务器 198.51.100.42:8444 密码 abc12345')
   assert.ok(fake.pushEvent(fake.groupMessage({ text: '你好，介绍一下你自己', atSelf: true, messageId: 5001 })) > 0, '应推送到已连接的 WS')
 
   const promptReq = await waitFor(() => ctx._prompts[0], { label: '群消息触发模型回合' })
@@ -142,22 +119,7 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
   assert.ok(sentGroup.params.group_id === GROUP_ID || String(sentGroup.params.group_id) === String(GROUP_ID))
 
   // ── 3. 主人私聊：出口脱敏唯一豁免 ────────────────────────────
-  ctx._prompts.length = 0
-  fake.sent.length = 0
-  ctx.setPromptHandler(async (req) => {
-    const sid = req.sessionId
-    ctx.emit('session/event', { id: sid }, { type: 'turn/start' })
-    ctx.emit('session/event', { id: sid }, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
-    try {
-      assert.equal((await readPersona.execute({ which: 'md' }, { agent: { session: { id: sid } } })).ok, true)
-      await sendTool.execute(
-        { target: `private:${ADMIN_QQ}`, text: '私聊原样：198.51.100.42:8444' },
-        { agent: { session: { id: sid } } },
-      )
-    } finally {
-      ctx.emit('session/event', { id: sid }, { type: 'turn/end' })
-    }
-  })
+  replyOnce(`private:${ADMIN_QQ}`, '私聊原样：198.51.100.42:8444')
   fake.pushEvent(fake.privateMessage({ text: '在吗', messageId: 6001 }))
   await waitFor(() => ctx._prompts[0], { label: '私聊触发模型回合' })
   const sentPrivate = await waitFor(() => fake.sent.find((s) => s.action === 'send_private_msg'), { label: '私聊发送' })
@@ -182,24 +144,7 @@ test('e2e：假协议端 全链路（装配 / 群@入站→模型→工具→出
 })
 
 test('e2e：缺 adminQq → 待配置模式（控制台/工具可用、不连协议端）；控制台写入后 configReady=true 并自动连接', async (t) => {
-  const fake = createFakeOneBot({ selfId: 999999, adminQq: ADMIN_QQ, groupId: GROUP_ID })
-  const urls = await fake.start()
-  const dataDir = tmpDir('e2e-pending')
-  writeInstanceConfig(dataDir, urls, { adminQq: 0 })
-  const ctx = createSharedMockCtx()
-  t.after(async () => {
-    for (const dispose of ctx._effects) {
-      try {
-        dispose()
-      } catch {
-        /* ignore */
-      }
-    }
-    await fake.close()
-  })
-
-  await apply(ctx, { dataDir, autoConnect: true, compatServer: false })
-  const kernel = ctx.get('qqBot')?.kernel
+  const { fake, ctx, dataDir, kernel } = await startE2E(t, { tag: 'e2e-pending', adminQq: 0 })
   assert.ok(kernel, '待配置模式也应装配成功（不再整行激活失败）')
   assert.equal(kernel.configReady, false, '缺 adminQq → configReady=false')
   assert.ok(kernel.version, 'kernel.version 可用')
@@ -232,24 +177,11 @@ test('e2e：缺 adminQq → 待配置模式（控制台/工具可用、不连协
 })
 
 test('e2e：待配置模式下 reload 先热应用 协议端地址（不连接），补 adminQq 后自动连接', async (t) => {
-  const fake = createFakeOneBot({ selfId: 999999, adminQq: ADMIN_QQ, groupId: GROUP_ID })
-  const fakeUrls = await fake.start()
-  const dataDir = tmpDir('e2e-pending-reload')
-  // 初始：协议端地址是占位死地址（非空，合法），只缺 adminQq → 待配置模式
-  writeInstanceConfig(dataDir, { wsUrl: 'ws://127.0.0.1:1', httpUrl: 'http://127.0.0.1:1' }, { adminQq: 0 })
-  const ctx = createSharedMockCtx()
-  t.after(async () => {
-    for (const dispose of ctx._effects) {
-      try {
-        dispose()
-      } catch {
-        /* ignore */
-      }
-    }
-    await fake.close()
+  // 初始地址非空合法，但尚未设置主人 QQ。
+  const { fake, fakeUrls, dataDir, kernel } = await startE2E(t, {
+    tag: 'e2e-pending-reload', adminQq: 0,
+    initialUrls: { wsUrl: 'ws://127.0.0.1:1', httpUrl: 'http://127.0.0.1:1' },
   })
-  await apply(ctx, { dataDir, autoConnect: true, compatServer: false })
-  const kernel = ctx.get('qqBot')?.kernel
   assert.ok(kernel)
   assert.equal(kernel.configReady, false)
   assert.equal(kernel.onebot.wsUrl, 'ws://127.0.0.1:1', '初始地址是占位死地址')
@@ -290,7 +222,7 @@ test('e2e：配置缺失必填项（其它必填项也缺）→ apply 抛中文�
     path.join(dataDir, 'config.json'),
     JSON.stringify({ version: 2, adminQq: 0, onebot: { wsUrl: '', httpUrl: '' } }, null, 2),
   )
-  const ctx = createSharedMockCtx()
+  const ctx = createMockCtx()
   await assert.rejects(
     () => apply(ctx, { dataDir, autoConnect: false, compatServer: false }),
     /QQ 机器人配置未就绪[\s\S]*adminQq/,
@@ -299,18 +231,10 @@ test('e2e：配置缺失必填项（其它必填项也缺）→ apply 抛中文�
   assert.equal(ctx.get('qqBot'), undefined, '失败时不应留下半装内核（无 qqBot 服务）')
 })
 
-test('e2e：单例保护（重复 apply 返回同一 kernel）', async () => {
-  const fake = createFakeOneBot({ selfId: 999999, adminQq: ADMIN_QQ, groupId: GROUP_ID })
-  const urls = await fake.start()
-  const dataDir = tmpDir('e2e-single')
-  writeInstanceConfig(dataDir, urls)
-  const ctx = createSharedMockCtx()
-  await apply(ctx, { dataDir, autoConnect: false, compatServer: false })
-  const first = ctx.get('qqBot')?.kernel
+test('e2e：单例保护（重复 apply 返回同一 kernel）', async (t) => {
+  const { ctx, dataDir, kernel: first } = await startE2E(t, { tag: 'e2e-single', autoConnect: false })
   await apply(ctx, { dataDir, autoConnect: false, compatServer: false })
   assert.equal(ctx.get('qqBot')?.kernel, first, '重复 apply 应复用同一个 kernel（单例）')
-  for (const dispose of ctx._effects) dispose()
-  await fake.close()
 })
 
 // 显式引用 Config，保证（未来的）schema 改动能被测试感知

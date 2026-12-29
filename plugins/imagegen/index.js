@@ -883,7 +883,7 @@ export default {
             } else {
               const chain = await remoteGenerateChain({
                 tiers: remoteTiers, prompt: finalPrompt, refs, size, extras, job,
-                timeoutMs: timeoutMs(), perTierMs: secToMs(cfg.primaryTimeoutMs, 90),
+                perTierMs: secToMs(cfg.primaryTimeoutMs, 90),
                 downloadMs: secToMs(cfg.downloadTimeoutMs, 180), tmp: bot.core?.tmp, log,
               })
               file = chain.file

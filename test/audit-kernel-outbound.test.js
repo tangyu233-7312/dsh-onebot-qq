@@ -144,6 +144,11 @@ test('escapeCq 文本只转义 & [ ]；本地路径（参数）里的逗号才�
 
 test('clipChars / splitLongText：任意长度都不切开代理对，也不引入孤立代理', () => {
   const s = '🌕'.repeat(50) + '文字'
+  for (const sample of ['', '文字🌕🌍a', '🌕a🌍', 'a\uD800b\uDC00🌕']) {
+    for (const n of [undefined, null, NaN, Infinity, -Infinity, -12, -2.9, -1, -0.5, 0, 1, 2.9, '3', 4, 5, 12]) {
+      assert.equal(clipChars(sample, n), [...sample].slice(0, n).join(''), `按码点截断 ${JSON.stringify(sample)} 到 ${n}`)
+    }
+  }
   for (const n of [0, 1, 2, 3, 17, 51]) {
     const clipped = clipChars(s, n)
     assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(clipped), `clipChars(${n}) 不能有孤立代理`)

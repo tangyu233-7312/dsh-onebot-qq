@@ -26,6 +26,8 @@
  *   · 审批等待期的「允许/拒绝」→ 交给内核挂的回调（本插件不持有审批状态）。
  */
 
+import { scratchOf } from '../../contracts.js'
+import { parseGroupMap, toNumList } from '../../kernel/group-behavior.js'
 import { loadQuotedMessage } from '../../kernel/quoted-message.js'
 
 /** 纯呼名判定用的语气词（「名字呀」/「名字～」这种不算正文） */
@@ -106,27 +108,20 @@ function isNameOnlyCall(text, keyword) {
   return t.replace(/[\s\p{P}\p{S}]/gu, '').replace(NAME_ONLY_FILLERS, '').length === 0
 }
 
-/** 数字列表归一（群号/QQ 都可能是字符串、数组、逗号分隔串） */
-function toNumList(v) {
-  const arr = Array.isArray(v) ? v : String(v ?? '').split(/[,，\s]+/)
-  return arr.map(Number).filter((n) => Number.isInteger(n) && n > 0)
-}
-
-/**
- * 群号 → QQ 列表映射（黑名单/白名单**同构**：旧实现只写了一份解析，别各写一套）。
- * 兼容两种录入形态：`{"群号":[QQ]}` 对象（旧配置）与 `"群号:QQ,QQ;群号:QQ"` 字符串（控制台）。
- */
-function groupMapOf(raw) {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return Object.fromEntries(Object.entries(raw).map(([g, qqs]) => [String(g), toNumList(qqs)]))
+/** 每个实例、每种名单仅保留上一份文本。旧对象可能就地修改，始终现读本群。 */
+function groupLookup() {
+  let previous, map
+  return (raw, gid) => {
+    if (typeof raw !== 'string') {
+      if (Array.isArray(raw)) return parseGroupMap(raw).get(gid)
+      return raw && Object.hasOwn(raw, gid) ? toNumList(raw[gid]) : undefined
+    }
+    if (raw !== previous) {
+      map = parseGroupMap(raw)
+      previous = raw
+    }
+    return map.get(gid)
   }
-  const map = {}
-  for (const part of String(raw || '').split(/[;；\n]/)) {
-    const [g, qs] = part.split(/[:：]/)
-    const gid = String(g ?? '').trim()
-    if (gid) map[gid] = toNumList(qs)
-  }
-  return map
 }
 
 /** 取生效值：**每次判定现读 `bot.cfg`**（控制台热改立即生效），缺键回落到 schema 默认值。 */
@@ -170,15 +165,6 @@ function createRuntimeIgnore() {
       return set[Symbol.iterator]()
     },
   }
-}
-
-/**
- * 契约里的 `bot.state` = ChatState；跨轮状态一律进它（纪律：插件不自己开全局 Map）。
- * `_scratch` 是 ChatState 上的插件传值槽，按 chatKey 天然隔离；内核没建就懒建。
- */
-function scratchOf(bot, chatKey) {
-  const st = bot.state?.get?.(chatKey) ?? {}
-  return (st._scratch ||= Object.create(null))
 }
 
 /** 冷却判定：距上次不足 ms → 还在冷却；否则记下这次。旧 inCooldown 的语义（放行才点时间戳）。 */
@@ -417,6 +403,8 @@ export default {
     // ── 运行时屏蔽：挂在 bot 与共享的 bot.state 上（:3971/ignore/* 与控制台群卡片读同一份） ──
     // 不放插件私有 Map：控制台/HTTP 端点从内核那边也要拿到它，而 state 是所有插件共享的实例。
     const runtimeIgnore = createRuntimeIgnore()
+    const blocked = groupLookup()
+    const allowed = groupLookup()
     bot.runtimeIgnore = runtimeIgnore
     Object.defineProperty(bot, 'runtimeIgnoreSet', {
       get: () => runtimeIgnore.set,
@@ -454,7 +442,7 @@ export default {
       if (ev.isGroup) {
         const gid = String(ev.groupId)
         // ① 群内黑名单**最高优先**：命中不回、不入站（连留档都不写），主人也不例外
-        if ((groupMapOf(effective(bot, 'groupUserBlocklist'))[gid] || []).includes(qq)) {
+        if (blocked(effective(bot, 'groupUserBlocklist'), gid)?.includes(qq)) {
           return stopGate(ev, `忽略群 ${gid} 黑名单用户 ${qq}（不回、不入站）`, 'blocklist')
         }
         // ② 群屏蔽：静态配置 + 运行时（compat 网关 /ignore/*、控制台群卡片；API 或裸 Set 两种持有形态都认）
@@ -465,8 +453,8 @@ export default {
         }
         if (!isNotice) {
           // ③ 群内白名单：该群配了非空白名单时，非主人不在名单 → 拦
-          const allow = groupMapOf(effective(bot, 'groupUserAllowlist'))[gid]
-          if (Array.isArray(allow) && allow.length && !isMaster && !allow.includes(qq)) {
+          const allow = allowed(effective(bot, 'groupUserAllowlist'), gid)
+          if (allow?.length && !isMaster && !allow.includes(qq)) {
             return stopGate(ev, `群 ${gid} 白名单外用户 ${qq}`, 'group-allowlist')
           }
         }

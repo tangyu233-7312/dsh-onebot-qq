@@ -227,7 +227,7 @@ export default {
             pool.set(bvid, {
               bvid,
               title: String(v?.title || '').slice(0, 120),
-              owner: String(v?.owner?.name || v?.owner?.name || '').slice(0, 60),
+              owner: String(v?.owner?.name || '').slice(0, 60),
               tname: String(v?.tname || ''),
               duration,
               view: Number(v?.stat?.view) || 0,

@@ -363,7 +363,7 @@ async function cmdDoctor(flags) {
   const configuredPersona = String(loaded?.raw?.pluginConfig?.['persona-voice']?.activePersona || '')
   let currentPersona = ''
   try {
-    currentPersona = activePersona({ configured: configuredPersona, workspaceDir, personaDir })
+    currentPersona = activePersona({ configured: configuredPersona, workspaceDir })
   } catch {
     currentPersona = ''
   }
@@ -508,7 +508,7 @@ function cmdPersona(flags, positional) {
 
   if (action === 'list') {
     const personas = listPersonas(personaDir)
-    const active = activePersona({ configured, workspaceDir, personaDir })
+    const active = activePersona({ configured, workspaceDir })
     console.log(`人设目录：${personaDir}`)
     console.log(`工作区  ：${workspaceDir}`)
     console.log(`当前人设：${active || '（未设置）'}${configured ? '（来自 config.json）' : ''}`)

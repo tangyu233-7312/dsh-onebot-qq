@@ -188,6 +188,12 @@ export function withDefaults(schema, raw = {}) {
   return cfg
 }
 
+/** 插件按会话共享跨轮状态。未装配 ChatState 时只返回本次调用的临时槽。 */
+export function scratchOf(bot, chatKey) {
+  const state = bot.state?.get?.(chatKey) ?? {}
+  return (state._scratch ||= Object.create(null))
+}
+
 /** 判断某 chatKey 是不是主人私聊（脱敏唯一豁免点）。内核才知道 adminQq，插件用这个辅助判断。 */
 export function isMasterPrivate(chatKey, adminQq) {
   return String(chatKey) === `private:${Number(adminQq)}`

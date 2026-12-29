@@ -16,7 +16,7 @@ import path from 'node:path'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { isMemoryFile } from './instance-files.mjs'
+import { instanceFileRule } from './instance-files.mjs'
 import { isPublicProfile } from '../admin/profile-fields.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -24,10 +24,8 @@ const IS_WIN = process.platform === 'win32'
 
 /** 禁止出现的路径（正则，对 package 内相对 posix 路径匹配）。 */
 const FORBIDDEN = [
-  { re: /(^|\/)config-profiles\.json(?:$|\.)/, why: '个人配置方案只保存在实例中' },
   { re: /(^|\/)\.bak-|\.bak-[^/]*$/, why: '备份文件（*.bak-*）' },
   { re: /\.before-[^/]*$/, why: '修改前备份（*.before-*）' },
-  { re: /^sidecar\/cookies[^/]*\.txt$/i, why: '侧车 Cookie 文件属于登录凭据' },
   { re: /(^|\/)run\.json$|\.log$/, why: '运行记录或日志不进包' },
   { re: /^sidecar\/sidecar\.config\.json\.tmp-/, why: '侧车配置写入临时文件' },
   { re: /(^|\/)standalone\.js$/, why: '旧 standalone 入口（v2 不再提供）' },
@@ -42,10 +40,7 @@ const FORBIDDEN = [
   { re: /(^|\/)\.env(\..*)?$/, why: '环境/凭据文件' },
   { re: /\.tgz$|\.tar\.gz$/, why: '打包产物不应嵌套' },
   { re: /(^|\/)sessions[^/]*\.json$/, why: '会话映射（含 chatKey/sessionId）' },
-  // 2026-11-25 起 sidecar 随包发布；进包的是**模板**（token/路径全空），不是站点私有配置。
-  // 必须排在下面的 config.json 规则**之前**：命中 allow 就先 break 掉，否则会被误杀。
-  { re: /^sidecar\/sidecar\.config\.json$/, why: '', allow: true },
-  { re: /(^|\/)config\.json$/, why: '实例配置（含 QQ/token），只允许 examples/config.example.json' },
+  { re: /(^|\/)config\.json$/, why: '实例配置（含 QQ/token）' },
   { re: /(^|\/)\.github(\/|$)/, why: 'CI 配置不进包' },
 ]
 
@@ -85,6 +80,7 @@ const REQUIRED = [
   'examples/windows/setup.ps1',
   // 2026-11-25：侧车随包发布（零 npm 依赖的独立 HTTP 服务）
   'sidecar/server.mjs',
+  'sidecar/download.mjs',
   'sidecar/subtitle.mjs',
   'sidecar/sidecar.config.json',
   'sidecar/README.md',
@@ -177,18 +173,14 @@ for (const [doc, content] of [['README.md', readme], ['docs/安装与卸载.md',
     }
   }
 }
-if (paths.some(isMemoryFile)) {
-  console.error('[check-pack] 发布包中含有记忆或聊天留档，路径已隐藏')
-  process.exit(1)
-}
 for (const p of paths) {
-  for (const rule of FORBIDDEN) {
-    if (!rule.re.test(p)) continue
-    if (rule.allow) break // 规则带 allow：命中即放行，且不再看后面的规则
-    if (p === 'examples/config.example.json') continue // 示例配置是有意为之
-    violations.push({ path: p, why: rule.why })
-    break
+  const forbidden = instanceFileRule(p)
+  if (forbidden) {
+    console.error('[check-pack] ' + forbidden[1] + '，路径已隐藏')
+    process.exit(1)
   }
+  const rule = FORBIDDEN.find(item => item.re.test(p))
+  if (rule) violations.push({ path: p, why: rule.why })
 }
 for (const required of REQUIRED) {
   if (!paths.includes(required)) violations.push({ path: required, why: '缺少必需文件' })

@@ -143,7 +143,7 @@ function writePointer(workspaceDir, name, mode) {
  * 当前生效的人设名，优先级：显式配置 → 指针文件 → 软链反推（Linux 迁移兼容）→ ''。
  * 注意：不读旧站点的私有路径，全部由调用方传入。
  */
-export function activePersona({ configured = '', workspaceDir = '', personaDir = '' } = {}) {
+export function activePersona({ configured = '', workspaceDir = '' } = {}) {
   const fixed = String(configured || '').trim()
   if (fixed) return fixed
   const pointer = readPersonaPointer(workspaceDir)

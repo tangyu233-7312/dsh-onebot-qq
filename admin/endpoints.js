@@ -44,7 +44,8 @@ import {
 import { hasOps } from '../ops/provider.js'
 import { createOverview } from './overview.js'
 import { createMemoryEndpoints } from './memory.js'
-import { GROUP_BEHAVIOR, groupBehaviorOf } from '../kernel/group-behavior.js'
+import { GROUP_BEHAVIOR, groupBehaviorOf, parseGroupMap, toNumList, enabledIds, validId } from '../kernel/group-behavior.js'
+import { parseKeywordLines } from '../kernel/format.js'
 
 /** 端点名（host 的未知端点报错信息也用它）。 */
 export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'profiles', 'context', 'action']
@@ -66,15 +67,25 @@ function toStrList(v) {
   return [...new Set(arr.map((x) => String(x).trim()).filter(Boolean))]
 }
 
-/** 卡片/群清单用的数字列表（非法值丢弃）。 */
-function toNumList(v) {
-  return toStrList(v).map(Number).filter((n) => Number.isInteger(n) && n > 0)
+function groupIds(raw, kind, editing = false) {
+  const value = getPath(raw, GROUP_PATHS[kind])
+  if (kind === 'ignore') return new Set(toNumList(value).map(String))
+  // 主动接话与入群欢迎按群号原文匹配。拒绝在编辑别的群时把旧格式误转成新许可。
+  const welcome = kind === 'welcome'
+  const ids = welcome ? (Array.isArray(value) ? value.map(String) : []) : enabledIds(value)
+  if (editing && value != null && value !== '') {
+    if (welcome && ids.includes('*')) throw new Error('已启用全群欢迎，请先在入群欢迎设置中移除 *')
+    if ((!Array.isArray(value) && (welcome || !isPlainObject(value))) || !ids.every(validId)) {
+      throw new Error(`请先在${welcome ? '入群欢迎' : '主动接话'}设置中核对原群号列表`)
+    }
+  }
+  return new Set(ids.filter(id => validId(id) || (welcome && id === '*')))
 }
 
 function positiveInt(v, label) {
-  const n = Number(v)
-  if (!Number.isInteger(n) || n <= 0) throw new Error(`${label} 必须是正整数`)
-  return n
+  const text = typeof v === 'string' ? v.trim() : v
+  if (!validId(text)) throw new Error(`${label} 必须是十进制正整数`)
+  return Number(text)
 }
 
 function safe(fn, fallback = null) {
@@ -120,59 +131,14 @@ function pluginCfg(raw, id) {
   return isPlainObject(v) ? v : {}
 }
 
-/** gate-wake 的群号→QQ 名单：兼容对象 `{群号:[QQ]}` 与文本 `"群号:QQ,QQ;群号:QQ"` 两种存法。 */
-function parseGroupMap(raw) {
-  const map = new Map()
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    for (const [gid, qqs] of Object.entries(raw)) map.set(String(gid), toNumList(qqs))
-    return map
-  }
-  for (const part of String(raw ?? '').split(/[;；\n]/)) {
-    const idx = part.search(/[:：]/)
-    if (idx < 0) continue
-    const gid = part.slice(0, idx).trim()
-    if (!gid) continue
-    map.set(gid, toNumList(part.slice(idx + 1)))
-  }
-  return map
-}
-
-/** 名单 Map → 配置里的存法：原本是对象就继续用对象，否则用控制台的文本格式。 */
+/** 空名单用来标记尚无会话、已纳入管理的群，不授予或限制成员权限。 */
 function serializeGroupMap(map, preferObject) {
-  if (preferObject) {
-    const out = {}
-    for (const [gid, qqs] of map) if (qqs.length) out[gid] = qqs.map(Number)
-    return out
-  }
-  return [...map]
-    .filter(([, qqs]) => qqs.length)
-    .map(([gid, qqs]) => `${gid}:${qqs.join(',')}`)
-    .join(';')
+  return preferObject ? Object.fromEntries(map)
+    : [...map].map(([gid, qqs]) => `${gid}:${qqs.join(',')}`).join(';')
 }
 
-/**
- * 唤醒词表：兼容对象 `{群号:[词]}`（"*" = 全局）与文本行格式
- * `*: 词1,词2` + `<群号>: 词`（一行一个键）。返回 Map<群号|'*', 词数组>。
- */
 function parseKeywordMap(raw) {
-  const map = new Map()
-  const add = (gid, words) => {
-    const key = String(gid)
-    const cur = map.get(key) || []
-    map.set(key, [...new Set([...cur, ...toStrList(words)])])
-  }
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    for (const [gid, words] of Object.entries(raw)) add(gid, words)
-    return map
-  }
-  for (const line of String(raw ?? '').split(/\r?\n/)) {
-    const text = line.trim()
-    if (!text || text.startsWith('#')) continue
-    const idx = text.search(/[:：]/)
-    if (idx < 0) { add('*', text); continue } // 没写群号的裸词算全局
-    add(text.slice(0, idx).trim() || '*', text.slice(idx + 1))
-  }
-  return map
+  return new Map(Object.entries(parseKeywordLines(raw)))
 }
 
 /** 唤醒词表 → 配置存法（原本对象就对象，否则文本行）。 */
@@ -183,11 +149,6 @@ function serializeKeywordMap(map, preferObject) {
     .sort(([a], [b]) => (a === '*' ? -1 : b === '*' ? 1 : Number(a) - Number(b)))
     .map(([gid, words]) => `${gid}: ${words.join(',')}`)
     .join('\n')
-}
-
-/** 唤醒词写哪里：权威落点 = `pluginConfig['gate-wake'].keywords`（见 docs/architecture §四/内核约定）。 */
-function keywordConfigPath() {
-  return GROUP_PATHS.keywords
 }
 
 // ── 内核状态读取辅助（都对 mock/不同内核实现容错）────────────────
@@ -526,7 +487,6 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   async function status({ initial = false } = {}) {
     const configRevision = configRevisionOf()
     const raw = store.read()
-    const rt = runtimeOf()
     const onebotHealth = safe(() => kernel?.onebot?.health?.(), {}) || {}
     const dshHealth = safe(() => kernel?.dsh?.health?.(), {}) || {}
     const lines = { mapped: 0, group: [], private: [] }
@@ -539,13 +499,12 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
     // 群管控快照（全部来自 raw 配置；运行时屏蔽另算）
     const gate = pluginCfg(raw, 'gate-wake')
-    const ignore = toNumList(gate.ignoreGroups)
+    const ignore = groupIds(raw, 'ignore')
     const allowMap = parseGroupMap(gate.groupUserAllowlist)
     const blockMap = parseGroupMap(gate.groupUserBlocklist)
     const keywordMap = parseKeywordMap(gate.keywords)
-    const spontList = toNumList(getPath(raw, GROUP_PATHS.spont))
-    const welcomeCfg = pluginCfg(raw, 'group-welcome')
-    const welcomeGroups = toStrList(welcomeCfg.groups)
+    const spontList = groupIds(raw, 'spont')
+    const welcomeGroups = groupIds(raw, 'welcome')
 
     // 三项互不依赖，慢探针不应把各自的超时累加到同一次刷新。
     // 首屏用内核现有连接与配置。群名只作展示，缺少探测结果时不推断外部服务离线。
@@ -555,36 +514,36 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       hasOps(ops, 'systemdProbe') ? Promise.resolve(ops.systemdProbe()).then(normalizeServiceProbe) : null,
     ])
     const nameByGid = new Map(onebotGroups.map((g) => [g.id, g.name]))
-    const lineGids = lines.group.map((k) => String(k).replace(/^group:/, ''))
+    const lineGids = new Set(lines.group.map(k => k.slice(6)))
     const compression = getPresetPolicy?.()?.byType && (!raw.dsh?.agentPreset || raw.dsh.agentPreset === 'qq-chat')
       ? ruleView(raw) : null
 
     // 群清单口径（与现网一致）：屏蔽 ∪ 名单 ∪ 唤醒词 ∪ 欢迎群 ∪ 已有群会话
     const gids = [...new Set([
-      ...ignore.map(String),
+      ...ignore,
       ...allowMap.keys(),
       ...blockMap.keys(),
-      ...[...keywordMap.keys()].filter((g) => g !== '*'),
-      ...welcomeGroups.filter((g) => g !== '*'),
-      ...spontList.map(String),
+      ...keywordMap.keys(),
+      ...welcomeGroups,
+      ...spontList,
       ...Object.keys(raw.groupBehavior || {}),
       ...Object.keys(compression?.rules.overrides || {}).filter(k => k.startsWith('group:')).map(k => k.slice(6)),
       ...lineGids,
-    ])].filter((g) => g !== '*' && /^\d+$/.test(g))
+    ])].filter(validId)
     const groupList = gids
       .map((id) => ({
         id,
         name: nameByGid.get(id) || '',
-        ignored: ignore.includes(Number(id)),
+        ignored: ignore.has(id),
         runtimeIgnored: isRuntimeIgnored(kernel, id),
         allowlist: (allowMap.get(id) || []).map(String),
         blocklist: (blockMap.get(id) || []).map(String),
         keywords: keywordMap.get(id) || [],
-        spont: spontList.includes(Number(id)),
+        spont: spontList.has(id),
         behavior: groupBehaviorOf(raw.groupBehavior, id),
         ...(compression ? { compaction: compression.rules.overrides['group:' + id] ?? null } : {}),
-        welcome: welcomeGroups.includes(id) || welcomeGroups.includes('*'),
-        hasLine: lineGids.includes(id),
+        welcome: welcomeGroups.has(id) || welcomeGroups.has('*'),
+        hasLine: lineGids.has(id),
       }))
       .sort((a, b) => Number(a.id) - Number(b.id))
 
@@ -596,7 +555,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       ?? safe(() => kernel?.wakeSource?.(), null)
       ?? wakeFallback(keywordMap)
     const reply = safe(() => kernel?.pacing?.stats?.(), null)
-    const welcome = welcomeStatus(raw, rt)
+    const welcome = welcomeStatus(raw, [...welcomeGroups])
     const dshSessions = Number(dshHealth.sessions ?? dshHealth.follows ?? lines.mapped) || 0
 
     // 新手引导 / 连接状态（契约 §3.2）：路径、配置完成度、OneBot 连接、生图（key 永不回显）
@@ -669,12 +628,12 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       imagegen,
       lines,
       groups: {
-        ignore: ignore.map(String),
+        ignore: [...ignore],
         allowlist: Object.fromEntries([...allowMap].map(([gid, qqs]) => [gid, qqs.map(String)])),
         blocklist: Object.fromEntries([...blockMap].map(([gid, qqs]) => [gid, qqs.map(String)])),
         keywords: Object.fromEntries([...keywordMap].map(([gid, words]) => [gid, words])),
-        spont: spontList.map(String),
-        welcome: welcomeGroups,
+        spont: [...spontList],
+        welcome: welcome.groups,
       },
       groupList,
       recentReplies: kernel.replyTrace?.snapshot() || [],
@@ -710,9 +669,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
   }
 
-  function welcomeStatus(raw, rt) {
+  function welcomeStatus(raw, groups) {
     const cfg = pluginCfg(raw, 'group-welcome')
-    const groups = toStrList(cfg.groups)
     const imageDir = resolvedPathOf(pluginCfgRuntime('group-welcome').imageDir || cfg.imageDir)
     return {
       enabled: cfg.enabled !== false,
@@ -731,7 +689,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const workspaceDir = String(paths.workspaceDir || '')
     const configured = String(pv.activePersona || '')
     let current = ''
-    try { current = activePersona({ configured, workspaceDir, personaDir }) || '' } catch { current = '' }
+    try { current = activePersona({ configured, workspaceDir }) || '' } catch { current = '' }
     const names = safe(() => listPersonas(personaDir), []) || []
     const personas = names.map((name) => {
       const sources = safe(() => personaSources(personaDir, name), {}) || {}
@@ -753,7 +711,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     let current = ''
     try {
       current = activePersona({
-        configured, workspaceDir: String(paths.workspaceDir || ''), personaDir: String(paths.personaDir || ''),
+        configured, workspaceDir: String(paths.workspaceDir || ''),
       }) || ''
     } catch { return '' }
     if (!current) return ''
@@ -808,8 +766,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
     const isSecret = control?.secret === true
     // 秘密字段（token / API Key）：日志、RPC 返回、控制台消息里都不得出现明文
-    const what = isSecret ? `${key} = <已更新>` : `${key} = ${JSON.stringify(written.value)}`
-    const saved = await store.save(next, { what, allowPending: true })
+    // 普通字段也可能含私人文案、带参数的地址或名单，日志只记设置键。
+    const saved = await store.save(next, { what: `更新设置 ${key}`, allowPending: true })
     const pendingNote = saved.pending ? '（待配置模式：已保存，其余配置已热应用；填完主人 QQ 后自动连接）' : ''
     if (isSecret) {
       return {
@@ -878,22 +836,19 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     }
     if (!GROUP_KINDS.includes(kind)) throw new Error(`未知群管控类型：${kind}（可用：${GROUP_KINDS.join(' / ')}）`)
     if (!GROUP_OPS.includes(op)) throw new Error(`未知操作：${op}（可用：${GROUP_OPS.join(' / ')}）`)
-    const isGlobalKw = kind === 'keywords' && String(payload.group_id) === '*'
+    const isGlobalKw = kind === 'keywords' && payload.group_id === '*'
     const gid = isGlobalKw ? '*' : String(positiveInt(payload.group_id, 'group_id'))
-    const raw = store.read()
-    const next = clone(raw)
+    const next = store.read()
     let detail = ''
 
     if (kind === 'ignore' || kind === 'spont' || kind === 'welcome') {
       // 群号数组：屏蔽 / 每群主动接话 / 每群入群欢迎
       const dotted = GROUP_PATHS[kind]
-      const list = new Set(toNumList(getPath(next, dotted)))
-      const gidNum = Number(gid)
-      if (op === 'add' || op === 'ensure') list.add(gidNum)
-      else if (op === 'remove') list.delete(gidNum)
-      else if (op === 'toggle') (list.has(gidNum) ? list.delete(gidNum) : list.add(gidNum))
-      setPath(next, dotted, [...list].sort((a, b) => a - b))
-      const has = list.has(gidNum)
+      const list = groupIds(next, kind, true)
+      const has = op === 'toggle' ? !list.has(gid) : op !== 'remove'
+      if (has) list.add(gid)
+      else list.delete(gid)
+      setPath(next, dotted, [...list].map(Number).sort((a, b) => a - b))
       detail = kind === 'ignore'
         ? (has ? `已屏蔽群 ${gid}` : `已放行群 ${gid}`)
         : kind === 'spont'
@@ -904,24 +859,26 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       const dotted = GROUP_PATHS[kind]
       const currentRaw = getPath(next, dotted)
       const preferObject = isPlainObject(currentRaw)
-      const map = parseGroupMap(currentRaw)
+      const map = parseGroupMap(currentRaw, { strict: true })
       const label = kind === 'blocklist' ? '黑名单' : '白名单'
       const qqs = new Set(map.get(gid) || [])
-      if (op === 'ensure') {
-        if (!map.has(gid)) map.set(gid, [])
-      } else {
+      const size = qqs.size
+      if (op !== 'ensure') {
         const qq = positiveInt(payload.value, `${label}需要合法 QQ 号`)
         if (op === 'add') qqs.add(qq)
         else if (op === 'remove') qqs.delete(qq)
         else throw new Error(`${label}不支持 toggle；请用 add / remove`)
-        if (qqs.size) map.set(gid, [...qqs].sort((a, b) => a - b))
-        else map.delete(gid)
       }
+      detail = op === 'ensure' ? `群 ${gid} 已纳入管理` : `${label} ${qqs.size} 人`
+      if (op === 'ensure' ? map.has(gid) : size === qqs.size) {
+        return { ok: true, kind, op, group_id: Number(gid), detail, message: detail, unchanged: true, backup: '', pending: !configReadyOf(next) }
+      }
+      // 保留最后一名成员移出后的空卡片，未发生改变时不写盘、不创建备份。
+      map.set(gid, [...qqs].sort((a, b) => a - b))
       setPath(next, dotted, serializeGroupMap(map, preferObject))
-      detail = `${label} ${(map.get(gid) || []).length} 人`
     } else {
       // 唤醒词：兼容全局键 '*'；文本行 / 对象两种存法
-      const dotted = keywordConfigPath()
+      const dotted = GROUP_PATHS.keywords
       const currentRaw = getPath(next, dotted)
       const preferObject = isPlainObject(currentRaw)
       const map = parseKeywordMap(currentRaw)
@@ -956,7 +913,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       return { ok: true, kind, op, group_id: '*', source: 'persona', detail, message: detail }
     }
 
-    const saved = await store.save(next, { what: `${kind} ${op} ${gid}${payload.value ? ` ${payload.value}` : ''}`, allowPending: true })
+    const saved = await store.save(next, { what: `群管控 ${kind} ${op}`, allowPending: true })
     const pendingNote = saved.pending ? '（待配置模式：已保存，其余配置已热应用；填完主人 QQ 后自动连接）' : ''
     return {
       ok: true, kind, op, group_id: isGlobalKw ? '*' : Number(gid),
@@ -1188,8 +1145,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       const imageDir = resolvedPathOf(pluginCfgRuntime('group-welcome').imageDir || wc.imageDir)
       const adminQq = Number(getPath(raw, 'adminQq')) || Number(kernel?.adminQq) || 0
       const testQq = positiveInt(payload.user_id || adminQq, '测试用户 QQ（adminQq 未配置时可传 user_id）')
-      const wgroups = toStrList(wc.groups)
-      const whitelisted = wgroups.includes('*') || wgroups.includes(String(gid))
+      const wgroups = groupIds(raw, 'welcome')
+      const whitelisted = wgroups.has('*') || wgroups.has(String(gid))
       if (payload.confirm !== true) {
         const lines = String(wc.lines || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
         const sample = (lines.length ? lines[0] : '🎉 欢迎 {name} 加入本群～')
@@ -1507,7 +1464,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   let mutationTail = Promise.resolve()
   const configMutation = fn => payload => {
     const task = mutationTail.then(() => fn(payload)).then(result => {
-      if (result?.ok && payload?.op !== 'read') monitor.invalidate()
+      if (result?.ok && !result.unchanged && payload?.op !== 'read') monitor.invalidate()
       return result
     })
     mutationTail = task.catch(() => {})
@@ -1532,8 +1489,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
    */
   async function handle(endpoint, payload = {}) {
     const name = toStr(endpoint)
+    if (!Object.hasOwn(HANDLERS, name)) return { ok: false, error: `未知控制台端点：${name || '(空)'}（可用：${ENDPOINTS.join(' / ')}）` }
     const fn = HANDLERS[name]
-    if (!fn) return { ok: false, error: `未知控制台端点：${name || '(空)'}（可用：${ENDPOINTS.join(' / ')}）` }
     try {
       if (name === 'schema') {
         // 控制台用上次可用的音色先渲染。目录变化由 status 的独立版本通知，不影响配置写入校验。

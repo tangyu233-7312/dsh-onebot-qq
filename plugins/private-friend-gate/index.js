@@ -1,69 +1,19 @@
 /**
- * private-friend-gate — 私聊只回好友 + 是否回临时会话（id: 'private-friend-gate', order: 20）
- *
- * 从旧机器人（`bot.py` 的 `private_ok` / 「群聊行为规范.md」§3.6）移植：
- * **私聊只回好友；临时会话默认不回**（只记日志，连留档都不写）。临时会话要不要回由控制台开关决定。
- *
- * 为什么是独立子插件而不是塞进 `gate-wake`：
- *   · 它自己有一份缓存、一条判定链，跟门禁/唤醒没有共享状态，拆开更容易单独开关与升级；
- *   · 这样它是**纯新增目录**，不用改动作者原有的任何文件 —— 方便整包发给作者评审。
- *
- * 四条纪律（写代码时踩过，别改回去）：
- *
- *   ① **`pre-gate` 里只查表，绝不 await 网络**。
- *      `pre-gate` 是 fail-closed 阶段（`kernel/state-pipeline.js:169-197`：插件抛错 = 这条消息被拦下）。
- *      如果在里面 await `onebot.friendList()`，协议端一超时就抛错 → **全部私聊被一起静默**，
- *      正是旧版特意避免的事故。所以：`passive-tap` 和本插件的定时器负责刷新，`pre-gate` 只做纯查表。
- *
- *   ② **好友列表为空 = 拉取失败，按"不知道"放行**。
- *      `onebot.friendList()` 在异常时 catch 掉了、返回 `[]`（`kernel/onebot-adapter.js:596-606`），
- *      跟"真的没有好友"分不开。空列表一律不拦人 —— 宁可放过，也不因为协议端抖一下就把所有人拉黑。
- *
- *   ③ **缓存必须自己带节拍刷新（2026-11-30 补）**。
- *      原来只在 `passive-tap` 里刷新，于是有两个洞，线上都踩到了：
- *        · 进程刚起来 → 缓存空 → 第一条私聊必判"不知道" → 放行；
- *        · 私聊安静超过 `STALE_MS`（30 分钟）→ 缓存算过期 → **下一个陌生人的第一条私聊直接放行**
- *          （2026-11-29 19:48 那个陌生人的群临时会话就是这么进来的，见
- *          `06-任务/临时会话回复排查-20261130/排查结论.md`）。
- *      现在改成：起来 20 秒后拉一次，之后每分钟 tick 一次（`refresh()` 内部按 `cacheMin` 与失败重试
- *      自己限流，不会把协议端打爆）。定时器走 `bot.onDispose` 注销，否则插件热重载会叠实例。
- *
- *   ④ **临时会话要单独拦，不能只靠好友列表**。
- *      旧机器人第一道闸是私聊事件的 `sub_type !== 'friend'`（临时会话是 `"group"`）。
- *      内核原来不透 `sub_type`，本插件只能做"好友列表"一道，行为差异是**好友从临时会话发来的消息会放行**。
- *      现在 `contracts.js` 的 `ev.subType` 有值了（`kernel/format.js` 填），并且**做成控制台开关**
- *      `replyTempSession`（默认关，见 configSchema）：关 = 从群里戳过来的一律不回（旧版行为）；
- *      开 = 临时会话照常过好友列表。**别把这个开关写死在代码里** —— 用户要能在「其他」页自己拨。
+ * 私聊好友门禁。pre-gate 只读缓存，避免协议超时阻断收信。
+ * 主人与额外许可优先。其他人先检查临时会话，再按好友缓存判定。
+ * 定时器和私聊到达触发刷新，缓存不可用时遵循 failOpen。
  */
+import { toNumList } from '../../kernel/group-behavior.js'
 
-/** 好友列表缓存 TTL：与旧机器人一致（10 分钟） */
-const CACHE_TTL_MS = 10 * 60 * 1000
-/** 拉取失败后的重试间隔：别把协议端接口打爆 */
-const RETRY_MS = 60 * 1000
-/** 缓存"彻底过期"的上限：超过 3 个 TTL 还没刷新成功，就当不知道（放行） */
-const STALE_MS = CACHE_TTL_MS * 3
-/** 定时器节拍：只负责"到点催一下"，真正隔多久拉一次由 refresh() 按 cacheMin 决定 */
-const TICK_MS = 60 * 1000
-/** 首次预热延迟：等 OneBot 连上再打接口 */
-const WARMUP_MS = 20 * 1000
+const STALE_MS = 30 * 60_000  // 失效阈值取 30 分钟与三倍刷新间隔中的较大者
+const RETRY_MS = 60_000
+const TICK_MS = 60_000
+const WARMUP_MS = 20_000
 
-/**
- * 缓存放 `bot.state`（所有子插件共享的那一个对象），**不开模块级 Map**：
- * 契约纪律是"插件不自己开全局状态"；放 state 上控制台/排障脚本也看得到。
- * 键名带插件前缀，避免跟 gate-wake 的 `runtimeIgnore` 之类撞车。
- */
 function cacheOf(bot) {
   const st = bot.state
   if (!st || typeof st !== 'object') return null
   return (st.privateFriendGate ||= { at: 0, ids: new Set(), failedAt: 0 })
-}
-
-const toNumList = (v) => {
-  if (Array.isArray(v)) return v.map(Number).filter((n) => Number.isInteger(n) && n > 0)
-  return String(v ?? '')
-    .split(/[,，\s]+/)
-    .map((s) => Number(s))
-    .filter((n) => Number.isInteger(n) && n > 0)
 }
 
 /**
@@ -85,16 +35,12 @@ export default {
     enabled: {
       type: 'bool', default: true, group: '门禁',
       label: '私聊只回好友',
-      hint: '开：私聊只回好友列表里的人，陌生人一律不回（只记日志，连上下文都不写）。关：谁私聊都回。'
-        + '注意：「临时会话」由下面单独一项控制，和这里无关。',
+      hint: '开启后检查好友关系和临时会话。主人和额外放行的 QQ 豁免本层检查。关闭后仍受全局门禁限制。',
     },
     replyTempSession: {
       type: 'bool', default: false, group: '门禁',
       label: '回复临时会话',
-      hint: '临时会话 = 从群里戳过来的一对一私聊（私聊 sub_type=group）。'
-        + '**关（默认）：临时会话一律不回**，对方是不是好友都不回，和旧机器人一致。'
-        + '开：临时会话也回话，但仍要过下面的好友列表（只有好友 / 额外放行的 QQ 会得到回应）。'
-        + '注意：「私聊只回好友」总开关关掉时，本项不生效（那时谁私聊都回）。',
+      hint: '默认拦截群临时会话等非好友通道，包括从临时会话发来的好友消息。开启后仍检查好友关系。',
     },
     allowList: {
       type: 'group', default: [], group: '门禁',
@@ -105,8 +51,7 @@ export default {
     failOpen: {
       type: 'bool', default: true, group: '门禁',
       label: '好友列表拉不到时放行',
-      hint: '建议保持开。关掉的话，协议端一卡住、好友列表拉不到，**所有私聊都会被静默**——'
-        + '那是最难排查的故障。',
+      hint: '仅在好友缓存未就绪或过期时生效。开启时允许继续，关闭时拦截至刷新成功。已识别的陌生人仍被拦截。',
     },
     cacheMin: {
       type: 'int', default: 10, min: 1, max: 120, step: 1, unit: '分钟', group: '门禁',
@@ -128,9 +73,7 @@ export default {
       return slot.ids.has(Number(qq)) ? 'friend' : 'stranger'
     }
 
-    /**
-     * 刷新好友列表（fail-open）。**绝不抛**：失败只记日志 + 负缓存。
-     */
+    // 拉取失败时保留上次成功结果，一分钟内不重复请求。
     async function refresh() {
       const slot = cacheOf(bot)
       if (!slot) return
@@ -143,9 +86,8 @@ export default {
           .map((f) => Number(f?.qq ?? f?.user_id))
           .filter((n) => Number.isInteger(n) && n > 0))
         if (!ids.size) {
-          // 空 = 拉取失败（adapter 把异常吞成 []）或真没好友 —— 两种都别拦人
           slot.failedAt = now
-          bot.log.debug('[私聊门禁] 好友列表为空（或拉取失败）→ 本轮放行')
+          bot.log.debug('[私聊门禁] 好友列表为空或拉取失败，保留原缓存')
           return
         }
         slot.ids = ids
@@ -154,7 +96,7 @@ export default {
         bot.log.debug(`[私聊门禁] 好友列表已刷新：${ids.size} 人`)
       } catch (e) {
         slot.failedAt = now
-        bot.log.warn(`[私聊门禁] 好友列表刷新失败（本轮放行）: ${e.message}`)
+        bot.log.warn(`[私聊门禁] 好友列表刷新失败，保留原缓存。 ${e.message}`)
       }
     }
 
@@ -164,16 +106,9 @@ export default {
       refresh().catch(() => {})
     }
 
-    // ── ① passive-tap：有私聊就顺手刷新（fail-open，绝不阻塞主链） ──
-    bot.on('passive-tap', (ev) => {
-      if (cfg().enabled === false) return
-      if (ev.isGroup) return
-      refresh().catch(() => {})
-    })
+    bot.on('passive-tap', ev => { if (!ev.isGroup) tick() })
 
-    // ── ② 定时预热（纪律 ③）：不依赖有没有人说话 ──
-    // 首次等 OneBot 连上；之后每分钟 tick，refresh() 内部按 cacheMin / RETRY_MS 自己限流。
-    // `unref()` 只为"别为了一个门禁缓存拖住进程退出"（裸跑脚本/测试时）。
+    // 静默期间也要刷新。重载时注销定时器，避免叠加。
     const warmup = setTimeout(tick, WARMUP_MS)
     const beat = setInterval(tick, TICK_MS)
     warmup.unref?.()

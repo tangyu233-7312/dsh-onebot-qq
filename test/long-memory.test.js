@@ -130,6 +130,23 @@ test('排序：只在本作用域里找（隔离是第一位的）', () => {
   assert.deepEqual(rankMemories(list, { scope: 'private:1', text: '面试', now, excludeForgotten: false }).length, 2)
 })
 
+test('排序：关联名额有限时先看正向关联，再按原顺序补入本会话的反向关联', () => {
+  const scope = 'group:1'
+  const rows = [
+    { scope, id: 'seed', text: '露台', relatedIds: ['plant'] },
+    { scope: 'private:1', id: 'other', text: '私人笔记', relatedIds: ['seed'] },
+    { scope, id: 'old', text: '旧安排', state: 'cancelled', relatedIds: ['seed'] },
+    { scope, id: 'first', text: '计划换盆', relatedIds: ['seed', 'seed'] },
+    { scope, id: 'second', text: '准备肥料', relatedIds: ['seed'] },
+    { scope, id: 'plant', text: '兰花' },
+  ]
+  for (const [maxNodes, ids] of [[2, ['seed', 'plant']], [3, ['seed', 'first', 'plant']], [4, ['seed', 'first', 'second', 'plant']]]) {
+    const hits = rankMemories(rows, { scope, text: '露台', maxNodes })
+    assert.deepEqual(hits.map(h => h.memory.id), ids)
+    for (const hit of hits.slice(1)) assert.deepEqual(hit.why, ['关系网 48%'])
+  }
+})
+
 // ── 注入格式 ──────────────────────────────────────────────────────────────
 test('注入：带保护前缀与时间，空列表返回空块', () => {
   const now = Date.now()

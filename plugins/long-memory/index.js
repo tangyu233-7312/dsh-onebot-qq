@@ -6,19 +6,13 @@ import { createCorrections } from './corrections.js'
 import { pendingConflicts } from './conflicts.js'
 import { memoryDeadline, resolveDeadlines } from './deadlines.js'
 import { createOrganizer, DEFAULT_ORGANIZE_PROMPT } from './organize.js'
-import { DECAY_DEFAULTS, rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText, hasTopic } from './decay.js'
+import { boundedNumber as num, DECAY_DEFAULTS, rankMemories, buildInjection, userMentionsMemory, effectiveImportance, isForgettable, scoreMemory, agoText, hasTopic } from './decay.js'
 import { validity, dateOf, referenceAt } from './validity.js'
 import { chatComplete, llmConfigOf, normalizeLlmConfig } from './relay.js'
 
 /** 记忆库默认目录（相对数据目录，与其它状态文件同处一地）。 */
 const DEFAULT_DIR = 'long-memory'
 export { DEFAULT_ORGANIZE_PROMPT, llmConfigOf }
-
-const num = (v, d, min, max) => {
-  const n = Number(v)
-  const base = Number.isFinite(n) ? n : d
-  return Math.max(min, Math.min(max, base))
-}
 
 export default {
   id: 'long-memory',

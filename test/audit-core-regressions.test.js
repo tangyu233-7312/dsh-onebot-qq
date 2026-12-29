@@ -22,6 +22,82 @@ function configFixture(t, kernel = {}) {
   return createConfigStore({ kernel, configPath, dataDir: dir, log: quiet })
 }
 
+for (const initial of ['123:321', { 123: [321] }]) {
+  test(`群卡片纳入未建会话的群，重复纳入或修改其他群不丢名单（${typeof initial}）`, async t => {
+    const store = configFixture(t)
+    await store.update(raw => { raw.pluginConfig = { 'gate-wake': { groupUserAllowlist: initial } } })
+    const api = createAdminEndpoints({ configPath: store.configPath, log: quiet })
+    const edit = (group_id, op, value) => api.group({ group_id, kind: 'allowlist', op, value })
+    assert.ok((await edit(456, 'ensure')).backup)
+    assert.equal((await edit(456, 'ensure')).backup, '')
+    await edit(456, 'add', 321)
+    assert.equal((await edit(456, 'add', 321)).backup, '')
+    await edit(456, 'remove', 321)
+    assert.equal((await edit(456, 'remove', 321)).backup, '')
+    await edit(567, 'remove', 321)
+    await edit(123, 'ensure')
+    await edit(123, 'add', 654)
+    const status = await api.status({ initial: true })
+    assert.deepEqual(status.groupList.find(g => g.id === '456')?.allowlist, [])
+    assert.equal(status.groups.allowlist[567], undefined)
+    assert.deepEqual(status.groups.allowlist[123], ['321', '654'])
+    assert.equal(typeof store.read().pluginConfig['gate-wake'].groupUserAllowlist, typeof initial)
+  })
+}
+
+test('旧版主动接话名单只认严格启用项，修改一群保留其他已启用的群', async t => {
+  const store = configFixture(t)
+  await store.update(raw => { raw.pacing = { reply: { groups: { 123: true, 456: false, 789: 'false' } } } })
+  const api = createAdminEndpoints({ configPath: store.configPath, log: quiet })
+  const groups = async () => (await api.status({ initial: true })).groups.spont
+  assert.deepEqual(await groups(), ['123'])
+  await api.group({ group_id: 234, kind: 'spont', op: 'add' })
+  assert.deepEqual(await groups(), ['123', '234'])
+})
+
+test('拒绝把旧配置中的非标准群号转换为新许可，也不覆盖全群欢迎', async t => {
+  const store = configFixture(t)
+  const api = createAdminEndpoints({ configPath: store.configPath, log: quiet })
+  for (const groups of [{ '1e3': true, '012': true }, '20001,20002', ['0x20']]) {
+    await store.update(raw => { raw.pacing = { reply: { groups } } })
+    const before = store.read()
+    assert.deepEqual((await api.status({ initial: true })).groups.spont, [])
+    assert.equal((await api.handle('group', { group_id: 234, kind: 'spont', op: 'add' })).ok, false)
+    assert.deepEqual(store.read(), before)
+  }
+  await store.update(raw => { raw.pluginConfig = { 'group-welcome': { groups: ['*'] } } })
+  const before = store.read()
+  assert.equal((await api.handle('group', { group_id: 234, kind: 'welcome', op: 'remove' })).ok, false)
+  assert.deepEqual(store.read(), before)
+})
+
+test('群管理拒绝容易错认的群号和成员号，禁止隐式转换后误改其他群', async t => {
+  const store = configFixture(t)
+  const api = createAdminEndpoints({ configPath: store.configPath, log: quiet })
+  const before = store.read()
+  for (const invalid of ['1e3', '0x20', '1.0', true, [234], '9007199254740993']) {
+    const add = { kind: 'blocklist', op: 'add', group_id: 123, value: 234 }
+    for (const key of ['group_id', 'value']) {
+      const result = await api.handle('group', { ...add, [key]: invalid })
+      assert.equal(result.ok, false, `${key}=${invalid}`)
+    }
+  }
+  assert.equal((await api.handle('group', { kind: 'keywords', op: 'add', group_id: ['*'], value: '测试' })).ok, false)
+  assert.match((await api.handle('toString')).error, /未知控制台端点/)
+  assert.deepEqual(store.read(), before)
+})
+
+test('控制台保存成功时日志记录设置键和操作，省略地址和名单内容', async t => {
+  const store = configFixture(t)
+  const lines = []
+  const api = createAdminEndpoints({ configPath: store.configPath, log: { ...quiet, info: line => lines.push(line) } })
+  await api.set({ key: 'onebot.wsUrl', value: 'ws://localhost:3001/synthetic-endpoint' })
+  await api.group({ kind: 'blocklist', op: 'add', group_id: 123, value: 39991 })
+  assert.match(lines.join('\n'), /onebot\.wsUrl/)
+  assert.match(lines.join('\n'), /blocklist/)
+  assert.doesNotMatch(lines.join('\n'), /synthetic-endpoint|39991/)
+})
+
 test('控制台并发保存不同设置：两个更新都保留，不能后写覆盖前写', async t => {
   const store = configFixture(t)
   await Promise.all([

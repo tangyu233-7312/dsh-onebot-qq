@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { isMemoryFile, isMemoryExport } from './instance-files.mjs'
+import { instanceFileRule, isMemoryExport } from './instance-files.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** --with-tests：把 test/ 也纳入扫描（测试会进 git，同样不能带真实号）。 */
@@ -93,7 +93,8 @@ function collectFiles() {
   const out = new Set()
   const addFile = (abs) => {
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return
-    if (!TEXT_EXTS.has(path.extname(abs).toLowerCase()) && path.basename(abs) !== 'LICENSE' && !isMemoryFile(abs)) return
+    if (!TEXT_EXTS.has(path.extname(abs).toLowerCase()) && path.basename(abs) !== 'LICENSE'
+      && !instanceFileRule(path.relative(ROOT, abs))) return
     out.add(abs)
   }
   const walk = (dir) => {
@@ -114,9 +115,8 @@ function collectFiles() {
   }
   // README/LICENSE/CHANGELOG 已在 files 里；这里兜底再扫一次顶层说明文件。
   for (const name of ['README.md', 'CHANGELOG.md', 'LICENSE']) addFile(path.join(ROOT, name))
-  // test/ 不发布，但它会进 git（2026-10-30：测试里写了真实 QQ 号，差点提交）。
-  // 默认走 package.json 白名单（与打包一致）；加 --with-tests 才把测试也算进来。
-  // CI 里建议两个都跑：打包卫生 + 仓库卫生。
+  // 测试目录不能掩盖发布范围为空的错误。
+  if (!out.size) return []
   if (WITH_TESTS) {
     const testDir = path.join(ROOT, 'test')
     if (fs.existsSync(testDir)) walk(testDir)
@@ -141,7 +141,7 @@ function collectHistory(range) {
       const name = row.slice(tab + 1)
       const rel = commit.slice(0, 12) + ':' + name
       // 路径禁令不随内容去重，空 Cookie 文件也必须报错。
-      if (type === 'blob' && (isMemoryFile(name) || /^sidecar\/cookies[^/]*\.txt$/i.test(name))) sources.push({ rel, buf: Buffer.alloc(0) })
+      if (type === 'blob' && instanceFileRule(name)) sources.push({ rel, buf: Buffer.alloc(0) })
       else if (type === 'blob' && !blobs.has(oid)) blobs.set(oid, rel)
     }
   }
@@ -262,16 +262,9 @@ const privateNames = String(process.env.QQ_BOT_PRIVATE_NAMES || '')
   .filter(Boolean)
 
 for (const { rel, buf } of files) {
-  if (/(?:^|[:/])config-profiles\.json(?:$|\.)/.test(rel)) {
-    addHit('[本机文件名已隐藏]', 1, 'private:config-profiles', '个人方案及备份不能发布')
-    continue
-  }
-  if (isMemoryFile(rel.replace(/^[0-9a-f]{12}:/, ''))) {
-    addHit('[实例数据路径已隐藏]', 1, 'private:memory-file', '记忆库、修订、待提交批次和聊天留档不得发布')
-    continue
-  }
-  if (/^(?:[0-9a-f]{12}:)?sidecar\/cookies[^/]*\.txt$/i.test(rel)) {
-    addHit(rel, 1, 'credential:cookie-file', '侧车 Cookie 文件属于实例数据，不应位于发布源码中')
+  const forbidden = instanceFileRule(RANGE ? rel.slice(13) : rel)
+  if (forbidden) {
+    addHit('[实例数据路径已隐藏]', 1, ...forbidden)
     continue
   }
   if (buf.includes(0)) continue // 二进制（图标等）跳过

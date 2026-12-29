@@ -22,6 +22,8 @@
  * 每条线（群 / 私聊）各自独立计数 —— 群里有人刷屏不影响私聊。
  */
 
+import { scratchOf } from '../../contracts.js'
+
 /** 指纹归一化：旧版 `norm_text` 的等价实现（比旧版多压连续重复字符）。 */
 export function fingerprint(text) {
   let t = String(text ?? '')
@@ -35,12 +37,6 @@ export function fingerprint(text) {
   // 连续同字压成一个：「好好好」「哈哈哈」「滚滚滚」都归一到单字
   t = t.replace(/(.)\1+/gu, '$1')
   return t
-}
-
-/** 取本线状态槽（懒建；`bot.state` 不可用时退化为本轮内存，不影响聊天）。 */
-function scratchOf(bot, chatKey) {
-  const st = bot.state?.get?.(chatKey) ?? {}
-  return (st._scratch ||= Object.create(null))
 }
 
 export default {

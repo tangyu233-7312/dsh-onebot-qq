@@ -412,7 +412,7 @@ async function checkLinkParser(kernel, raw = {}) {
     '在控制台「侧车运维」确认目录与地址后启动侧车；自定义服务需提供 /health；不需要可停用链接解析')
 }
 
-function checkRuntime(kernel, runtime) {
+function checkRuntime(kernel) {
   const paths = safe(() => kernel?.paths, null) || {}
   const version = toStr(kernel?.version) || PKG_VERSION || '?'
   const detail = [
@@ -523,7 +523,7 @@ export async function runDiagnostics({ kernel = {}, store = null, log = console,
     // ④ 可选能力 + 运行信息
     checks.push(checkImagegen(kernel))
     checks.push(await checkLinkParser(kernel, raw))
-    checks.push(checkRuntime(kernel, runtime))
+    checks.push(checkRuntime(kernel))
   } catch (e) {
     // 任何单项意外都不影响整体诊断：兜底成一条 ❌
     checks.push(makeCheck('runtime', '运行信息', false, false, `诊断过程异常：${toStr(e?.message)}`, '重启 dsh-web 后重试；若持续失败把本条贴给 DSH'))

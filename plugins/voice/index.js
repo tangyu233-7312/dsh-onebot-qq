@@ -12,6 +12,7 @@
  * 轮次计数保存在可信 TurnContext，用户点歌冷却保存在 ChatState；自由时间预算由内核共享管理。
  */
 
+import { scratchOf } from '../../contracts.js'
 import { configSchema, DEFAULT_INSTRUCT } from './config.js'
 import { AUDIO_EXT, BILI_BAD, findSong, proxyArg, fetchRemote, musicDirOf, searchBili, scoreBili, downloadBili } from './library.js'
 import { execFile } from 'node:child_process'
@@ -41,11 +42,6 @@ function splitText(text, keepTags = true) {
   const display = raw.replace(TAG_SQUARE, '').replace(TAG_PAREN, '')
     .replace(/[ \t]{2,}/g, ' ').trim()
   return { display, tts: keepTags ? raw : display }
-}
-
-function scratchOf(bot, chatKey) {
-  const st = bot.state?.get?.(chatKey) ?? {}
-  return (st._scratch ||= Object.create(null))
 }
 
 /** 跑一个 Python 脚本，返回它最后一行 JSON。永不抛。

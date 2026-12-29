@@ -4,59 +4,54 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 
 import { OneBotAdapter } from '../kernel/onebot-adapter.js'
 import { createFakeOneBot } from './fake-onebot.mjs'
+import { tmpDir, waitFor } from './helpers.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 
-async function waitFor(fn, timeoutMs = 8000, label = '条件') {
-  const t0 = Date.now()
-  while (Date.now() - t0 < timeoutMs) {
-    if (await fn()) return true
-    await sleep(50)
-  }
-  throw new Error(`等待超时：${label}`)
+async function connectAdapter(t, tag) {
+  const fake = createFakeOneBot()
+  let adapter
+  t.after(async () => {
+    try {
+      adapter?.close()
+    } finally {
+      await fake.close()
+    }
+  })
+  const { wsUrl, httpUrl } = await fake.start()
+  adapter = new OneBotAdapter({ wsUrl, httpUrl, log: quiet, avatarDir: tmpDir(tag) })
+  await adapter.connect()
+  await waitFor(() => adapter.health().linked, { label: '首次连接' })
+  return { fake, adapter }
 }
 
 test('协议端适配器：重连/重复触发后只保留一条 WS（防双回复）', async (t) => {
-  const fake = createFakeOneBot()
-  const urls = await fake.start()
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-reconnect-'))
-  const adapter = new OneBotAdapter({
-    wsUrl: urls.wsUrl, httpUrl: urls.httpUrl, log: quiet, avatarDir: path.join(dataDir, 'avatars'),
-  })
-  t.after(async () => {
-    adapter.close()
-    await fake.close()
-  })
-  await adapter.connect()
-  await waitFor(() => adapter.health().linked, 8000, '首次连接')
+  const { fake, adapter } = await connectAdapter(t, 'reconnect')
   assert.equal(fake.clientCount, 1)
 
   // 连续两次强制重连（模拟用户连点「重新连接」/配置热改）：最终仍只能有 1 条
   adapter._forceReconnect()
   adapter._forceReconnect()
-  await waitFor(() => adapter.health().linked, 8000, '重连后恢复')
+  await waitFor(() => adapter.health().linked, { label: '重连后恢复' })
   await sleep(300)
   assert.equal(fake.clientCount, 1, `重连后应只有 1 条 WS，实际 ${fake.clientCount}`)
 
   // close 后再 connect：旧 socket 的迟到 close 不得再拉起新连接
   adapter.close()
-  await waitFor(() => fake.clientCount === 0, 5000, 'close 断开')
+  await waitFor(() => fake.clientCount === 0, { timeoutMs: 5000, label: 'close 断开' })
   await adapter.connect()
-  await waitFor(() => adapter.health().linked, 8000, '重新 connect')
+  await waitFor(() => adapter.health().linked, { label: '重新 connect' })
   await sleep(300)
   assert.equal(fake.clientCount, 1, `重新 connect 后应只有 1 条 WS，实际 ${fake.clientCount}`)
 })
 
 test('协议端适配器：撤回失败不把原始报错放进 msg（raw 只供日志）', async () => {
   const adapter = new OneBotAdapter({
-    httpUrl: 'http://127.0.0.1:9', log: quiet, avatarDir: path.join(os.tmpdir(), 'qqbot-recall-avatar'),
+    httpUrl: 'http://127.0.0.1:9', log: quiet, avatarDir: tmpDir('recall-avatar'),
   })
   adapter._post = async () => ({
     status: 200,
@@ -81,18 +76,7 @@ test('协议端适配器：撤回失败不把原始报错放进 msg（raw 只供
 })
 
 test('协议端适配器：群历史同时带 message_id/message_seq（多数实现认 seq，SnowLuma 认 id）', async (t) => {
-  const fake = createFakeOneBot()
-  const urls = await fake.start()
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-history-'))
-  const adapter = new OneBotAdapter({
-    wsUrl: urls.wsUrl, httpUrl: urls.httpUrl, log: quiet, avatarDir: path.join(dataDir, 'avatars'),
-  })
-  t.after(async () => {
-    adapter.close()
-    await fake.close()
-  })
-  await adapter.connect()
-  await waitFor(() => adapter.health().linked, 8000, 'WS 连接')
+  const { fake, adapter } = await connectAdapter(t, 'history')
   await adapter.groupHistory(fake.groupId, 5)
   const call = fake.calls.find((c) => c.action === 'get_group_msg_history')
   assert.ok(call, '应发出 get_group_msg_history')
@@ -103,18 +87,7 @@ test('协议端适配器：群历史同时带 message_id/message_seq（多数实
 })
 
 test('协议端适配器：get_status 明确 online=false/good=false 优先判异常；心跳 good 进 health', async (t) => {
-  const fake = createFakeOneBot()
-  const urls = await fake.start()
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-status-'))
-  const adapter = new OneBotAdapter({
-    wsUrl: urls.wsUrl, httpUrl: urls.httpUrl, log: quiet, avatarDir: path.join(dataDir, 'avatars'),
-  })
-  t.after(async () => {
-    adapter.close()
-    await fake.close()
-  })
-  await adapter.connect()
-  await waitFor(() => adapter.health().linked, 8000, 'WS 连接')
+  const { fake, adapter } = await connectAdapter(t, 'status')
 
   const okRes = await adapter.checkLogin({ force: true })
   assert.equal(okRes.ok, true, '正常状态仍判在线（get_stranger_info 探针照旧）')

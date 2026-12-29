@@ -503,14 +503,18 @@ export async function apply(ctx, bundleConfig = {}) {
     if (!bound() || job?.signal.aborted) return { ok: false, reason: '原会话或任务已失效' }
     return { ok: true }
   }
-  const deliver = createDeliver({
-    onebot, log, adminQq: kernel.adminQq,
+  // 首次装配和热更新都从最新的实例配置取值。
+  const deliveryOptions = () => ({
+    adminQq: kernel.adminQq,
     longForward: {
       threshold: runtime.outbound?.longForwardThreshold ?? 400,
       chunkSize: runtime.outbound?.longForwardChunkSize ?? 800,
       nodeName: runtime.outbound?.nodeName ?? '',
     },
     replyMaxLength: runtime.outbound?.replyMaxLength ?? 3000,
+  })
+  const deliver = createDeliver({
+    onebot, log, ...deliveryOptions(),
     outboundHooks,
     onBeforeSend: async rec => {
       if (rec.deferredTask) {
@@ -1479,15 +1483,7 @@ export async function apply(ctx, bundleConfig = {}) {
     pacing.apply(runtime.pacing)
     proactiveContext.invalidate()
     conversation.clear()
-    deliver.configure({
-      adminQq: kernel.adminQq,
-      longForward: {
-        threshold: runtime.outbound?.longForwardThreshold ?? 400,
-        chunkSize: runtime.outbound?.longForwardChunkSize ?? 800,
-        nodeName: runtime.outbound?.nodeName ?? '',
-      },
-      replyMaxLength: runtime.outbound?.replyMaxLength ?? 3000,
-    })
+    deliver.configure(deliveryOptions())
     replaceInPlace(archiveCfg, runtime.archive || {})
     onebot.applyConfig?.(runtime.onebot)
     // 工作区路径/名称可能被改过：按新值创建或复用（幂等），再让驱动绑到它

@@ -450,13 +450,11 @@ export function createStore({ dir, log = console, maxEventsBeforeCompact = 5000 
 
   /** 提升重要性并（可选）补标签：一个事件同时记两件事，回放时也一起生效。 */
   function boostEntry(id, importance, tags) {
-    const row = view.get(String(id))
-    if (!row) return false
+    if (!view.has(String(id))) return false
     const v = Math.max(0, Math.min(1, Number(importance)))
     const ev = { op: 'boost', id: String(id), at: Date.now(), ...(Number.isFinite(v) ? { importance: v } : {}) }
     if (Array.isArray(tags) && tags.length) ev.tags = tags.slice(0, 12).map(String)
     append(ev)
-    if (Array.isArray(tags) && tags.length) row.memory.tags = ev.tags
     applyEvent(ev)
     return true
   }

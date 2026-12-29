@@ -26,6 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { readJsonFile, writeJsonFileSync } from '../platform/atomic.js'
 import { createProactivePause } from './proactive-pause.js'
+import { enabledIds } from './group-behavior.js'
 
 const HOUR = 3600000
 const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0))
@@ -76,19 +77,7 @@ function normalize(rawPacing) {
   const r = p.reply && typeof p.reply === 'object' ? p.reply : {}
   const style = r.style && typeof r.style === 'object' ? r.style : {}
   const weights = r.weights && typeof r.weights === 'object' ? r.weights : {}
-  const groups = {}
-  if (Array.isArray(r.groups)) {
-    for (const g of r.groups) if (String(g || '').trim()) groups[String(g).trim()] = true
-  } else if (r.groups && typeof r.groups === 'object') {
-    for (const [g, on] of Object.entries(r.groups)) if (on === true) groups[String(g)] = true
-  }
-  // 私聊白名单：与 groups 同一种写法（数组或 {qq: true}）
-  const privateQqs = {}
-  if (Array.isArray(r.privateQqs)) {
-    for (const q of r.privateQqs) if (String(q || '').trim()) privateQqs[String(q).trim()] = true
-  } else if (r.privateQqs && typeof r.privateQqs === 'object') {
-    for (const [q, on] of Object.entries(r.privateQqs)) if (on === true) privateQqs[String(q)] = true
-  }
+  const flags = value => Object.fromEntries(enabledIds(value).map(id => [id, true]))
   const m = p.merge && typeof p.merge === 'object' ? p.merge : {}
   return {
     reply: {
@@ -96,8 +85,8 @@ function normalize(rawPacing) {
       ...Object.fromEntries(Object.entries(r).filter(([k]) => !['style', 'weights', 'groups', 'continuation'].includes(k))),
       style: { ...REPLY_DEFAULTS.style, ...style },
       weights: { ...REPLY_DEFAULTS.weights, ...weights },
-      groups,
-      privateQqs,
+      groups: flags(r.groups),
+      privateQqs: flags(r.privateQqs),
     },
     merge: { ...MERGE_DEFAULTS, ...m },
   }
@@ -584,16 +573,13 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
       else if (typeof onProactiveTurn !== 'function') { code = 'no-callback'; why = '没有起回合的回调（内核没接上）' }
       if (code) { logPrivateSkip(key, code, why); continue }
       // 当天最晚一条由核心循环统一判（这里只筛选"静太久了"）
-      privateBeforeFire(qq, key, now)
+      privateBeforeFire(qq, key)
     }
   }
 
-  /**
-   * 私聊起念前的最后一道闸：好友名单是异步的 → 先在这里 await，通过了再 fire。
-   * 用"占位时间戳"防止同一 tick 里重复排（每次 tick 30 秒，重复排队会连发）。
-   */
-  let privatePending = new Set()
-  function privateBeforeFire(qq, key, now) {
+  // 好友校验是异步的。同一个 QQ 在结果返回前只排队一次。
+  const privatePending = new Set()
+  function privateBeforeFire(qq, key) {
     if (privatePending.has(qq)) return
     privatePending.add(qq)
     Promise.resolve()

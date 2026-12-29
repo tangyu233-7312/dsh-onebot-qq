@@ -90,7 +90,22 @@ export function extractAtMarkers(s) {
  */
 export function clipChars(text, max) {
   const str = String(text ?? '')
-  return str.length <= max ? str : [...str].slice(0, max).join('')
+  if (max === undefined || str.length <= max) return str
+  // 与码点数组的 slice(0, max) 一致。负数从末尾倒数，两种方向都只走到切点。
+  const count = Math.trunc(max)
+  let end = 0
+  if (count < 0) {
+    end = str.length
+    for (let i = count; i < 0 && end > 0; i++) {
+      end--
+      if (end > 0 && str.codePointAt(end - 1) > 0xffff) end--
+    }
+  } else {
+    for (let i = 0; i < count && end < str.length; i++) {
+      end += str.codePointAt(end) > 0xffff ? 2 : 1
+    }
+  }
+  return str.slice(0, end)
 }
 
 /** 兜底合法化：把孤立代理换成 U+FFFD（Node 20+ 的 toWellFormed），保证发给 API/QQ 的文本永远合法 */

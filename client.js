@@ -57,7 +57,6 @@ window.__ModuleLoader__.load({
 			cardHd: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
 			cardCtl: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap', marginTop: 6 },
 			flabel: { flex: '0 0 152px', fontSize: 12, opacity: .8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-			btnOff: { opacity: .45, cursor: 'not-allowed' },
 			// 标签页（页内切换，不占设置左侧导航）
 			tabOn: { padding: '6px 12px', borderRadius: 5, border: 0, background: '#295cad', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 },
 		}
@@ -126,6 +125,8 @@ window.__ModuleLoader__.load({
 		.qq-console .qq-notice{padding:7px 0;color:var(--qq-warn);font-size:13px}
 		.qq-console .qq-ops{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 		.qq-console .qq-feedback{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;white-space:pre-wrap;font-size:13px;border-bottom:1px solid var(--qq-line)}
+		.qq-console .qq-dialog{box-sizing:border-box;max-width:calc(100vw - 24px);max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain;margin:auto;padding:0;border:1px solid var(--qq-field);border-radius:12px;box-shadow:0 12px 40px #0004;background:Canvas;color:CanvasText}
+		.qq-console .qq-dialog::backdrop{background:#0007}
 		.qq-console .qq-feedback button{flex:none;color:inherit;padding:4px}
 		.qq-console .qq-feedback[data-error=true]{color:var(--qq-warn)}
 		.qq-console .qq-loading{animation:qq-reveal .18s .1s backwards}
@@ -772,18 +773,18 @@ window.__ModuleLoader__.load({
 			longMemory: ['long-memory.groupsMode', '记忆设置'], stickers: ['stickers.enabled', '表情包'],
 			qzone: ['qzone.nudgeTo', '空间日记'], historyImages: ['media-context.enabled', '历史图片'],
 		}
-		function Checklist({ title, items, setup, schema, navigate, run, call, busy }) {
+		function Checklist({ title, items, setup, schema, navigate, run, call, busy, stale }) {
 			const problems = items.filter(item => setup ? item.required !== false && !item.ok : item.state === 'unavailable').length
 			const summary = setup ? (problems ? `缺少 ${problems} 个必填项` : '必填项已就绪')
 				: `${items.filter(item => item.state === 'on').length} 项开启，${items.filter(item => item.state === 'off').length} 项关闭，${problems} 项异常`
 			return h('section', { 'aria-label': title }, [
 				h('div', { key: 'head', className: 'qq-heading' }, [h('h3', { key: 'title' }, title),
-					items.length > 0 && h('span', { key: 'summary', style: problems ? { color: 'var(--qq-warn)' } : {} }, summary)]),
+					items.length > 0 && h('span', { key: 'summary', style: problems || stale ? { color: 'var(--qq-warn)' } : {} }, stale ? '上次检查结果' : summary)]),
 				!items.length ? h('p', { key: 'empty', style: S.msg }, '暂无检查结果') : h('ul', { key: 'list', className: 'qq-checks' }, items.map(item => {
 					const state = setup ? item.ok ? 'on' : item.required === false ? 'off' : 'warn'
 						: item.state === 'unavailable' ? 'warn' : item.state
 					const label = setup ? { on: '就绪', off: '未启用', warn: '待处理' }[state] : { on: '开启', off: '关闭', warn: '异常' }[state]
-					const action = setup && !item.ok && WIZARD_ACTIONS[item.id]
+					const action = !stale && setup && !item.ok && WIZARD_ACTIONS[item.id]
 					const [key, link] = destinations[item.id] || []
 					const control = key && schema.controls.find(c => c.key === key)
 					const name = item.label.replace(/（可选）$/, '')
@@ -791,8 +792,8 @@ window.__ModuleLoader__.load({
 					const target = needsService ? schema.controls.find(c => c.key === 'sidecar-control.autoStart') || control : control
 					return h('li', { key: item.id }, [
 						h('div', { key: 'name' }, [name, setup && item.required === false && h('small', { key: 'optional' }, '可选')]),
-						h('span', { key: 'status', className: 'qq-state', 'data-state': state }, label),
-						h('div', { key: 'hint', className: 'qq-explain' }, [item.hint, action && h('button', { key: 'action', className: 'qq-plain', style: { marginLeft: 10 },
+						h('span', { key: 'status', className: 'qq-state', 'data-state': stale ? 'off' : state }, stale ? '待确认' : label),
+						h('div', { key: 'hint', className: 'qq-explain' }, [stale && item.id === 'onebot' ? '等待重新连接' : item.hint, action && h('button', { key: 'action', className: 'qq-plain', style: { marginLeft: 10 },
 							disabled: busy, onClick: () => run(action.label, () => call('action', { id: action.id })) }, action.label)]),
 						h('div', { key: 'link', className: 'qq-links' }, target ? h('button', { type: 'button', disabled: busy,
 							'aria-label': `设置${name}`, title: [groupLabel(target.group), target.section].filter(Boolean).join(' / '),
@@ -815,12 +816,14 @@ window.__ModuleLoader__.load({
 			const online = (key, text, ok) => h('span', { key, className: 'qq-state', 'data-state': ok == null ? 'off' : ok ? 'on' : 'warn' }, text)
 			return h('div', null, [
 				meta?.configReady === false && h('div', { key: 'pending', className: 'qq-notice', role: 'alert' }, '必填项尚未配置完整，暂时无法连接。'),
-				connected && health.qqLoggedIn === false && h('div', { key: 'offline', className: 'qq-notice', role: 'alert' },
+				!props.stale && connected && health.qqLoggedIn === false && h('div', { key: 'offline', className: 'qq-notice', role: 'alert' },
 					`QQ 已掉线，请在协议端重新登录。${health.qqLoginError || ''}`),
 				h('div', { key: 'health', className: 'qq-online' }, [
-					online('dsh', health.dshLinked ? 'DSH 已连接' : 'DSH 断开', health.dshLinked),
-					online('onebot', connected ? 'OneBot 在线' : 'OneBot 未连接', connected),
-					online('qq', !connected ? 'QQ 状态未知' : health.qqLoggedIn == null ? 'QQ 检查中' : health.qqLoggedIn ? 'QQ 已登录' : 'QQ 未登录', connected ? health.qqLoggedIn : null),
+					props.stale ? online('stale', '连接状态待确认', false) : [
+						online('dsh', health.dshLinked ? 'DSH 已连接' : 'DSH 断开', health.dshLinked),
+						online('onebot', connected ? 'OneBot 在线' : 'OneBot 未连接', connected),
+						online('qq', !connected ? 'QQ 状态未知' : health.qqLoggedIn == null ? 'QQ 检查中' : health.qqLoggedIn ? 'QQ 已登录' : 'QQ 未登录', connected ? health.qqLoggedIn : null),
+					],
 					h('span', { key: 'lines', style: { ...S.msg, marginRight: 'auto' } }, props.loadingSettings
 						? h('span', { className: 'qq-loading', role: 'status' }, '正在加载设置…')
 						: `${status.lines?.mapped ?? 0} 个会话`),
@@ -889,15 +892,14 @@ window.__ModuleLoader__.load({
 			return h('div', null, [
 				section ? h('div', { style: S.group, key: 'sec' }, sectionTitle || section) : null,
 				h('div', { style: S.row, key: 'hd' }, [
-					h('span', { style: S.badge(linked), key: 'br' }, linked ? 'OneBot 在线' : 'OneBot 未连接'),
-					h('span', { style: S.badge(online), key: 'qq', title: loginErr || '' }, !linked
-						? 'QQ 状态未知'
-						: online
-							? 'QQ 已登录'
-							: (loginUnknown ? 'QQ 检查中' : 'QQ 未登录/已掉线')),
+					props.stale ? h('span', { key: 'stale', className: 'qq-notice' }, '连接状态待确认') : [
+						h('span', { style: S.badge(linked), key: 'br' }, linked ? 'OneBot 在线' : 'OneBot 未连接'),
+						h('span', { style: S.badge(online), key: 'qq', title: loginErr || '' },
+							!linked ? 'QQ 状态未知' : online ? 'QQ 已登录' : loginUnknown ? 'QQ 检查中' : 'QQ 未登录/已掉线'),
+					],
 					h('button', { key: 't', style: S.btn, disabled: busy || busyLocal, onClick: test, title: '核对 OneBot 和 QQ 登录状态' }, '测试连接'),
 				]),
-				h('div', { key: 'hint', style: S.msg }, !linked
+				!props.stale && h('div', { key: 'hint', style: S.msg }, !linked
 					? '请检查协议端是否启动，并核对下方的地址和令牌。'
 					: online
 						? ''
@@ -908,15 +910,23 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		// ═══════════ 「群聊」页的群卡片块（屏蔽 / 白名单 / 黑名单 / 主动接话 / 入群欢迎）═══════════
-		// 2026-11-09 从原 TabGroups 里拆出来：它现在是「群聊」页 GroupTab 里的一个块，
-		// 而不是一整页——页面容器、页签、说明都由父页管。
+		const validId = text => /^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text))
 		function GroupCardsBody(props) {
 			const { status, busy, run, call } = props
-			const { useState } = react
-			const [gid, setGid] = useState('')
-			const [qqIn, setQqIn] = useState({})   // 每群的“加白名单”输入框
-			const [blIn, setBlIn] = useState({})   // 每群的“加黑名单”输入框（2026-10-07）
+			const [gid, setGid] = react.useState('')
+			const [drafts, setDrafts] = react.useState({})
+			const [filter, setFilter] = react.useState('')
+			const [limit, setLimit] = react.useState(6)
+			const compressionDrafts = react.useMemo(() => new Map(), [status.preset?.rulesRevision])
+			const search = text => { setFilter(text); setLimit(6) }
+			const id = gid.trim()
+			const manage = async block => {
+				if (busy || !validId(id)) return
+				const result = await run(block ? '屏蔽本群' : '纳入管理', () => call('group', {
+					kind: block ? 'ignore' : 'allowlist', op: block ? 'add' : 'ensure', group_id: id,
+				}))
+				if (result) { setGid(''); search(id) }
+			}
 			const g = status.groups || {}
 			// 欢迎群 = *（所有未被屏蔽群）时，逐群勾选没有意义 → 禁用并指路去「入群欢迎」页
 			const welcomeAll = (((status.welcome || {}).groups) || []).includes('*')
@@ -929,7 +939,7 @@ window.__ModuleLoader__.load({
 			])
 
 			// 群清单：后端 status.groupList 为准；老后端没这字段时用旧字段拼一个
-			const gl = (status.groupList && status.groupList.length) ? status.groupList : (() => {
+			const gl = Array.isArray(status.groupList) ? status.groupList : (() => {
 				const ig = (g.ignore || []).map(String)
 				const lineIds = ((status.lines && status.lines.group) || []).map((k) => String(k).replace(/^group:/, ''))
 				const ids = [...new Set([...ig, ...Object.keys(g.allowlist || {}), ...Object.keys(g.blocklist || {}), ...Object.keys(g.keywords || {}), ...lineIds])].filter((x) => x !== '*')
@@ -942,19 +952,63 @@ window.__ModuleLoader__.load({
 				}))
 			})()
 
+			const term = filter.trim().toLowerCase()
+			const matches = term ? gl.filter(grp => String(grp.id).includes(term) || grp.name?.toLowerCase().includes(term)) : gl
+			const exact = term && matches.findIndex(grp => String(grp.id) === term)
+			if (exact > 0) matches.unshift(...matches.splice(exact, 1))
+			const toggle = (grp, kind, label, checked, title, locked = false) => h('label', {
+				key: kind, className: 'qq-inline', title,
+			}, [
+				h('input', { key: 'check', type: 'checkbox', checked: !!checked, disabled: busy || locked,
+					'aria-label': `群 ${grp.id} ${label}`,
+					onChange: () => run(label, () => call('group', { kind, op: checked ? 'remove' : 'add', group_id: grp.id })),
+				}), label,
+			])
+			const memberList = (grp, kind, label) => {
+				const key = kind + grp.id
+				const members = grp[kind] || []
+				const value = (drafts[key] || '').trim()
+				const update = next => setDrafts(old => ({ ...old, [key]: next }))
+				const action = (op, qq) => run((op === 'add' ? '加入' : '移出') + label,
+					() => call('group', { kind, op, group_id: grp.id, value: qq }))
+				const invalid = !!value && !validId(value)
+				return h('form', { key, style: S.row, onSubmit: async e => {
+					e.preventDefault()
+					if (!busy && validId(value) && await action('add', value)) update('')
+				} }, [
+					h('span', { key: 'name', style: S.msg }, `${label} · ${members.length} 人`),
+					...members.map(qq => h('span', { style: S.chip, key: qq }, [qq,
+						h('button', { key: 'remove', type: 'button', className: 'qq-plain', disabled: busy,
+							'aria-label': `群 ${grp.id} 移出${label} ${qq}`, onClick: () => action('remove', qq) }, icon('X', 14)),
+					])),
+					h('input', { key: 'input', style: S.input, placeholder: 'QQ 号', inputMode: 'numeric', disabled: busy,
+						'aria-label': `群 ${grp.id} ${label} QQ 号`, 'aria-invalid': invalid, value: drafts[key] || '', onChange: e => update(e.target.value) }),
+					h('button', { key: 'add', type: 'submit', style: S.btn, disabled: busy || !validId(value),
+						'aria-label': `群 ${grp.id} 加入${label}` }, '添加'),
+					invalid && h('span', { key: 'invalid', role: 'alert', className: 'qq-notice' }, '请输入有效的数字 QQ 号'),
+				])
+			}
+
 			return h('div', null, [
-				// ═══ 群聊管理：每群一张卡片（屏蔽 / 白名单 / 黑名单 / 允许主动接话）═══
 				h('div', { key: 'gmanage' }, [
-					h('div', { style: S.title, key: 'gt' }, '群聊管理'),
-					h('div', { style: S.row, key: 'add' }, [
-						h('input', { key: 'gid', style: S.input, placeholder: '群号', value: gid, onChange: (e) => setGid(e.target.value) }),
-						h('button', { key: 'include', style: S.btn, disabled: busy, onClick: () => gid && run(`纳入管理 ${gid}`, () => call('group', { kind: 'allowlist', op: 'ensure', group_id: gid })), title: '把这个群纳入管理：加进白名单后「群聊」页会出现它的卡片，方便逐群设置' }, '纳入管理'),
-						h('button', { key: 'ignore', style: S.btn, disabled: busy, onClick: () => gid && run(`屏蔽 ${gid}`, () => call('group', { kind: 'ignore', op: 'add', group_id: gid })), title: '整群屏蔽：@ 和唤醒词都不理（在卡片里取消屏蔽即可恢复）' }, '直接屏蔽'),
+					h('div', { style: S.row, key: 'title' }, [
+						h('h3', { key: 'heading', style: { marginRight: 'auto' } }, '群聊管理'),
+						h('input', { key: 'filter', type: 'search', style: { ...S.input, width: 162 }, value: filter,
+							placeholder: '按群名或群号筛选', 'aria-label': '筛选群聊', onChange: e => search(e.target.value) }),
+						h('span', { key: 'count', style: S.msg, role: 'status' }, term ? `${matches.length} / ${gl.length} 群` : `共 ${gl.length} 群`),
 					]),
-					h('div', { style: { ...S.msg, marginBlock: 8 }, key: 'hint' }, '黑名单优先于白名单，阻止成员直接唤醒机器人，跳过本地入站留档。群历史与引用仍可提供上下文。免 @ 唤醒词由所有群共用。'),
-					gl.length === 0
-						? h('div', { style: S.msg, key: 'none' }, '（还没有纳入管理的群）')
-						: gl.map((grp) => h('div', {
+					h('form', { style: S.row, key: 'add', onSubmit: e => { e.preventDefault(); manage(false) } }, [
+						h('input', { key: 'gid', style: S.input, placeholder: '群号', inputMode: 'numeric', 'aria-label': '群号', disabled: busy,
+							'aria-invalid': !!id && !validId(id), value: gid, onChange: e => setGid(e.target.value) }),
+						h('button', { key: 'include', type: 'submit', style: S.btn, disabled: busy || !validId(id), title: '添加群卡片，保留现有权限' }, '纳入管理'),
+						h('button', { key: 'ignore', type: 'button', style: S.btn, disabled: busy || !validId(id), onClick: () => manage(true),
+							title: '忽略本群的全部消息，可在群卡片取消屏蔽' }, '直接屏蔽'),
+						id && !validId(id) && h('span', { key: 'invalid', role: 'alert', className: 'qq-notice' }, '请输入有效的数字群号'),
+					]),
+					h('div', { style: { ...S.msg, marginBlock: 8 }, key: 'hint' }, '白名单留空不限制唤醒，填写后仅名单成员和主人可唤醒。黑名单优先，成员不能直接唤醒，消息不写入本地留档，群历史与引用仍可见。'),
+					!matches.length
+						? h('div', { style: S.msg, key: 'none' }, term ? '没有匹配的群，请更换群名或群号。' : '输入群号即可添加群卡片。')
+						: matches.slice(0, limit).map((grp) => h('div', {
 							key: `g${grp.id}`,
 							style: { borderTop: line, paddingBlock: 14, marginBottom: 8 },
 						}, [
@@ -965,47 +1019,20 @@ window.__ModuleLoader__.load({
 								grp.ignored ? h('span', { key: 'ig', style: S.badge(false) }, '已屏蔽') : null,
 								grp.runtimeIgnored ? h('span', { key: 'rt', style: S.badge(false), title: '运行时屏蔽（只在内核内存里，不写配置）' }, '运行时屏蔽') : null,
 							]),
-							// 操作行：恒定一行、右对齐；勾选框与文字包在同一个 <label> 里 —— 换行也拆不开，点文字也能勾
 							h('div', { style: S.cardCtl, key: 'ctl' }, [
-								h('button', {
-									key: 'rst', style: grp.hasLine ? S.btn : Object.assign({}, S.btn, S.btnOff), disabled: busy || !grp.hasLine,
-									title: grp.hasLine ? '重置本群对话：清掉该群的会话映射并把旧会话归档（下一条消息开新会话）' : '该群当前没有会话记录（暂不可用）',
-									onClick: () => run(`重置本群 ${grp.id}`, () => call('action', { id: 'reset-session', chat: 'group:' + grp.id })),
+								toggle(grp, 'ignore', '屏蔽本群', grp.ignored, '忽略本群的全部消息'),
+								toggle(grp, 'spont', '允许主动接话', grp.spont, '在「主动接话」设置频率和风格'),
+								toggle(grp, 'welcome', '允许入群欢迎', welcomeAll || grp.welcome,
+									welcomeAll ? '请先在「入群欢迎」移除 *，再逐群设置' : '有新成员入群时发送欢迎消息', welcomeAll),
+								h('button', { key: 'rst', type: 'button', style: S.btn, disabled: busy || !grp.hasLine,
+									title: grp.hasLine ? '归档当前会话，下一条消息开启新会话' : '该群还没有会话',
+									onClick: () => props.setConfirmBox({ title: '重置本群对话？',
+										lines: [`群 ${grp.name || ''}（${grp.id}）`, '当前会话将归档，下一条消息开启新会话。'],
+										okLabel: '确认重置', onOk: () => run('重置本群对话', () => call('action', { id: 'reset-session', chat: 'group:' + grp.id })) }),
 								}, '重置本群对话'),
-								h('label', {
-									key: 'tg', style: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', cursor: busy ? 'default' : 'pointer' },
-								}, [
-									h('input', {
-										key: 'c', type: 'checkbox', checked: !!grp.ignored, disabled: busy, style: { margin: 0 },
-										onChange: () => run(`${grp.ignored ? '放行' : '屏蔽'} ${grp.id}`, () => call('group', { kind: 'ignore', op: grp.ignored ? 'remove' : 'add', group_id: grp.id })),
-									}),
-									h('span', { key: 't' }, '屏蔽本群'),
-								]),
-								h('label', {
-									key: 'sp', style: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', cursor: busy ? 'default' : 'pointer' },
-									title: '开了以后：群里没人叫它，它也可能偶尔接一句（频率 / 冷场 / 风格在「主动接话」页调）',
-								}, [
-									h('input', {
-										key: 'c', type: 'checkbox', checked: !!grp.spont, disabled: busy, style: { margin: 0 },
-										onChange: () => run(`${grp.spont ? '关掉' : '打开'} ${grp.id} 的主动接话`, () => call('group', { kind: 'spont', op: grp.spont ? 'remove' : 'add', group_id: grp.id })),
-									}),
-									h('span', { key: 't' }, '允许主动接话'),
-								]),
-								// 入群欢迎（2026-10-19）：群范围在这里勾；文案/图片/测试在「入群欢迎」页
-								h('label', {
-									key: 'wc', style: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', cursor: busy ? 'default' : 'pointer' },
-									title: '开了以后：这个群有人入群时自动发欢迎（文案 / 图片 / 测试在「入群欢迎」页）',
-								}, [
-									h('input', {
-										key: 'c', type: 'checkbox', checked: welcomeAll ? true : !!grp.welcome, disabled: busy || welcomeAll, style: { margin: 0 },
-										title: welcomeAll ? '当前欢迎群 = *（所有未被屏蔽群）：要逐群开关，先去「入群欢迎」页把群列表里的 * 去掉' : '',
-										onChange: () => run(`${grp.welcome ? '关掉' : '打开'} ${grp.id} 的入群欢迎`, () => call('group', { kind: 'welcome', op: grp.welcome ? 'remove' : 'add', group_id: grp.id })),
-									}),
-									h('span', { key: 't' }, '允许入群欢迎'),
-								]),
 							]),
 							status.preset?.mode === 'byType' && h(GroupCompression, {
-								key: 'compress-' + status.preset.rulesRevision, grp, preset: status.preset, run, call, busy,
+								key: 'compress-' + status.preset.rulesRevision, grp, preset: status.preset, run, call, busy, drafts: compressionDrafts,
 							}),
 							status.preset?.mode === 'unified' && h('div', { key: 'uniform', style: S.msg }, '上下文压缩使用统一设置，可在「QQ 专用预设」开启分类。'),
 							grp.behavior ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 214px), 1fr))', gap: '2px 22px', marginBlock: 10 }, key: 'behavior' }, [
@@ -1019,26 +1046,11 @@ window.__ModuleLoader__.load({
 								behaviorSelect(grp, 'sticker', '表情包发送'),
 								behaviorSelect(grp, 'image', '生图'),
 							]) : null,
-							h('div', { style: S.row, key: 'al' }, [
-								h('span', { key: 'l', style: S.flabel, title: '留空＝群里谁叫都理；填了人＝只有名单里的人叫得动' }, grp.allowlist.length ? '白名单（只有他们能叫）' : '白名单（空＝谁都能叫）'),
-								...grp.allowlist.map((qq) => h('span', { style: S.chip, key: 'qq' + qq }, [
-									qq,
-									h('span', { key: 'x', style: { cursor: 'pointer' }, onClick: () => !busy && run(`移出白名单 ${qq}`, () => call('group', { kind: 'allowlist', op: 'remove', group_id: grp.id, value: qq })) }, '×'),
-								])),
-								h('input', { key: 'input', style: S.input, placeholder: 'QQ 号', value: qqIn[grp.id] || '', onChange: (e) => setQqIn(Object.assign({}, qqIn, { [grp.id]: e.target.value })) }),
-								h('button', { key: 'add', style: S.btn, disabled: busy, onClick: () => qqIn[grp.id] && run(`加白名单 ${qqIn[grp.id]}`, () => call('group', { kind: 'allowlist', op: 'add', group_id: grp.id, value: qqIn[grp.id] })), title: '加白名单：只有名单里的人叫它才理（留空 = 谁叫都理）' }, '加'),
-							]),
-							// 黑名单（2026-10-07 主人定）：这些人发的消息**不回、不入站**，且优先于白名单
-							h('div', { style: S.row, key: 'bl' }, [
-								h('span', { key: 'l', style: S.flabel, title: '这些人发的消息机器人不回、也不进留档（优先于白名单）' }, (grp.blocklist || []).length ? `黑名单（${(grp.blocklist || []).length} 人：不回不入站）` : '黑名单（空＝没人被屏蔽）'),
-								...((grp.blocklist || []).map((qq) => h('span', { style: S.chip, key: 'bqq' + qq }, [
-									qq,
-									h('span', { key: 'x', style: { cursor: 'pointer' }, onClick: () => !busy && run(`移出黑名单 ${qq}`, () => call('group', { kind: 'blocklist', op: 'remove', group_id: grp.id, value: qq })) }, '×'),
-								]))),
-								h('input', { key: 'input', style: S.input, placeholder: 'QQ 号', value: blIn[grp.id] || '', onChange: (e) => setBlIn(Object.assign({}, blIn, { [grp.id]: e.target.value })) }),
-								h('button', { key: 'add', style: S.btn, disabled: busy, onClick: () => blIn[grp.id] && run(`加黑名单 ${blIn[grp.id]}`, () => call('group', { kind: 'blocklist', op: 'add', group_id: grp.id, value: blIn[grp.id] })), title: '防止互相唤醒。跳过直接入站和本地留档，群历史和引用仍可见。' }, '加'),
-							]),
+							memberList(grp, 'allowlist', '白名单'),
+							memberList(grp, 'blocklist', '黑名单'),
 						])),
+					limit < matches.length && h('button', { key: 'more', style: S.btn, type: 'button',
+						onClick: () => setLimit(n => n + 6) }, `显示更多群聊（还有 ${matches.length - limit} 个）`),
 				]),
 			])
 		}
@@ -1377,8 +1389,10 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		function GroupCompression({ grp, preset, run, call, busy }) {
-			const [draft, setDraft] = react.useState(grp.compaction)
+		function GroupCompression({ grp, preset, run, call, busy, drafts }) {
+			// 筛选会暂时卸载卡片，同一版规则下保留尚未保存的编辑。
+			const [draft, setValue] = react.useState(() => drafts.has(grp.id) ? drafts.get(grp.id) : grp.compaction)
+			const setDraft = value => { drafts.set(grp.id, value); setValue(value) }
 			const dirty = JSON.stringify(grp.compaction) !== JSON.stringify(draft)
 			const save = () => run('保存本群压缩策略', () => call('preset', { op: 'target', chatKey: 'group:' + grp.id,
 				value: draft, rulesRevision: preset.rulesRevision }))
@@ -1991,6 +2005,22 @@ window.__ModuleLoader__.load({
 		}
 
 		// ═══════════ 外壳：页内标签页（设置导航只占一格）+ 共享状态 ═══════════
+		function ConsoleDialog({ title, wide, busy, close, children }) {
+			const ref = react.useRef(null)
+			react.useLayoutEffect(() => {
+				const dialog = ref.current
+				dialog.showModal()
+				return () => dialog.close()
+			}, [])
+			return h('dialog', {
+				ref, className: 'qq-dialog', 'aria-label': title, style: { width: wide ? 760 : 460 },
+				onCancel: e => { e.preventDefault(); if (!busy) close() },
+				onClick: e => { if (e.target === e.currentTarget && !busy) close() },
+			}, h('div', { style: { padding: '16px 18px' } }, [
+				h('h3', { key: 'title', style: S.title }, title), children,
+			]))
+		}
+
 		function ConsoleShell(props) {
 			const { ctx, standalone = false } = props
 			const { useState, useEffect, useCallback } = react
@@ -2014,6 +2044,7 @@ window.__ModuleLoader__.load({
 			const root = react.useRef(null)
 			const backTo = react.useRef('')
 			const [loadError, setLoadError] = useState('')
+			const [pollError, setPollError] = useState('')
 			const refreshing = react.useRef(false)
 			useEffect(() => {
 				const sync = () => setSidebarEntryVisible(readSidebarEntry())
@@ -2071,8 +2102,7 @@ window.__ModuleLoader__.load({
 			const refresh = useCallback(async (initial = false) => {
 				const epoch = ++refreshEpoch.current
 				refreshing.current = true
-				setLoadError('')
-				if (initial) { schemaVersion.current = null; setSchema(null); setStatus(null) }
+				if (initial) { schemaVersion.current = null; setSchema(null); setStatus(null); setLoadError('') }
 				try {
 					// 首屏单独交付先到的部分，保存后的刷新仍成对替换。
 					const load = async (name, show) => {
@@ -2083,6 +2113,7 @@ window.__ModuleLoader__.load({
 					const [st, s] = await Promise.all([load('status', setStatus), load('schema', setSchema)])
 					if (epoch !== refreshEpoch.current) return
 					schemaVersion.current = { config: s.revision ?? st.meta?.configRevision, voice: s.voiceRevision }
+					setLoadError(''); setPollError('')
 					if (!initial) { setSchema(s); setStatus(st) }
 					if (st.checksPending) {
 						try {
@@ -2095,6 +2126,7 @@ window.__ModuleLoader__.load({
 					}
 				} catch (e) {
 					if (epoch !== refreshEpoch.current) return
+					if (schemaVersion.current) schemaVersion.current.retry = true
 					setLoadError(e.message || '无法读取控制台')
 				} finally {
 					if (epoch === refreshEpoch.current) refreshing.current = false
@@ -2109,19 +2141,28 @@ window.__ModuleLoader__.load({
 					if (inflight || refreshing.current || !schemaVersion.current || document.visibilityState === 'hidden') return
 					inflight = true
 					const epoch = refreshEpoch.current
+					let panel = 'status'
 					try {
 						const st = await readPanel('status')
 						if (disposed || epoch !== refreshEpoch.current) return
 						setStatus(st)
-						if ((st.meta?.configRevision != null && st.meta.configRevision !== schemaVersion.current.config)
+						// 重连后宿主版本号可能从头计数，即使与旧值相同也要重新读取设置。
+						if (schemaVersion.current.retry || (st.meta?.configRevision != null && st.meta.configRevision !== schemaVersion.current.config)
 							|| st.meta?.voiceRevision !== schemaVersion.current.voice) {
+							panel = 'schema'
 							const s = await readPanel('schema')
 							if (!disposed && epoch === refreshEpoch.current) {
 								setSchema(s)
 								schemaVersion.current = { config: s.revision ?? st.meta.configRevision, voice: s.voiceRevision }
 							}
 						}
-					} catch { /* 下一轮再试 */ } finally { inflight = false }
+						if (!disposed && epoch === refreshEpoch.current) { setLoadError(''); setPollError('') }
+					} catch {
+						if (!disposed && epoch === refreshEpoch.current) {
+							schemaVersion.current.retry = true
+							setLoadError(''); setPollError(panel)
+						}
+					} finally { inflight = false }
 				}, 5000)
 				return () => { disposed = true; refreshEpoch.current++; clearInterval(t) }
 			}, [refresh, readPanel])
@@ -2163,7 +2204,7 @@ window.__ModuleLoader__.load({
 				try {
 					const r = await fn()
 					if (r && r.ok === false) throw new Error(r.error || r.message || '操作未完成')
-					if (field && r?.ok !== true) throw new Error('未收到保存确认，请刷新核对')
+					if (r?.ok !== true) throw new Error('未收到保存确认，请刷新核对')
 					// 内核返回的 message 优先显示（例如危险操作的二次确认提示 / 自检的失败清单）
 					// 2026-10-11：**保留多行**（自检失败会把失败用例逐行列出来），消息行已开 pre-wrap
 					const detail = r && typeof r.message === 'string' && r.message.trim()
@@ -2190,7 +2231,8 @@ window.__ModuleLoader__.load({
 				backTo.current = document.activeElement?.getAttribute?.('aria-label') || ''
 				go(TABS.find(t => t.group === control.group), control)
 			}
-			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError,
+			const stale = pollError === 'status' || Boolean(loadError && status && schema)
+			const api = { ctx, call, refresh, run, busy, setBusy, schema, status, stale, msg, setMsg, setConfirmBox, setReportBox, tip, setTip, navigate, destination, fieldError, setFieldError,
 				openContext: () => go(TABS.find(t => t.id === 'qq-context')),
 				openProfiles: () => go(TABS.find(t => t.id === 'profiles')),
 				openPreset: () => go(TABS.find(t => t.id === 'qq-preset')) }
@@ -2250,96 +2292,50 @@ window.__ModuleLoader__.load({
 					h('span', { key: 'text' }, msg),
 					h('button', { key: 'close', className: 'qq-plain', title: '关闭提示', 'aria-label': '关闭提示', onClick: () => setMsg('') }, icon('X')),
 				]),
-				loadError && h('div', { key: 'failed', className: 'qq-feedback', role: 'alert', 'data-error': true }, [
-					h('span', { key: 'error' }, `读取失败：${loadError}`),
+				(loadError || pollError) && h('div', { key: 'failed', className: 'qq-feedback', role: 'alert', 'data-error': true }, [
+					h('span', { key: 'error' }, loadError ? `读取失败：${loadError}`
+						: pollError === 'status' ? '状态刷新失败，当前显示上次数据，将自动重试。' : '设置未能同步，当前显示上次设置，将自动重试。'),
 					h('button', { key: 'retry', type: 'button', className: 'qq-plain', disabled: busy,
 						onClick: () => refresh(!schema || !status) }, [icon('RotateCcw', 14), '重试']),
 				]),
 				body,
 
-				// ═══ 诊断报告弹窗（一键诊断：摘要 + 报告路径 + 正文 + 复制）═══
-				reportBox ? h('div', {
-					key: 'report',
-					style: {
-						position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 9999,
-						display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12,
-					},
-					onClick: () => { if (!busy) setReportBox(null) },
-				}, [
-					h('div', {
-						key: 'box',
+				reportBox && h(ConsoleDialog, { key: 'report', title: '诊断完成', wide: true, busy, close: () => setReportBox(null) }, [
+					h('div', { key: 's', style: { fontSize: 13, marginBottom: 6, lineHeight: 1.5 } },
+						(reportBox.summary && reportBox.summary.text) || '检查完成'),
+					h('div', { key: 'p', style: { ...S.msg, userSelect: 'all', marginBottom: 8 } },
+						reportBox.reportPath || '报告未写入磁盘，可复制下方正文。'),
+					h('textarea', {
+						key: 'ta', 'aria-label': '诊断报告正文', readOnly: true,
+						'data-qq-report': '1',
+						value: String(reportBox.report || ''),
+						spellCheck: false,
 						style: {
-							background: '#fff', color: '#111', borderRadius: 12, padding: '16px 18px',
-							maxWidth: 760, width: '100%', boxShadow: '0 12px 40px rgba(0,0,0,.35)', border: '1px solid #d0d5dd',
+							width: '100%', height: 240, maxHeight: 240, overflow: 'auto',
+							fontFamily: 'ui-monospace, Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.5,
+							padding: '8px 10px', borderRadius: 8, border: '1px solid #d0d5dd',
+							background: 'transparent', color: 'inherit', boxSizing: 'border-box', resize: 'vertical',
 						},
-						onClick: (e) => e.stopPropagation(),
-					}, [
-						h('div', { key: 't', style: S.title }, '诊断完成'),
-						h('div', { key: 's', style: { fontSize: 13, marginBottom: 6, lineHeight: 1.5 } },
-							(reportBox.summary && reportBox.summary.text) || '检查完成'),
-						h('div', { key: 'p', style: { fontSize: 12, marginBottom: 8, lineHeight: 1.6, wordBreak: 'break-all' } }, [
-							h('span', { key: 'l', style: { opacity: .7 } }, '报告位置：'),
-							h('span', {
-								key: 'v',
-								style: { fontFamily: 'ui-monospace, Menlo, Consolas, monospace', userSelect: 'all' },
-							}, reportBox.reportPath || '（报告落盘失败，可复制下面正文）'),
-						]),
-						h('textarea', {
-							key: 'ta',
-							readOnly: true,
-							'data-qq-report': '1',
-							value: String(reportBox.report || ''),
-							spellCheck: false,
-							style: {
-								width: '100%', height: 240, maxHeight: 240, overflow: 'auto',
-								fontFamily: 'ui-monospace, Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.5,
-								padding: '8px 10px', borderRadius: 8, border: '1px solid #d0d5dd',
-								background: 'transparent', color: 'inherit', boxSizing: 'border-box', resize: 'vertical',
-							},
-						}),
-						h('div', { key: 'hint', style: Object.assign({}, S.msg, { marginTop: 6, lineHeight: 1.5 }) },
-							'已脱敏（不含 token/API Key/完整 QQ 号）；可以把报告路径贴给 DSH 本体，让它按报告修复（说『按这份报告修复 dsh-onebot-qq』即可）。'),
-						h('div', { key: 'b', style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12, flexWrap: 'wrap' } }, [
-							h('button', {
-								key: 'copy', style: S.btn, disabled: busy,
-								onClick: () => copyToClipboard(reportBox.report, '报告正文'),
-							}, '复制报告'),
-							h('button', {
-								key: 'fix', style: S.btn, disabled: busy,
-								onClick: () => copyToClipboard(reportBox.fixPrompt, '修复提示词'),
-							}, '复制给 DSH 的修复提示词'),
-							h('button', { key: 'close', style: S.btn, disabled: busy, onClick: () => setReportBox(null) }, '关闭'),
-						]),
+					}),
+					h('p', { key: 'hint', style: S.msg }, '报告已脱敏，分享前请核对内容。可将修复提示词交给 DSH。'),
+					h('div', { key: 'buttons', style: { ...S.row, justifyContent: 'flex-end' } }, [
+						h('button', { key: 'copy', style: S.btn, disabled: busy,
+							onClick: () => copyToClipboard(reportBox.report, '报告正文') }, '复制报告'),
+						h('button', { key: 'fix', style: S.btn, disabled: busy,
+							onClick: () => copyToClipboard(reportBox.fixPrompt, '修复提示词') }, '复制给 DSH 的修复提示词'),
+						h('button', { key: 'close', style: S.btn, disabled: busy, onClick: () => setReportBox(null) }, '关闭'),
 					]),
-				]) : null,
-
-				// ═══ 二次确认弹窗（危险操作；跨标签页共用）═══
-				confirmBox ? h('div', {
-					key: 'confirm', style: {
-						position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 9999,
-						display: 'flex', alignItems: 'center', justifyContent: 'center',
-					},
-					onClick: () => { if (!busy) setConfirmBox(null) },
-				}, [
-					h('div', {
-						key: 'box', style: {
-							background: '#fff', color: '#111', borderRadius: 12, padding: '16px 18px',
-							maxWidth: 460, boxShadow: '0 12px 40px rgba(0,0,0,.35)', border: '1px solid #d0d5dd',
-						},
-						onClick: (e) => e.stopPropagation(),
-					}, [
-						h('div', { key: 't', style: { fontWeight: 700, marginBottom: 8, fontSize: 15 } }, confirmBox.title),
-						...confirmBox.lines.map((l, i) => h('div', { key: 'l' + i, style: { fontSize: 13, opacity: .85, marginBottom: 4 } }, l)),
-						h('div', { key: 'b', style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 } }, [
-							h('button', { key: 'c', style: S.btn, disabled: busy, onClick: () => setConfirmBox(null) }, '取消'),
-							h('button', {
-								key: 'ok', disabled: busy,
-								style: Object.assign({}, S.btn, { background: '#b3261e', color: '#fff', border: '1px solid #b3261e', fontWeight: 600 }),
-								onClick: () => { const f = confirmBox.onOk; setConfirmBox(null); f() },
-							}, confirmBox.okLabel || '确认'),
-						]),
+				]),
+				confirmBox && h(ConsoleDialog, { key: 'confirm', title: confirmBox.title, busy, close: () => setConfirmBox(null) }, [
+					...confirmBox.lines.map((line, key) => h('div', { key, style: S.msg }, line)),
+					h('div', { key: 'buttons', style: { ...S.row, justifyContent: 'flex-end', marginTop: 14 } }, [
+						h('button', { key: 'cancel', style: S.btn, disabled: busy, onClick: () => setConfirmBox(null) }, '取消'),
+						h('button', { key: 'ok', disabled: busy,
+							style: { ...S.btn, background: '#b3261e', color: '#fff', fontWeight: 600 },
+							onClick: () => { setConfirmBox(null); confirmBox.onOk() },
+						}, confirmBox.okLabel || '确认'),
 					]),
-				]) : null,
+				]),
 			])
 		}
 

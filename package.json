@@ -1,6 +1,6 @@
 {
   "name": "dsh-onebot-qq",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "description": "DSH OneBot v11 QQ bot plugin — in-process microkernel + pluggable sub-plugins, install-and-go on Linux / Windows / macOS",
   "type": "module",
   "main": "./index.js",
@@ -53,7 +53,7 @@
     "check:docs": "node scripts/check-doc-links.mjs",
     "check:config-docs": "node scripts/check-config-docs.mjs",
     "check:pack": "node scripts/check-pack.mjs",
-    "check": "node scripts/check-syntax.mjs && node scripts/check-no-secrets.mjs && node scripts/check-no-secrets.mjs --with-tests && node scripts/check-doc-links.mjs && node scripts/check-config-docs.mjs && node scripts/check-pack.mjs",
+    "check": "node scripts/check-syntax.mjs && node scripts/check-no-secrets.mjs --with-tests && node scripts/check-doc-links.mjs && node scripts/check-config-docs.mjs && node scripts/check-pack.mjs",
     "verify": "node scripts/test.mjs && npm run check",
     "prepack": "node scripts/check-no-secrets.mjs && node scripts/check-pack.mjs",
     "check:secrets:all": "node scripts/check-no-secrets.mjs --with-tests"

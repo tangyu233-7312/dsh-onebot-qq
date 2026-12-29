@@ -3,6 +3,25 @@ import assert from 'node:assert/strict'
 import { makeShellReact, loadClient, renderClientPage, findElement, textOfNode, countInputs, bootSchema } from './client-fixture.mjs'
 import { defaultRules } from '../kernel/compaction-rules.js'
 
+test('群聊筛选能定位末尾的群，保留名单输入，非法号码不能提交', async t => {
+  const groupList = Array.from({ length: 20 }, (_, i) => ({ id: String(20001 + i), name: '测试群' + i }))
+  const view = renderClientPage({ tab: 'group:群聊', schema: await bootSchema(t), status: { groupList } })
+  const control = label => findElement(view.tree, e => e.props?.['aria-label'] === label)
+  const change = (label, value) => { control(label).props.onChange({ target: { value } }); view.rerender() }
+  const field = '群 20020 白名单 QQ 号'
+  assert.equal(control(field), null)
+  change('筛选群聊', '测试群19')
+  change(field, '1e3')
+  assert.ok(control('群 20020 加入白名单').props.disabled)
+  change(field, '30001')
+  change('筛选群聊', '20001')
+  assert.equal(control(field), null)
+  change('筛选群聊', '20020')
+  assert.equal(control(field).props.value, '30001')
+  assert.equal(control('群 20020 加入白名单').props.disabled, false)
+  assert.deepEqual(view.requests, [])
+})
+
 test('配置方案只提交所选分组与名称，内置方案只读，差异按面板单位显示，一键切换带页面版本', async () => {
   const data = { revision: 'revision-a', total: 3, groups: [['主动接话', 2], ['记忆', 1]], canUndo: true,
     items: [{ id: 'author', name: '作者自用', builtin: true, count: 2, changed: 1 },
