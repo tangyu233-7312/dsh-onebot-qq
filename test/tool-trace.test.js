@@ -8,7 +8,7 @@ const watch = 'mcp__qq__watch_read'
 const names = [send, watch, 'web_search', 'mcp__qq__report_watched']
 const secret = '不应回显的内容'
 
-async function start(t, toolPolicy = {}, hasProjection = true) {
+async function start(t, toolPolicy = {}, hasProjection = true, earlyUser = false) {
   const { kernel, ctx, dispose } = await bootKernel({ config: { toolPolicy, pacing: { merge: { enabled: false }, reply: { enabled: false } } } })
   t.after(dispose)
   await emitRaw(kernel, privateEvent({ text: secret }))
@@ -25,11 +25,177 @@ async function start(t, toolPolicy = {}, hasProjection = true) {
   }
   ctx._agentPresets.composedPreset = () => 'qq-chat'
   emit('turn/start', { turn: 1 })
+  if (earlyUser) emit('user/message', { source: { kind: 'user' } })
   const hook = ctx._listeners.get('system-prompt/assemble')[0]
   await hook({}, { agent, scope: agent, toolStep: { agent, declarations: header.tools } }, async () => ({ sections: [] }))
   emit('step/start', { turn: 1, step: 1 })
   read(request)
   return { kernel, ctx, emit, read, call, result, agent, session, snapshot: () => kernel.replyTrace.snapshot()[0].toolUse }
+}
+
+function replyDetails(status) {
+  const view = renderClientPage({ tab: 'overview', schema: { controls: [] }, status })
+  for (const title of ['最近回复诊断', '#' + status.recentReplies[0].id]) {
+    const panel = findElement(view.tree, e => e.type === 'details' && textOfNode(e.props.children[0]).includes(title))
+    panel.props.onToggle({ currentTarget: { open: true } })
+    view.rerender()
+  }
+  return textOfNode(view.tree)
+}
+
+// 通过真实工具定义执行，分别模拟执行层及会话回执。旧宿主可能不返回收尾确认。
+async function sendStep(h, step, final, opts = {}) {
+  if (step > 1) h.emit('step/start', { turn: 1, step })
+  const id = 'private-send-' + step
+  const args = { target: 'private:' + ADMIN_QQ, text: secret, ...(final !== undefined && { final }), ...opts.args }
+  const calls = [{ type: 'tool-call', name: send, id }]
+  if (opts.parallel) calls.push({ type: 'tool-call', name: watch, id: 'parallel' })
+  h.emit('assistant/message', { step, message: { content: calls } })
+  h.call(send, id, 100 * step)
+  let requested = 0
+  const exec = { agent: h.agent, callId: id, name: send, arguments: args,
+    concludeTurn() { requested++ }, ...opts.exec }
+  const reply = await h.ctx.dispatchTool(send, args, exec)
+  assert.equal(reply.ok, true)
+  h.ctx.emit('tools/result', exec, { isError: false, value: reply, concludesTurn: opts.confirm ?? !!requested })
+  if (!opts.noReceipt) h.emit('tool/result', { step, message: {
+    toolCallId: id, isError: false, ...opts.message,
+  } }, 100 * step + 10)
+  h.emit('step/end', { step })
+  return requested
+}
+
+test('轮中关闭连续收尾时保留已合规的末次发送，后续不请求收尾', async t => {
+  const h = await start(t)
+  await sendStep(h, 1, false)
+  await sendStep(h, 2, false)
+  const saved = await h.kernel.handleAdminRpc('set', { key: 'toolPolicy.privateSeries', value: false })
+  assert.equal(saved.ok, true)
+  assert.equal(await sendStep(h, 3, true), 0)
+  h.emit('turn/end', { reason: { kind: 'completed' } }, 330)
+  const { privateSeriesStats } = await h.kernel.handleAdminRpc('status')
+  assert.equal(privateSeriesStats.sent, 1)
+  assert.equal(privateSeriesStats.requested, 0)
+  const { seriesEnd } = h.snapshot()
+  assert.equal(seriesEnd.step, 2)
+  assert.equal(seriesEnd.after, 'tools')
+})
+
+for (const [label, choices, policy, expected] of [
+  ['省略后答完', [undefined, true], {}, 1],
+  ['明确继续再答完', [false, true], {}, 1],
+  ['三条只计末次', [false, undefined, true], {}, 1],
+  ['明细滚动不影响判断', [...Array(13).fill(false), true], {}, 1],
+  ['省略不停轮', [false, undefined], {}, 0],
+  ['仍要行动', [false, false], {}, 0],
+  ['总开关关闭', [false, true], { privateFinal: false }, 0],
+  ['子开关关闭', [undefined, true], { privateSeries: false }, 0],
+  ['子开关不影响单发', [true], { privateSeries: false }, 1],
+  ['诊断关闭仍可停轮', [false, true], { diagnostics: false }, 1],
+]) test('普通私聊连续发送 · ' + label, async t => {
+  const h = await start(t, policy)
+  let requested = 0
+  for (const [i, final] of choices.entries()) {
+    assert.equal(requested, 0)
+    requested += await sendStep(h, i + 1, final)
+  }
+  assert.equal(requested, expected)
+  const last = choices.length
+  const interim = h.snapshot()
+  if (!requested) {
+    h.emit('step/start', { step: last + 1 })
+    h.emit('assistant/message', { message: { content: [{ type: 'text', text: secret }] } })
+  }
+  h.emit('turn/end', { reason: { kind: 'completed' } }, 100 * last + 15)
+  h.emit('turn/end', { reason: { kind: 'completed' } }, 100 * last + 30)
+  const status = await h.kernel.handleAdminRpc('status')
+  const { privateEndStats: first, privateSeriesStats: series } = status
+  if (policy.diagnostics === false) {
+    assert.equal(series, undefined)
+    assert.equal(h.snapshot(), undefined)
+    return
+  }
+  assert.equal(first.sent, 1)
+  assert.equal(first.requested, Number(last === 1))
+  assert.equal(first.confirmed, Number(last === 1))
+  assert.equal(first.ended, Number(last === 1))
+  assert.equal(series.sent, Number(last > 1 && policy.privateFinal !== false && policy.privateSeries !== false))
+  if (last > 1 && policy.privateSeries === false) assert.equal(h.snapshot().seriesEnd.gate, 'series_off')
+  if (!series.sent) return
+  assert.equal(first.tools, 1)
+  assert.equal(first[choices[0] === false ? 'more' : 'missing'], 1)
+  assert.equal(interim.seriesEnd.after, undefined)
+  const use = h.snapshot()
+  assert.deepEqual(series, { sent: 1, done: expected, requested: expected, confirmed: expected, ended: expected, input: 0 })
+  assert.equal(use.seriesEnd.step, last)
+  assert.equal(use.seriesEnd.after, requested ? 'ended' : 'text')
+  assert.equal(use.seriesEnd.ms, 5)
+  assert.equal(use.privateEnd.after, 'tools')
+  assert.doesNotMatch(JSON.stringify([use, series]), /private-send-|private:|不应回显的内容/)
+  if (choices[0] === undefined && requested) {
+    assert.match(replyDetails(status), /后续发送收尾.*符合条件 1 轮.*当步结束 1.*私聊首发.*final 未填.*后续发送收尾.*第 2 步.*final=true.*当步结束/)
+  }
+})
+
+for (const mode of ['错配回执', '宿主失败', '无回执', '未知回执', '多工具', '嵌套', '带表情', '跨聊', '参数类型',
+  '网页先输入', '网页后输入', 'QQ待处理', '中间查资料', '首条曾声明完成', '发送失败']) {
+  test('异常前序不能靠之后的连续发送重新取得收尾资格 · ' + mode, async t => {
+    const h = await start(t, {}, true, mode === '网页先输入')
+    const opts = {
+      错配回执: { message: { toolCallId: 'other' } }, 宿主失败: { message: { isError: true } },
+      无回执: { noReceipt: true }, 未知回执: { message: { isError: undefined } }, 多工具: { parallel: true },
+      嵌套: { exec: { parent: {} } }, 带表情: { args: { sticker: '开心' } }, 跨聊: { args: { target: 'group:20001' } },
+      参数类型: { args: { final: 'true' } }, 首条曾声明完成: { args: { final: true }, confirm: false },
+    }[mode] || {}
+    if (mode === '参数类型') {
+      await assert.rejects(sendStep(h, 1, false, opts), /final.*boolean/)
+      h.emit('tool/result', { step: 1, message: { toolCallId: 'private-send-1', isError: true } })
+    } else if (mode === '发送失败') {
+      const original = h.kernel.onebot.sendMessage
+      h.kernel.onebot.sendMessage = async () => null
+      await assert.rejects(sendStep(h, 1, false), /确认|消息ID/)
+      h.kernel.onebot.sendMessage = original
+    } else assert.equal(await sendStep(h, 1, false, opts), Number(mode === '首条曾声明完成'))
+    if (mode === '网页后输入') h.emit('user/message', { source: { kind: 'user' } })
+    if (mode === 'QQ待处理') await emitRaw(h.kernel, privateEvent({ messageId: 8022, text: '补充' }))
+    let step = 2
+    if (mode === '中间查资料') {
+      h.emit('step/start', { step })
+      h.emit('assistant/message', { step, message: { content: [{ type: 'tool-call', name: watch, id: 'check' }] } })
+      h.call(watch, 'check', 180)
+      h.result(watch, 'check', 200, { items: [] })
+      h.emit('step/end', { step: step++ })
+    }
+    assert.equal(await sendStep(h, step, false), 0)
+    assert.equal(await sendStep(h, step + 1, true), 0)
+    h.emit('turn/end', { reason: { kind: 'completed' } })
+    assert.equal(h.kernel.replyTrace.toolTrace.seriesSummary().sent, 0)
+  })
+}
+
+for (const mode of ['确认后插话', '无确认', '异常终止', '宿主拒绝', '仅运行时上下文']) {
+  test('连续发送的宿主确认与实际停轮分开记录 · ' + mode, async t => {
+    const h = await start(t)
+    await sendStep(h, 1, false)
+    const refused = mode === '宿主拒绝'
+    const confirmed = !refused && mode !== '无确认'
+    if (mode === '仅运行时上下文') h.emit('user/message', { source: { kind: 'runtime-context' } })
+    await sendStep(h, 2, true, { confirm: confirmed,
+      exec: refused ? { concludeTurn() { throw Error('unsupported') } } : {} })
+    if (mode === '确认后插话') {
+      await emitRaw(h.kernel, privateEvent({ messageId: 7002, text: '下一条' }))
+      h.emit('step/start', { step: 3 })
+      h.read(h.ctx._prompts.at(-1))
+    }
+    const error = mode === '异常终止'
+    h.emit('turn/end', { reason: { kind: error ? 'error' : 'completed' } }, 300)
+    const stats = h.kernel.replyTrace.toolTrace.seriesSummary()
+    assert.equal(stats.sent, Number(!error))
+    assert.equal(stats.requested, Number(!error && !refused))
+    assert.equal(stats.confirmed, Number(!error && confirmed))
+    assert.equal(stats.ended, Number(mode === '仅运行时上下文'))
+    assert.equal(stats.input, Number(mode === '确认后插话'))
+  })
 }
 
 test('最近回复按实际步骤和调用 ID 展示并行搜索、视频、失败及插话，不保存参数、内容和敏感标识', async t => {
@@ -73,13 +239,7 @@ test('最近回复按实际步骤和调用 ID 展示并行搜索、视频、失�
   assert.equal(use.recent[1].calls[1].status, 'restricted')
   assert.equal(use.recent[1].calls[2].undeclared, true)
   assert.doesNotMatch(JSON.stringify(use), /secret|987654|不应回显的内容/)
-  const view = renderClientPage({ tab: 'overview', schema: { controls: [] }, status: { recentReplies } })
-  for (const label of ['最近回复诊断', '#' + recentReplies[0].id]) {
-    const block = findElement(view.tree, e => e.type === 'details' && textOfNode(e.props.children[0]).includes(label))
-    block.props.onToggle({ currentTarget: { open: true } })
-    view.rerender()
-  }
-  assert.match(textOfNode(view.tree), /本轮工具使用.*实际渠道未知.*combo:兜底.*声明 4.*目录 3.*web_search.*无匹配结果.*仅请求文字.*返回图片 1 张.*失败/)
+  assert.match(replyDetails({ recentReplies }), /本轮工具使用.*实际渠道未知.*combo:兜底.*声明 4.*目录 3.*web_search.*无匹配结果.*仅请求文字.*返回图片 1 张.*失败/)
 })
 
 test('诊断不回显地址、路径或凭据形态的模型与工具名', async t => {

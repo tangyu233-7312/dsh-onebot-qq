@@ -29,7 +29,8 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
   //    这正是引用引错人的根因。
   const CHECK_MS = 5 * 60000
   const turnSessionTimers = new Map()
-  const runningSessions = new Set()
+  // 复用在途回合表。资格不依赖工具诊断或近期明细，随 turn/end 一并释放。
+  const runningSessions = new Map()
   // 五分钟仅作失联检查。会话映射、活跃标记和引用锚由同一个收尾函数一起释放。
   function watch(key, misses = 0) {
     clearTimeout(turnSessionTimers.get(key))
@@ -45,43 +46,71 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
     timer.unref?.()
     turnSessionTimers.set(key, timer)
   }
+  // 允许首步门禁读人设，之后每步只能独立发送一条。前一条必须同时有 QQ 确认
+  // 和匹配的宿主成功回执。任何异常都使本轮失去资格，不中断实际工具执行。
+  function observeSequence(flow, turn, type, data) {
+    if (!flow || flow.phase === 'blocked') return
+    if (flow.turn != null && data.turn != null && data.turn !== flow.turn) return
+    if (type === 'step/start') {
+      if (flow.phase !== 'ready' || (data.step != null && data.step !== flow.step + 1)) flow.phase = 'blocked'
+      return
+    }
+    if (type === 'assistant/message') {
+      const parts = data.message?.content
+      const calls = Array.isArray(parts) ? parts.filter(p => p?.type === 'tool-call') : []
+      const sole = calls.length === 1 ? calls[0] : null
+      if (flow.phase !== 'ready' || !sole?.id || (data.step != null && data.step !== flow.step + 1)) {
+        flow.phase = 'blocked'
+        return
+      }
+      flow.id = sole.id
+      flow.step++
+      if (sole.name === prefix + 'send_message') flow.phase = 'send'
+      else if (flow.step === 1 && turn._personaHinted && sole.name === prefix + 'read_persona') flow.phase = 'persona'
+      else flow.phase = 'blocked'
+      return
+    }
+    if (type === 'tool/call') {
+      if (!flow.id || data.callId !== flow.id || (data.step != null && data.step !== flow.step)
+        || data.name !== prefix + (flow.phase === 'persona' ? 'read_persona' : 'send_message')) flow.phase = 'blocked'
+      return
+    }
+    if (type === 'tool/result') {
+      const msg = data.message
+      const ok = flow.id && msg?.toolCallId === flow.id && msg.isError === false
+        && (data.step == null || data.step === flow.step)
+      if (ok && flow.phase === 'receipt') {
+        flow.hasSent = true
+        flow.phase = 'ready'
+      } else if (ok && flow.phase === 'persona' && turn.personaReadKinds?.has('md') === true) {
+        flow.phase = 'ready'
+      } else flow.phase = 'blocked'
+      flow.id = undefined
+    }
+  }
+
   function noteEvent(sessionId, event, session) {
     if (!PROGRESS_EVENTS.has(event.type) && event.type !== 'request/header') return
     const key = String(sessionId)
     toolTrace.observe(key, event, session)
     if (event.type === 'request/header') return
     if (turnSessionTimers.has(key)) watch(key)
-    if (event.type !== 'assistant/message' && event.type !== 'tool/result') return
     const turn = kernel.turnBySession.get(key)
     if (!turn || turn._finished) return
-    const message = event.data?.message
-    if (event.type === 'tool/result') {
-      // 首步仅按门禁读正文时，确认对应工具成功，才允许下一步声明完成。
-      if (turn._initialReadId) {
-        turn._readConfirmed = turn._initialReadId === message?.toolCallId && message.isError === false
-          && turn.personaReadKinds?.has('md') === true
-        delete turn._initialReadId
-      }
-      return
-    }
-    replyTrace.mark(turn._traceIds, 'modelOutput')
+    if (event.type === 'assistant/message') replyTrace.mark(turn._traceIds, 'modelOutput')
     if (turn.wakeKind !== 'private' || turn._steered || turn.awakeEpoch || turn.alarmId) return
-    const calls = Array.isArray(message?.content) ? message.content.filter(part => part?.type === 'tool-call') : []
-    const sole = calls.length === 1 ? calls[0] : null
-    const first = turn._singleSendId === undefined
-    delete turn._initialReadId
-    if (first && turn._personaHinted && sole?.name === prefix + 'read_persona') turn._initialReadId = sole.id
-    turn._singleSendId = (first || turn._readConfirmed) && sole?.name === prefix + 'send_message' ? (sole.id ?? null) : null
-    delete turn._readConfirmed
+    observeSequence(runningSessions.get(key), turn, event.type, event.data || {})
   }
 
-  function privateEndGate(turn, exec, sid) {
-    if (getRuntime?.()?.toolPolicy?.privateFinal === false) return 'disabled'
-    if (turn._steered || turn.arrivedDuringTurn || kernel.pendingTurns.get(sid)?.length) return 'input'
+  function privateEndGate(turn, exec, sid, flow) {
+    const policy = getRuntime?.()?.toolPolicy
+    if (policy?.privateFinal === false) return 'disabled'
+    if (flow?.foreignInput || turn._steered || turn.arrivedDuringTurn || kernel.pendingTurns.get(sid)?.length) return 'input'
     if (turn._finished || turn._submissionFailed || kernel.turnBySession.get(sid) !== turn
       || kernel.scopedSessions.has(sid) || kernel.awake?.isActive(sid) || exec?.signal?.aborted) return 'inactive'
-    if (!turn._singleSendId || turn._singleSendId !== exec?.callId || exec.parent
+    if (flow?.phase !== 'send' || flow.id !== exec?.callId || exec.parent
       || (exec.rootCallId && exec.rootCallId !== exec.callId)) return 'sequence'
+    if (flow.hasSent && policy?.privateSeries === false) return 'series_off'
     return typeof exec.concludeTurn === 'function' ? 'eligible' : 'unsupported'
   }
 
@@ -89,12 +118,17 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
   function concludePrivateReply(turn, exec, final, blocked) {
     if (turn.wakeKind !== 'private' || turn.isGroup || turn.awakeEpoch || turn.alarmId) return
     const sid = String(turn.sessionId)
-    const gate = blocked || privateEndGate(turn, exec, sid)
-    toolTrace.privateReply(sid, exec?.callId, final, gate)
+    const flow = runningSessions.get(sid)
+    const gate = blocked || privateEndGate(turn, exec, sid, flow)
+    // 前序省略或 false 只表示允许继续。true 一旦提出，不得在同一轮重新取得资格。
+    if (flow && kernel.turnBySession.get(sid) === turn) {
+      flow.phase = gate === 'eligible' && (final === undefined || final === false) ? 'receipt' : 'blocked'
+    }
+    toolTrace.privateReply(sid, exec?.callId, final, gate, flow?.hasSent)
     if (final === true && gate === 'eligible') {
       try {
         exec.concludeTurn()
-        toolTrace.requestedEnd(sid)
+        toolTrace.requestedEnd(sid, exec.callId)
       } catch { log.warn('[收尾] 宿主未接受提前结束，按普通回合继续') }
     }
   }
@@ -138,7 +172,7 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
     for (const [sid, q] of kernel.pendingTurns) {
       for (const t of q) if (!pendingExpired(sid, t, now)) pending++
     }
-    return { running: new Set([...runningSessions, ...kernel.turnBySession.keys()]).size, pending }
+    return { running: new Set([...runningSessions.keys(), ...kernel.turnBySession.keys()]).size, pending }
   }
   /**
    * 这条线上有没有"已提交、还没开始"的回合。
@@ -186,7 +220,7 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
     const key = String(sessionId || '')
     // The first claimed batch can contain steers before a queued input.
     // Bind attribution only when the durable user/message event names its request.
-    runningSessions.add(key)
+    runningSessions.set(key, { turn: event?.data?.turn, phase: 'ready', step: 0, hasSent: false })
     toolTrace.start(key, event?.data?.turn, prefix)
     watch(key)
   }
@@ -220,7 +254,11 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
     const input = requestId && kernel.pendingTurns.get(sessionId)?.find((t) => t.requestId === requestId)
     if (!input) {
       // 同一宿主会话也可能由网页插话。只标记真实用户输入，不绑定 QQ 身份或运行时上下文。
-      if (kind === 'user') toolTrace.consumed(sessionId)
+      if (kind === 'user') {
+        const flow = runningSessions.get(sessionId)
+        if (flow) flow.foreignInput = true
+        toolTrace.consumed(sessionId)
+      }
       return
     }
     removePendingTurn(sessionId, input)

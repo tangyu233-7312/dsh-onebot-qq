@@ -323,6 +323,7 @@ test('忙时候选接话插入当前回合；拒绝发送不覆盖之前明确�
   const b = h.ctx._prompts[1]; assert.equal(b.mode, 'steer')
   consumed(h, b)
   assert.match(b.content[0].text, /其他明确唤醒的问题仍须处理/)
+  assert.match(b.content[0].text, /沿用可靠依据，必要时先复核/)
   assert.equal(h.sent.length, 1)
   end(h, a)
 })
@@ -448,6 +449,7 @@ test('私聊等待热改后，改口和图文按人合并，命令及忙时插�
   const text = req.content[0].text
   assert.match(text, /通知原定周五[\s\S]*614[\s\S]*改成周六/)
   assert.equal(text.match(/"final":true/g)?.length, 1)
+  assert.equal(text.match(/关键事实缺依据，先查再答/g)?.length, 1)
   assert.doesNotMatch(text, /另一人的问题|\/help/)
   assert.ok(req.content.some(part => part.text?.includes('QQ 消息 ID 611')))
   start(h, req)
@@ -1100,7 +1102,7 @@ test('面板默认值是 60 秒，范围 0~600', async () => {
   assert.equal(f.scale, undefined, '不能再留 scale:1000 —— 子插件项不做换算，留着只会误导')
 })
 
-test('提前收尾只适用于普通私聊明确完成的单次发送，多工具及等待中的插话均可继续', async t => {
+test('普通私聊首发的收尾资格，多工具及等待中的插话仍可继续', async t => {
   const h = await boot(t)
   const target = 'private:' + ADMIN_QQ
   const name = 'mcp__qq__send_message'

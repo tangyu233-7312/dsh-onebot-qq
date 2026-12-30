@@ -19,7 +19,7 @@
  *     "plugins": { "<id>": false },            // 子插件总开关
  *     "pluginConfig": { "<id>": { ... } },     // 子插件配置（与各自 configSchema 对齐）
  *     "pacing": { reply: {...}, merge: {...} },
- *     "toolPolicy": { enabled, initiative, followThrough, privateFinal, diagnostics },
+ *     "toolPolicy": { enabled, initiative, followThrough, privateFinal, privateSeries, diagnostics },
  *     "credentials": { gptImage: { baseUrl, apiKey, model } },
  *     "compat": { imageRoots: [] }
  *   }
@@ -39,7 +39,7 @@ const { prompts: _prompts, ...replyConfig } = REPLY_DEFAULTS
 export const CONFIG_VERSION = 2
 export const SUBMISSION_FAILURE_TEXT = '这条消息没能正常处理，请稍后再试。'
 export const TOOL_POLICY_DEFAULTS = Object.freeze({
-  enabled: true, initiative: 'natural', followThrough: true, privateFinal: true, diagnostics: true,
+  enabled: true, initiative: 'natural', followThrough: true, privateFinal: true, privateSeries: true, diagnostics: true,
 })
 export const TOOL_INITIATIVES = Object.freeze({ cautious: '谨慎', natural: '自然主动', curious: '积极探索' })
 

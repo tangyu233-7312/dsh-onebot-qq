@@ -154,11 +154,16 @@ export const CORE_CONTROLS = [
   },
   {
     key: 'toolPolicy.privateFinal', group: '工具使用', type: 'bool', label: '私聊提前收尾', default: TOOL_POLICY_DEFAULTS.privateFinal,
-    hint: '普通私聊中模型明确表示已答完，单条文字发送得到确认且没有新输入时，允许省去后续推理。群聊和插话沿用正常流程。',
+    hint: '普通私聊答完或等对方回复时，模型明确标记完成、文字确认送达且没有新输入，才可请求提前结束。关闭后，首条和后续发送都不申请提前收尾。',
+  },
+  {
+    key: 'toolPolicy.privateSeries', group: '工具使用', type: 'bool', label: '连续文字发送后允许收尾',
+    parentKey: 'toolPolicy.privateFinal', default: TOOL_POLICY_DEFAULTS.privateSeries,
+    hint: '开启「私聊提前收尾」时生效。同一轮内逐次发送到当前私聊，每步只发一条普通文字且均确认成功，最后一次明确完成才可申请。自动拆条、并行发送或穿插其他工具时不申请。',
   },
   {
     key: 'toolPolicy.diagnostics', group: '工具使用', type: 'bool', label: '工具使用诊断', default: TOOL_POLICY_DEFAULTS.diagnostics,
-    hint: '「总览 → 最近回复诊断」显示有限工具明细和私聊收尾计数。只用内存，重启清零，无正文或参数。关闭后暂停诊断，不影响原有回复统计。',
+    hint: '「总览 → 最近回复诊断」显示近期工具明细，按轮分别统计私聊首发与后续发送的收尾情况。仅存内存，重启清零，不记录正文或参数。关闭不影响收尾和原有回复统计。',
   },
 
   // ── 主动接话：没人叫也偶尔接一句（高级项默认折叠）─────────────

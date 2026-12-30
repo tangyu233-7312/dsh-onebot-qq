@@ -711,7 +711,7 @@ export async function apply(ctx, bundleConfig = {}) {
   kernel.toolDefs.set('send_message', {
     pluginId: 'kernel',
     description:
-      '向 QQ 群或私聊发送文字，内部正文不会送达。可以先查证再回答，也可以先接话再继续办事。'
+      '向 QQ 群或私聊发送文字，内部正文不会送达。可以先接话，需查证的结论等结果再发。'
       + 'target 用会话开头提示里的 [QQ会话 <target>] 原样传入（**只有主人的私聊**例外：可以填别的群 group:<群号> 去串门）；'
       + '引用默认不用你管（内核按回复期间群里插话数自动决定）；'
       + '只在想引用更早的另一条时才传 reply_to（传 0 = 明确不要挂）；内容会被网关强制脱敏并限长。'
@@ -720,7 +720,7 @@ export async function apply(ctx, bundleConfig = {}) {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
       reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
-      final: { type: 'boolean', description: '普通私聊请填。答完或问完等回复用 true，还要查资料、办事或补发用 false。其他场景省略。' },
+      final: { type: 'boolean', description: '普通私聊每条都填。答完或问完等回复用 true，还要查资料、办事或补发用 false。其他场景省略。' },
       sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
     },
     async execute(args = {}, exec) {

@@ -133,9 +133,9 @@ test('普通私聊只在允许时提示一次答完，兼容旧默认且不覆�
     toolPolicy, promptText: (id, vars) => renderText(promptTextValue({ promptTexts: { tail } }, id), vars),
   })
   const normal = render({ default: previous })
-  assert.match(normal, /说事实先看依据，缺了就查.*send_message.*答完或等对方回复填 "final":true.*自己还要行动填 "final":false/)
+  assert.match(normal, /关键事实缺依据，先查再答.*send_message.*答完或等对方回复填 "final":true.*自己还要行动填 "final":false/)
   assert.equal(normal, render({}))
-  assert.doesNotMatch(render({}, { enabled: false }), /缺了就查|\{check\}/)
+  assert.doesNotMatch(render({}, { enabled: false }), /关键事实缺依据|\{check\}/)
   assert.doesNotMatch(render({}, { privateFinal: false }), /"final":true/)
   assert.doesNotMatch(render({}, {}, 'steer'), /"final":true/)
   assert.match(render({ private: '私聊收尾' }), /私聊收尾/)

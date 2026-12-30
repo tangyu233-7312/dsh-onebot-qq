@@ -143,6 +143,7 @@ function coreEntries() {
   return CORE_CONTROLS.map((c) => ({
     kind: 'core',
     key: c.key,
+    parentKey: c.parentKey,
     promptId: c.promptId,
     // info 是纯说明块：不映射任何配置路径，读写都被挡（见 readValue/writeValue）
     configPath: c.type === 'info' ? null : String(c.key).split('.'),
@@ -457,7 +458,7 @@ const SECTION_OF = {
   看自己: '看自己',
   记忆: '存储与整理',
   主动接话: '主动接话',
-  工具使用: '', // 单页五项直接展示，无需再展开一层同名折叠块。
+  工具使用: '', // 单页直接展示，无需再展开一层同名折叠块。
   文件与图片: '文件与图片',
   生图: '生图',
   表情包: '表情包',
@@ -592,6 +593,7 @@ function controlView(entry, rawConfig, kernel) {
     if (!String(entry.key).startsWith(`${entry.plugin}.`)) view.mapped = true
   }
   if (entry.secret) view.secret = true
+  if (entry.parentKey) view.parentKey = entry.parentKey
   if (entry.restartRequired) view.restartRequired = true
   const initial = resetValue(entry)
   if (initial !== undefined && view.value !== initial) view.resetValue = initial

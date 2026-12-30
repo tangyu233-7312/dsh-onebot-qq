@@ -65,13 +65,15 @@ test('候选接话：保留说话人并允许内部不发，明确唤醒仍须�
   const t = buildPromptText(ev({ sender: { qq: 10002, name: '甲' }, text: '那这个呢', wake: { kind: 'followup' } }))
   assert.match(t, /甲\(QQ:10002\)/)
   assert.match(t, /候选接话/)
+  assert.match(t, /若确实在追问或接话，沿用可靠依据，必要时先复核，再用 send_message 回复/)
+  assert.doesNotMatch(t, /关键事实缺依据/)
   assert.match(t, /\[不发\] 原因/)
   assert.match(t, /其他明确唤醒的问题仍须处理/)
 })
 
 test('普通回话（非合成轮）：收尾提醒用工具发消息并避免编造对方信息', () => {
   const t = buildPromptText(ev({ wake: { kind: 'at' }, text: '在吗' }))
-  assert.match(t, /说事实先看依据，缺了就查.*send_message.*正文对方收不到.*别编造对方的信息/)
+  assert.match(t, /关键事实缺依据，先查再答.*send_message.*正文对方收不到.*别编造对方的信息/)
   assert.equal(t.includes('发到群里必须调'), false)
   assert.equal(t.includes('想说话就调'), false)
 })

@@ -90,7 +90,7 @@ test('工具使用策略兼容旧配置，单项热改只保存对应键，错�
   } })
   const disk = () => JSON.parse(fs.readFileSync(configPath, 'utf8'))
   const set = (key, value) => kernel.handleAdminRpc('set', { key: 'toolPolicy.' + key, value })
-  const initial = { enabled: true, initiative: 'natural', followThrough: true, privateFinal: true, diagnostics: true }
+  const initial = { enabled: true, initiative: 'natural', followThrough: true, privateFinal: true, privateSeries: true, diagnostics: true }
   const { controls } = kernel.adminSchema()
   const tail = controls.find(c => c.key === 'promptTexts.tail.default')
   assert.notEqual(tail.value, previous)
@@ -100,12 +100,14 @@ test('工具使用策略兼容旧配置，单项热改只保存对应键，错�
   assert.deepEqual(Object.fromEntries(rows.map(c => [c.key.split('.')[1], c.value])), initial)
   assert.deepEqual(kernel.runtime.toolPolicy, initial)
   assert.equal(disk().toolPolicy, undefined)
-  for (const [key, value] of [['initiative', 'unknown'], ['diagnostics', 'false']]) {
+  for (const [key, value] of [['initiative', 'unknown'], ['privateSeries', 'false'], ['diagnostics', 'false']]) {
     assert.equal((await set(key, value)).ok, false)
     assert.equal(disk().toolPolicy, undefined)
   }
   const edited = {}
-  for (const [key, value] of Object.entries({ initiative: 'curious', enabled: false, followThrough: false, privateFinal: false, diagnostics: false })) {
+  for (const [key, value] of Object.entries({
+    initiative: 'curious', enabled: false, followThrough: false, privateSeries: false, privateFinal: false, diagnostics: false,
+  })) {
     assert.equal((await set(key, value)).ok, true)
     edited[key] = value
     assert.deepEqual(disk().toolPolicy, edited)

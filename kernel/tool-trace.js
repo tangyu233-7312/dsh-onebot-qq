@@ -6,19 +6,37 @@ const MAX_CALLS_PER_STEP = 10
 const FIELDS = ['sent', 'eligible', 'missing', 'more', 'done', 'requested', 'confirmed', 'ended',
   'input', 'tools', 'text', 'other', 'textMs', 'timed']
 const INDEX = Object.fromEntries(FIELDS.map((k, i) => [k, i]))
+const SERIES_FIELDS = ['sent', 'done', 'requested', 'confirmed', 'ended', 'input']
+const SERIES = Object.fromEntries(SERIES_FIELDS.map((k, i) => [k, i]))
 
-function finishPrivate(state, totals, time) {
+function classify(end, observed, view, step, time) {
+  if (Number.isSafeInteger(time) && time >= observed.receiptAt) end.ms = time - observed.receiptAt
+  end.after = observed.input ? 'input' : observed.tools ? 'tools' : observed.text ? 'text'
+    : view.concludedAt === end.step && step.n === end.step ? 'ended' : 'other'
+}
+
+function finishPrivate(state, totals, seriesTotals, time) {
   const { view, step } = state
   const end = view.privateEnd
   if (!end || view.end !== 'completed') return
-  if (Number.isSafeInteger(time) && time >= state.receiptAt) end.ms = time - state.receiptAt
-  end.after = state.input ? 'input' : state.tools ? 'tools' : state.text ? 'text'
-    : view.concludedAt === end.step && step.n === end.step ? 'ended' : 'other'
+  classify(end, state, view, step, time)
+  const last = view.seriesEnd
+  if (last) {
+    classify(last, state.series, view, step, time)
+    if (last.gate === 'eligible') {
+      seriesTotals[SERIES.sent]++
+      if (last.choice === 'done') seriesTotals[SERIES.done]++
+      if (last.requested) seriesTotals[SERIES.requested]++
+      if (last.confirmed) seriesTotals[SERIES.confirmed]++
+      if (last.after === 'ended') seriesTotals[SERIES.ended]++
+      if (last.after === 'input') seriesTotals[SERIES.input]++
+    }
+  }
   totals[INDEX.sent]++
   if (end.gate !== 'eligible') return
   totals[INDEX.eligible]++
   totals[INDEX[end.choice]]++
-  if (view.requestedEnd) totals[INDEX.requested]++
+  if (view.requestedAt === end.step) totals[INDEX.requested]++
   if (view.concludedAt === end.step) totals[INDEX.confirmed]++
   totals[INDEX[end.after]]++
   if (end.after === 'text' && end.ms != null) {
@@ -75,6 +93,7 @@ function newStep(state, n) {
 function recordCall(state, data, at) {
   const { view, step, prefix } = state
   if (view.privateEnd) state.tools = true
+  if (state.series) state.series.tools = true
   const name = data.name
   view.calls++
   if (name !== prefix + 'read_persona' && name !== prefix + 'send_message') view.extra++
@@ -104,8 +123,14 @@ function recordResult(state, data, at) {
   if (call.name?.startsWith(state.prefix) && VIDEO.has(call.name.slice(state.prefix.length)) && Array.isArray(msg?.content)) {
     call.images = msg.content.filter(part => part?.type === 'image').length
   }
-  if (state.view.requestedEnd && call.status === 'ok' && entry.concludes) state.view.concludedAt = state.step.n
-  if (entry.reply && call.status === 'ok' && !state.view.privateEnd) {
+  if (!entry.reply || call.status !== 'ok') return
+  const confirmed = entry.requested === true && entry.concludes === true
+  if (confirmed) state.view.concludedAt = state.step.n
+  if (entry.series) {
+    // 每轮只保留最后一次合规的连续发送。它与首发有各自的回执时刻和后续行为。
+    state.series = { receiptAt: at }
+    state.view.seriesEnd = { ...entry.reply, requested: entry.requested === true, confirmed }
+  } else if (!state.view.privateEnd) {
     state.receiptAt = at
     state.view.privateEnd = entry.reply
   }
@@ -135,6 +160,7 @@ function annotate(entry, name, result) {
 export function createToolTrace(recent, getRuntime) {
   const active = new Map()
   const totals = new Float64Array(FIELDS.length)
+  const seriesTotals = new Float64Array(SERIES_FIELDS.length)
   const linked = new WeakMap()
   const enabled = () => getRuntime?.()?.toolPolicy?.diagnostics !== false
   const current = key => {
@@ -150,6 +176,7 @@ export function createToolTrace(recent, getRuntime) {
     const state = current(key)
     if (!state) return
     if (state.view.privateEnd) state.input = true
+    if (state.series) state.series.input = true
     for (const id of ids || []) {
       const row = recent.get(id)
       if (row) linked.set(row, { view: state.view, fromStep: state.step?.n ?? 1 })
@@ -179,7 +206,10 @@ export function createToolTrace(recent, getRuntime) {
     if (type === 'assistant/message') {
       state.step.model = modelOf(data.message?.source) ?? state.step.model
       const parts = data.message?.content
-      if (state.view.privateEnd && Array.isArray(parts) && parts.some(p => p?.type === 'text' && p.text?.length)) state.text = true
+      if (state.view.privateEnd && Array.isArray(parts) && parts.some(p => p?.type === 'text' && p.text?.length)) {
+        state.text = true
+        if (state.series) state.series.text = true
+      }
     } else if (type === 'llm/retry') state.view.retries++
     else if (type === 'tool/call') recordCall(state, data, at)
     else if (type === 'tool/result') recordResult(state, data, at)
@@ -201,33 +231,47 @@ export function createToolTrace(recent, getRuntime) {
     }
     catch { /* 外部工具的非标准回执不影响执行 */ }
   }
-  function privateReply(key, callId, final, gate) {
+  function privateReply(key, callId, final, gate, series) {
     const state = current(key)
     const entry = state?.pending.get(callId)
-    if (!entry || state.view.privateEnd) return
+    if (!entry || entry.reply) return
+    if (series) {
+      // 关闭原因只供明细展示。轮中关掉子项，不能覆盖之前已确认的合规候选。
+      const showDisabled = gate === 'series_off' && !state.view.seriesEnd
+      if (!state.view.privateEnd || (gate !== 'eligible' && !showDisabled)) return
+      entry.series = true
+    } else if (state.view.privateEnd) return
     entry.reply = { step: state.step.n, gate, choice: final === true ? 'done' : final === false ? 'more' : 'missing' }
   }
-  function requestedEnd(key) {
+  function requestedEnd(key, callId) {
     const state = current(key)
-    if (state) state.view.requestedEnd = true
+    const entry = state?.pending.get(callId)
+    if (!entry?.reply) return
+    entry.requested = true
+    state.view.requestedAt = entry.reply.step
   }
   function finish(key, reason, time) {
     const state = current(key)
     if (!state) return
     settle(state)
     state.view.end = END_REASONS.has(reason) ? reason : 'unknown'
-    finishPrivate(state, totals, time)
+    finishPrivate(state, totals, seriesTotals, time)
     active.delete(key)
   }
   function summary() {
     if (enabled()) return Object.fromEntries(FIELDS.map((key, i) => [key, totals[i]]))
   }
+  function seriesSummary() {
+    if (enabled()) return Object.fromEntries(SERIES_FIELDS.map((key, i) => [key, seriesTotals[i]]))
+  }
   function snapshot(row) {
     const link = linked.get(row)
     if (!link || !enabled()) return
     const { view, fromStep } = link
-    return { toolUse: { ...view, fromStep, ...(view.privateEnd && { privateEnd: { ...view.privateEnd } }),
+    return { toolUse: { ...view, fromStep, ...(view.requestedAt && { requestedEnd: true }),
+      ...(view.privateEnd && { privateEnd: { ...view.privateEnd } }),
+      ...(view.seriesEnd && { seriesEnd: { ...view.seriesEnd } }),
       recent: view.recent.map(step => ({ ...step, calls: step.calls.map(call => ({ ...call })) })) } }
   }
-  return { start, consumed, catalog, observe, toolResult, privateReply, requestedEnd, finish, summary, snapshot, clear: () => active.clear() }
+  return { start, consumed, catalog, observe, toolResult, privateReply, requestedEnd, finish, summary, seriesSummary, snapshot, clear: () => active.clear() }
 }

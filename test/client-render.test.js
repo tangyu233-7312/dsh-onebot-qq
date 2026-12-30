@@ -298,9 +298,17 @@ test('控制台按用途导航，搜索可直接定位原有表单', async t => 
   assert.match(textOfNode(tree), /1 项匹配/)
   assert.match(textOfNode(tree), /合批最长等待/)
   assert.equal(countInputs(tree), 1)
+  schema.controls.find(c => c.key === 'toolPolicy.privateFinal').value = false
+  const series = schema.controls.find(c => c.key === 'toolPolicy.privateSeries')
+  Object.assign(series, { value: false, resetValue: true })
+  search.props.onChange({ target: { value: series.label } })
+  const results = rendered.rerender()
+  for (const label of [series.label, '恢复默认：' + series.label]) {
+    assert.equal(findElement(results, n => n.props?.['aria-label'] === label).props.disabled, true)
+  }
 })
 
-test('聊天页可选工具使用倾向，跳转后展开当前文案并可恢复默认', async t => {
+test('工具使用页保留私聊收尾的从属设置，可预览并恢复当前档位的提示词', async t => {
   const schema = await bootSchema(t)
   const prompt = schema.controls.find(c => c.key === 'promptTexts.tools.natural')
   assert.ok(prompt)
@@ -308,7 +316,15 @@ test('聊天页可选工具使用倾向，跳转后展开当前文案并可恢�
   const view = renderClientPage({ tab: 'group:工具使用', schema })
   const nav = findElement(view.renderShell(), n => n.type === 'nav' && n.props['aria-label'] === '聊天设置')
   assert.match(textOfNode(nav), /工具使用/)
-  assert.equal(countInputs(view.tree), 5)
+  const privateFinal = schema.controls.find(c => c.key === 'toolPolicy.privateFinal')
+  const series = () => findElement(view.tree, n => n.props?.['aria-label'] === '连续文字发送后允许收尾').props
+  assert.match(textOfNode(view.tree), /私聊提前收尾.*连续文字发送后允许收尾.*工具使用诊断/)
+  assert.equal(series().disabled, false)
+  privateFinal.value = false
+  view.rerender()
+  assert.equal(series().disabled, true)
+  assert.equal(series().checked, true)
+  assert.match(textOfNode(view.tree), /开启「私聊提前收尾」后生效/)
   const select = findElement(view.tree, n => n.type === 'select')
   assert.equal(select.props.value, 'natural')
   assert.match(textOfNode(select), /谨慎.*自然主动.*积极探索/)
@@ -316,7 +332,9 @@ test('聊天页可选工具使用倾向，跳转后展开当前文案并可恢�
   assert.match(preview(), /测试文案/)
   const enabled = schema.controls.find(c => c.key === 'toolPolicy.enabled')
   enabled.value = false
+  privateFinal.value = true
   view.rerender()
+  assert.equal(series().disabled, false)
   assert.doesNotMatch(preview(), /测试文案/)
   assert.ok(preview().includes(schema.controls.find(c => c.key === 'promptTexts.tools.followThrough').value))
   findElement(view.tree, n => n.type === 'button' && textOfNode(n).includes('编辑工具使用提示词')).props.onClick()
