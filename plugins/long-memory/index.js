@@ -501,7 +501,7 @@ export default {
     // 默认开：只有显式关掉（false）才不注册。热改开关要重启插件才生效 —— 控制台提示里写明。
     if (cfgOf().toolRecall !== false) {
       bot.registerTool('recall_memory', {
-        description: '只查询当前聊天。带关键词查询可能返回历史，history 为 true 的记录不可当作近况或待办。',
+        description: '回忆当前聊天中的偏好、经历和约定。按话题查询可能返回旧记忆，history 为 true 时不可当作近况或待办。',
         parameters: {
           query: { type: 'string', description: '想找什么（可省，省了就按最近被想起的排）' },
           limit: { type: 'number', description: '最多几条（默认 5）' },
@@ -512,7 +512,7 @@ export default {
           const turn = bot.currentTurn?.()
           const scope = String(turn?.chatKey || '')
           if (!scope) return { ok: false, reason: '拿不到当前会话（请重试一次）' }
-          if (!scopeAllowed(scope)) return { ok: false, count: 0, items: [], reason: '这个会话不在「存储范围」里' }
+          if (!scopeAllowed(scope)) return { ok: false, count: 0, items: [], code: 'out_of_scope', reason: '这个会话不在「存储范围」里' }
           const limit = num(a.limit, 5, 1, 20)
           const query = String(a.query || '').trim()
           if (!query && turn.wakeKind === 'proactive') return { ok: true, count: 0, items: [], note: '主动开口时请提供具体话题' }

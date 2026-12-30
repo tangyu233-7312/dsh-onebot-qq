@@ -21,6 +21,7 @@ test('观看及查历史的原生工具回执带图片，关闭画面与附件�
   const get = h.ctx.get.bind(h.ctx)
   h.ctx.get = name => name === 'attachments' ? {
     async saveImages(inputs) {
+      if (refuse === 'partial') return inputs.map((_, i) => i ? null : { attachmentId: 'incomplete' })
       if (refuse) throw new Error('测试图片限额')
       saved.push(...inputs)
       return inputs.map((im, i) => ({ attachmentId: 'fixture-image-' + i, mediaType: im.mediaType,
@@ -46,22 +47,41 @@ test('观看及查历史的原生工具回执带图片，关闭画面与附件�
   const historyContent = read.output.render({}, recalled)
   assert.equal(historyContent.filter(p => p.type === 'image').length, 2, '历史图片同样必须经过原生渲染')
   assert.match(historyContent[0].text, /测试字幕/)
+  assert.doesNotMatch(historyContent[0].text, /fixture-image-|framesDir|video-wander|video-output-session/)
+  assert.equal(JSON.parse(historyContent[0].text).visualStatus, 'available')
   const textOnly = await read.execute({ bvid: args.url, frames: '0' }, exec)
   assert.equal(read.output.render({}, textOnly).some(p => p.type === 'image'), false)
+  assert.equal(textOnly.visualStatus, 'not_requested')
+  assert.equal(textOnly.items[0].recordedFrames, 2)
+  assert.match(textOnly.note, /未.*核验.*省略 frames/)
 
   refuse = true
   const failed = await now.execute(args, exec)
   const failure = now.output.render(args, failed)
   assert.equal(failure.some(p => p.type === 'image'), false)
   assert.match(failure[0].text, /画面未送达/)
+  assert.equal(JSON.parse(failure[0].text).visualStatus, 'unavailable')
+  assert.doesNotMatch(failure[0].text, /测试图片限额/)
   assert.doesNotMatch(failure[0].text, /画面已经给你了/)
   assert.match(failure[0].text, /测试字幕/)
   assert.equal(failure[0].text.includes(bytes.toString('base64')), false)
 
+  refuse = 'partial'
+  const partial = await read.execute({ bvid: args.url }, exec)
+  assert.equal(partial.visualStatus, 'unavailable', '附件数量相同但引用缺失，不能宣称画面已返回')
+  assert.equal(read.output.render({}, partial).some(p => p.type === 'image'), false)
   refuse = false
   const latest = await read.execute({ bvid: args.url }, exec)
+  for (const file of latest.items[0].frames) fs.truncateSync(file.path)
+  const unreadable = await read.execute({ bvid: args.url }, exec)
+  assert.equal(unreadable.visualStatus, 'unavailable')
+  assert.match(unreadable.items[0].frameNote, /读取失败/)
   for (const file of latest.items[0].frames) fs.unlinkSync(file.path)
+  const unchecked = await read.execute({ bvid: args.url, frames: 'false' }, exec)
+  assert.equal(unchecked.visualStatus, 'not_requested')
+  assert.equal(unchecked.items[0].recordedFrames, 2, '文字查询只报告档案留存数，文件是否仍可读要看实际图片回执')
   const missing = await read.execute({ bvid: args.url }, exec)
+  assert.equal(missing.visualStatus, 'unavailable')
   assert.equal(read.output.render({}, missing).some(p => p.type === 'image'), false)
   assert.match(JSON.stringify(missing), /未找到当次保存画面/)
 })

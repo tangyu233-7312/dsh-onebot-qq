@@ -26,6 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { defaultConfig } from '../kernel/config-store.js'
+import { promptTextValue } from '../kernel/prompt-texts.js'
 import { enabledIds, parseGroupMap, validId } from '../kernel/group-behavior.js'
 import { CORE_CONTROLS, ACTIONS } from './controls.js'
 
@@ -142,6 +143,7 @@ function coreEntries() {
   return CORE_CONTROLS.map((c) => ({
     kind: 'core',
     key: c.key,
+    promptId: c.promptId,
     // info 是纯说明块：不映射任何配置路径，读写都被挡（见 readValue/writeValue）
     configPath: c.type === 'info' ? null : String(c.key).split('.'),
     plugin: 'core',
@@ -241,6 +243,8 @@ export function findControl(kernel, key) {
 function storedValue(entry, rawConfig = {}, kernel = {}) {
   if (entry.type === 'info') return undefined
   const raw = rawConfig || {}
+  // 展示与模型一致的当前文案，兼容旧版默认值，不改写已有配置。
+  if (entry.promptId) return promptTextValue(raw, entry.promptId)
   if (entry.kind === 'core') return getPath(raw, entry.configPath)
   // 控制台读磁盘原件。带单位标记的字段与运行时复用同一个迁移钩子。
   const inFile = entry.unitKey && entry.migrateConfig
@@ -436,7 +440,7 @@ const GROUP_MERGE = {
 }
 
 /** 归并后各页的首选页签顺序（没列到的按后端首次出现顺序排在后面）。 */
-const GROUP_ORDER = ['运维', '侧车运维', '群聊', '人设与语气', '提示词', '主动接话', '闹钟', '文件与图片', '生图', '空间日记（看自己）', '记忆', '其他']
+const GROUP_ORDER = ['运维', '侧车运维', '群聊', '人设与语气', '提示词', '主动接话', '工具使用', '闹钟', '文件与图片', '生图', '空间日记（看自己）', '记忆', '其他']
 
 /** 分组（合并后）→ 小节名。同一页里多个旧分组各自成块；没列到的用 group 当小节名。 */
 const SECTION_OF = {
@@ -453,6 +457,7 @@ const SECTION_OF = {
   看自己: '看自己',
   记忆: '存储与整理',
   主动接话: '主动接话',
+  工具使用: '', // 单页五项直接展示，无需再展开一层同名折叠块。
   文件与图片: '文件与图片',
   生图: '生图',
   表情包: '表情包',
@@ -474,8 +479,7 @@ function mergedGroupOf(group) {
  */
 function sectionOf(mergedPage, originalGroup) {
   const key = String(originalGroup || '')
-  if (SECTION_OF[key]) return SECTION_OF[key]
-  return String(mergedPage || key)
+  return SECTION_OF[key] ?? String(mergedPage || key)
 }
 
 /**

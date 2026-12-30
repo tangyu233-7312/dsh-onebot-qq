@@ -326,6 +326,29 @@ test('忙时候选接话插入当前回合；拒绝发送不覆盖之前明确�
   assert.equal(h.sent.length, 1)
   end(h, a)
 })
+test('热调工具倾向和文案不冲掉等待合批的追问，忙时仍按原会话插话', async t => {
+  const h = await boot(t)
+  await emitRaw(h.kernel, groupAtEvent({ text: '新版改了什么', messageId: 550 }))
+  const a = h.ctx._prompts[0]
+  start(h, a)
+  await emitRaw(h.kernel, groupAtEvent({ text: '我是说昨天那版', at: false, messageId: 551 }))
+  assert.equal(h.kernel.conversation.pendingBatches(), 1)
+  for (const [key, value] of [['toolPolicy.initiative', 'curious'], ['promptTexts.tools.curious', '有兴趣就去看看。']]) {
+    assert.equal((await h.kernel.handleAdminRpc('set', { key, value })).ok, true)
+    assert.equal(h.kernel.conversation.pendingBatches(), 1)
+    assert.equal(h.kernel.conversation.hasOpen(chat, ADMIN_QQ), true)
+  }
+  await h.kernel.conversation.flush(chat, ADMIN_QQ)
+  assert.equal(h.ctx._prompts.length, 2)
+  const b = h.ctx._prompts[1]
+  assert.equal(b.mode, 'steer')
+  assert.equal(b.sessionId, a.sessionId)
+  assert.match(b.content[0].text, /我是说昨天那版/)
+  assert.doesNotMatch(b.content[0].text, /"final":true/)
+  consumed(h, b)
+  end(h, a)
+})
+
 test('插话赶上上一回合结束：下一回合开始时照常绑定，不丢消息', async (t) => {
   const h = await boot(t)
   await emitRaw(h.kernel, groupAtEvent({ text: 'A', messageId: 601 }))
@@ -1118,6 +1141,35 @@ test('提前收尾只适用于普通私聊明确完成的单次发送，多工�
       assert.equal((await h.ctx.dispatchTool(name, { target, text: '我还有一句' }, exec)).ok, true)
     }
     end(h, req)
+  }
+})
+
+test('私聊收尾排除跨聊与群聊，对拆条、表情、嵌套调用只记录未达条件', async t => {
+  const h = await boot(t, { pacing: { merge: { enabled: false },
+    reply: { enabled: false, style: { splitEnabled: true, splitProbability: 1, splitMinLen: 6, splitDelayMs: 0 } } } })
+  const name = 'mcp__qq__send_message'
+  let requested = 0, messageId = 8400, sent = 0
+  for (const [mode, gate] of [['群聊'], ['跨聊'], ['拆条', 'format'], ['表情', 'sticker'], ['嵌套', 'sequence']]) {
+    const group = mode === '群聊'
+    await emitRaw(h.kernel, (group ? groupAtEvent : privateEvent)({ text: mode, messageId: ++messageId }))
+    const req = h.ctx._prompts.at(-1)
+    const session = { id: req.sessionId }
+    const emit = (type, data) => h.ctx.emit('session/event', session, { type, data })
+    start(h, req)
+    emit('assistant/message', { message: { content: [{ type: 'tool-call', name, id: 'send' }] } })
+    emit('tool/call', { name, callId: 'send' })
+    const args = { target: group || mode === '跨聊' ? chat : 'private:' + ADMIN_QQ, final: true,
+      text: mode === '拆条' ? '这句话先发。然后再发第二句。' : '好', ...(mode === '表情' && { sticker: '开心' }) }
+    await h.ctx.dispatchTool(name, args, { agent: { session }, callId: 'send', concludeTurn() { requested++ },
+      ...(mode === '嵌套' && { rootCallId: 'parent' }) })
+    emit('tool/result', { message: { toolCallId: 'send', isError: false } })
+    emit('turn/end', { reason: { kind: 'completed' } })
+    assert.equal(requested, 0, mode)
+    assert.equal(h.kernel.replyTrace.snapshot()[0].toolUse.privateEnd?.gate, gate, mode)
+    if (gate) sent++
+    const stats = h.kernel.replyTrace.toolTrace.summary()
+    assert.equal(stats.sent, sent, mode)
+    assert.equal(stats.eligible, 0, mode)
   }
 })
 

@@ -161,6 +161,9 @@ test('isLegacyShape / validateConfig', () => {
 
   const good = deepMerge(base, { adminQq: 10001 })
   assert.deepEqual(validateConfig(good), [])
+  for (const toolPolicy of [null, [], { initiative: 'unknown' }, { diagnostics: 'false' }]) {
+    assert.match(validateConfig({ ...good, toolPolicy }).join(), /toolPolicy/)
+  }
 
   const noUrls = deepMerge(good, { onebot: { wsUrl: '', httpUrl: '' } })
   errors = validateConfig(noUrls)

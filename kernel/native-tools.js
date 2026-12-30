@@ -77,9 +77,10 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
       budget.inFlight.add(token)
       budget.used += 1
     })
-    child.on('tools/result', (exec) => {
+    child.on('tools/result', (exec, result) => {
       const scope = kernel.scopedSessions.get(String(exec.agent?.session?.id || ''))
       scope?.external?.inFlight.delete(exec.token || exec.callId)
+      replyTrace.toolResult?.(exec, result)
     })
     for (const [toolName, def] of kernel.toolDefs) {
       try {
@@ -164,6 +165,8 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
       if (!agent?.ctx || presets?.composedPreset?.(agent.ctx) !== 'qq-chat') return assembly
       const sessionId = String(agent.session?.id || '')
       return compactQQSystemPrompt(assembly, {
+        runtime: getRuntime(),
+        onCatalog: context.toolStep ? count => replyTrace.catalog?.(sessionId, count) : undefined,
         toolPrefix: prefix, tools: promptTools(ctx, context),
         taskScope: kernel.scopedSessions.get(sessionId),
         personaRevisionEnabled: kernel.plugins.find(plugin => plugin.id === 'persona-version')?.cfg.enabled !== false,

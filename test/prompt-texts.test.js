@@ -125,6 +125,25 @@ test('改配置真的改 prompt：开头 / 收尾 / 唤醒标记', () => {
   assert.match(followup, /\[提醒:我改过的接上条收尾\]/)
 })
 
+test('普通私聊只在允许时提示一次答完，兼容旧默认且不覆盖自定义或清空', () => {
+  const previous = '[提醒:回话请调用工具send_message，写正文对方收不到，更不要在正文编造对方信息]'
+  const render = (tail, toolPolicy = {}, mode = 'queue') => buildPromptText(ev({
+    chatKey: 'private:1', isGroup: false, wake: { kind: 'private' }, turnCtx: { deliveryMode: mode },
+  }), {
+    toolPolicy, promptText: (id, vars) => renderText(promptTextValue({ promptTexts: { tail } }, id), vars),
+  })
+  const normal = render({ default: previous })
+  assert.match(normal, /说事实先看依据，缺了就查.*send_message.*答完或等对方回复填 "final":true.*自己还要行动填 "final":false/)
+  assert.equal(normal, render({}))
+  assert.doesNotMatch(render({}, { enabled: false }), /缺了就查|\{check\}/)
+  assert.doesNotMatch(render({}, { privateFinal: false }), /"final":true/)
+  assert.doesNotMatch(render({}, {}, 'steer'), /"final":true/)
+  assert.match(render({ private: '私聊收尾' }), /私聊收尾/)
+  assert.doesNotMatch(render({ default: '' }), /send_message|final/)
+  assert.doesNotMatch(render({ private: '' }), /send_message|final/)
+  assert.ok(render({ default: previous + '保留' }).endsWith(previous + '保留'))
+})
+
 test('清空收尾 = 这轮不带尾巴（合成轮与普通回话都一样）', () => {
   const t = (id, vars) => renderText(({
     'head.later': '', 'tail.default': '', 'tail.followup': '',

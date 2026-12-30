@@ -607,16 +607,38 @@ window.__ModuleLoader__.load({
 				+ '平时不用动；每一项都有详细悬停解释。门禁类在「群聊」页每张群卡片上也有同样的开关，改哪边都一样。',
 		}
 
+		function ToolPolicyGuide({ schema, busy, navigate }) {
+			const find = key => schema.controls.find(c => c.key === key)
+			const current = find('promptTexts.tools.' + find('toolPolicy.initiative')?.value)
+			if (!current) return null
+			const preview = [
+				find('toolPolicy.enabled')?.value && current.value,
+				find('toolPolicy.followThrough')?.value && find('promptTexts.tools.followThrough')?.value,
+			].filter(Boolean).join('\n\n')
+			return h('div', null, [
+				h('div', { key: 'links', style: S.row }, [
+					h('span', { key: 'note', style: S.msg }, '保留完整可用工具清单。模型自行选择，不增加固定等待。'),
+					h('button', { key: 'prompt', type: 'button', className: 'qq-plain', disabled: busy,
+						onClick: () => navigate(current) }, ['编辑工具使用提示词', icon('ChevronRight')]),
+				]),
+				h('details', { key: 'preview', style: S.msg }, [
+					h('summary', { key: 'title' }, '预览当前档位与补查提示'),
+					h('p', { key: 'body', style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, preview || '这两段提示已关闭或清空。'),
+				]),
+			])
+		}
+
 		/** 单个功能分组页（消息设置 / 回话 / 生图 / 表情包 / 链接解析…） */
 		function GroupTab(props) {
 			const { group, ...api } = props
 			const acts = actsForPage(props.schema, group)
 			return h('div', null, [
+				group === '工具使用' && h(ToolPolicyGuide, { key: 'tools', ...api }),
 				GROUP_NOTES[group] ? h('details', { key: 'note', style: S.msg }, [h('summary', { key: 'title' }, '设置说明'), GROUP_NOTES[group].replace(/\*\*/g, '')]) : null,
 				group === '运维' && h(OneBotStatus, { ...api, key: 'connection' }),
 				group === '自由时间' ? h(FreeTimePanel, { key: 'activity', ...api }) : null,
 				group === '群聊' ? h(GroupCardsBody, { key: 'cards', ...api, group }) : null,
-				h(SwitchGroup, { ...api, key: 'sw', group }),
+				h(SwitchGroup, { ...api, key: 'sw:' + group, group }),
 				group === '运维' && h(OpsTab, { ...api, key: 'ops' }),
 				acts.length ? h('div', { key: 'acts' }, [
 					h('div', { style: S.group, key: 'gt' }, '操作'),
@@ -636,10 +658,19 @@ window.__ModuleLoader__.load({
 
 		// 总览与运行记录
 		const choice = (key, label, active, onClick) => h('button', { key, type: 'button', className: 'qq-choice', 'aria-pressed': active, onClick }, label)
-		function RecentReplies({ rows, archive }) {
+		function RecentReplies({ rows, archive, stats }) {
 			const [open, setOpen] = react.useState(false)
 			return h('details', { onToggle: e => setOpen(e.currentTarget.open) }, [
 				h('summary', { key: 'title', style: { fontWeight: 600 } }, '最近回复诊断'),
+				open && stats && h('div', { key: 'private', style: S.msg }, [
+					h('b', { key: 'title' }, '私聊收尾 · 本次启动以来，诊断开启期间'),
+					h('div', { key: 'scope' }, '投递已确认并正常结束 ' + stats.sent + ' 轮，每轮只看首次同聊天发送。符合提前收尾条件 ' + stats.eligible + ' 轮。'),
+					h('div', { key: 'intent' }, '符合条件时，final 未填 ' + stats.missing + '，false ' + stats.more + '，true ' + stats.done
+						+ '。请求收尾 ' + stats.requested + '，宿主确认 ' + stats.confirmed + '，当步结束 ' + stats.ended + '。'),
+					h('div', { key: 'after' }, '其余符合条件的轮次中，有新输入 ' + stats.input + '，继续调工具 ' + stats.tools
+						+ '，仅生成正文 ' + stats.text + '，其他 ' + stats.other + '。'
+						+ (stats.timed ? '仅正文的 ' + stats.timed + ' 轮从工具回执到停轮平均 ' + Math.round(stats.textMs / stats.timed) + ' ms。' : '')),
+				]),
 				open && h(ReplyList, { key: 'list', rows, archive }),
 			])
 		}
@@ -663,7 +694,7 @@ window.__ModuleLoader__.load({
 			: row.stages.awakeBuffered != null ? '自由时间' : '收到消息'
 		// 一轮可以发多段，后续回合状态不能抹去之前的失败或不确定回执。
 		const replyTime = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'medium', hour12: false })
-		const failedReply = row => row.tools?.failed > 0 || row.stages.submissionFailed != null || row.stages.ingressFailed != null
+		const failedReply = row => row.tools?.failed > 0 || row.toolUse?.failed > 0 || row.stages.submissionFailed != null || row.stages.ingressFailed != null
 			|| row.stages.prepareFailed != null || ['submission_failed', 'ingress_failed', 'preparation_failed'].includes(row.outcome)
 		const replyFilters = {
 			全部: () => true,
@@ -672,6 +703,46 @@ window.__ModuleLoader__.load({
 			已发送: row => row.stages.sent != null,
 		}
 
+		const toolOutcome = { ok: '成功', failed: '失败', restricted: '权限或范围受限', running: '执行中', empty: '无匹配结果', unknown: '未取得完整回执' }
+		const toolDelivery = { confirmed: 'QQ 已确认', rejected: 'QQ 拒绝', unknown: '投递未确认', pending: '后台已受理' }
+		const toolVisual = { not_requested: '仅请求文字', unavailable: '未取得画面' }
+		const endGate = { eligible: '符合条件', disabled: '功能已关', input: '有新输入', inactive: '回合状态受限',
+			sequence: '调用顺序或组合不符', unsupported: '宿主不支持', sticker: '涉及表情', format: '拆条或非普通文字' }
+		const afterSend = { ended: '当步结束', input: '有新输入', tools: '继续调工具', text: '仅生成正文', other: '其他' }
+		const turnEnd = { completed: '正常完成', aborted: '已中止', error: '异常结束', 'max-tokens': '达到输出上限', blocked: '宿主拦截', unknown: '结束原因未知' }
+		function ToolUse({ data }) {
+			const steps = data.recent
+			const omitted = data.calls - steps.reduce((total, step) => total + step.calls.length, 0)
+			const end = data.end ? turnEnd[data.end] || turnEnd.unknown : '进行中'
+			const first = data.privateEnd
+			const final = data.requestedEnd && (data.concludedAt ? '宿主确认收尾请求' : '已请求，未见宿主确认')
+			const detail = c => [c.name || (c.undeclared ? '未列入当步声明' : '未识别工具'), toolOutcome[c.status] || toolOutcome.unknown,
+				c.ms != null && c.ms + ' ms', c.count > 0 && c.count + ' 项', toolDelivery[c.delivery],
+				toolVisual[c.visual], c.images != null && '返回图片 ' + c.images + ' 张',
+				c.declaredEnd != null && (c.declaredEnd ? 'final=true' : 'final=false')].filter(Boolean).join(' · ')
+			return h('section', { 'aria-label': '本轮工具使用', style: { marginTop: 10, overflowWrap: 'anywhere' } }, [
+				h('strong', { key: 'title' }, '本轮工具使用'),
+				h('div', { key: 'total', style: S.msg }, [
+					data.steps + ' 步', '调用 ' + data.calls + ' 次', '除文字发送和人设读取外 ' + data.extra + ' 次',
+					data.failed > 0 && '失败 ' + data.failed + ' 次', data.retries > 0 && '模型重试 ' + data.retries + ' 次', end, final,
+				].filter(Boolean).join(' · ')),
+				first && h('div', { key: 'first', style: S.msg }, ['私聊首发', endGate[first.gate],
+					{ missing: 'final 未填', more: 'final=false', done: 'final=true' }[first.choice], afterSend[first.after],
+					first.ms != null && '回执至停轮 ' + first.ms + ' ms'].filter(Boolean).join(' · ')),
+				h('div', { key: 'scope', style: S.msg }, '第 ' + data.fromStep + ' 步读到本批输入，同轮插话共用以下记录。实际渠道未知。'),
+				...steps.map((step, i) => {
+					const prev = steps[i - 1]
+					const changed = !prev || prev.model !== step.model || prev.declared !== step.declared || prev.catalog !== step.catalog
+					return h('div', { key: i, style: { ...S.msg, marginTop: 6 } }, [
+						h('b', { key: 'step' }, '第 ' + step.n + ' 步'),
+						changed && ' · ' + (step.model || '模型未知') + ' · 声明 ' + (step.declared ?? '未知') + ' · 目录 ' + (step.catalog ?? '未知'),
+						...step.calls.map((call, j) => h('div', { key: 'call' + j }, detail(call))),
+					])
+				}),
+				(omitted > 0 || data.steps > steps.length) && h('div', { key: 'limit', style: S.msg },
+					'仅显示最近 ' + steps.length + ' 步，省略 ' + omitted + ' 次调用。'),
+			])
+		}
 		function ReplyDetails({ row }) {
 			const stages = Object.keys(stageLabels).filter(k => row.stages[k] != null).sort((a, b) => row.stages[a] - row.stages[b])
 			const gaps = stages.map((k, i) => row.stages[k] - (i ? row.stages[stages[i - 1]] : 0))
@@ -683,6 +754,7 @@ window.__ModuleLoader__.load({
 						h('span', { key: 'time' }, '+' + gaps[i] + ' ms')]))),
 				row.tools && h('div', { key: 'tools', style: S.msg }, `QQ 工具 ${row.tools.calls} 次 · 累计 ${row.tools.elapsedMs} ms`
 					+ (row.tools.running ? ` · 进行中 ${row.tools.running}` : '') + (row.tools.failed ? ` · 失败 ${row.tools.failed}` : '')),
+				row.toolUse && h(ToolUse, { key: 'toolUse', data: row.toolUse }),
 			])
 		}
 
@@ -692,7 +764,8 @@ window.__ModuleLoader__.load({
 			const state = [replyStates[row.outcome] || '状态未知']
 			if (sent && row.stages.sendFailed != null) state.push('另有发送未确认')
 			if (row.stages.submissionFailed != null && row.outcome !== 'submission_failed') state.push('提交失败')
-			if (row.tools?.failed) state.push('工具失败 ' + row.tools.failed)
+			if (row.toolUse?.failed) state.push('本轮工具失败 ' + row.toolUse.failed)
+			else if (row.tools?.failed) state.push('工具失败 ' + row.tools.failed)
 			return h('li', null, h('details', { onToggle: e => setOpen(e.currentTarget.open) }, [
 				h('summary', { key: 'summary' }, [
 					icon('ChevronRight', 15),
@@ -929,7 +1002,7 @@ window.__ModuleLoader__.load({
 					: h(Checklist, { key: 'checks', ...props, title: '功能自检', items: features }),
 				h('div', { key: 'runtime', className: 'qq-heading', style: { border: 0, paddingBottom: 0 } }, h('h3', null, '运行记录')),
 				h(ActivitySummary, { key: 'summary', status }),
-				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive }),
+				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive, stats: status.privateEndStats }),
 				meta && h('details', { key: 'meta', style: { paddingBottom: 18 } }, [
 					h('summary', { key: 'title' }, `版本与目录信息 · v${meta.version || '?'}`),
 					...Object.entries(svc).map(([name, value]) => h('div', { key: name, style: S.msg }, `${name}  ${value}`)),
@@ -1392,7 +1465,7 @@ window.__ModuleLoader__.load({
 		}
 
 		const NAV = [
-			{ title: '聊天', groups: ['群聊', '主动接话', '自由时间', '消息设置', '上下文监控', 'QQ 专用预设'] },
+			{ title: '聊天', groups: ['群聊', '主动接话', '工具使用', '自由时间', '消息设置', '上下文监控', 'QQ 专用预设'] },
 			{ title: '人格', groups: ['人设与语气', '记忆', '提示词'] },
 			{ title: '系统', groups: ['配置方案', '运维', '侧车运维', '其他', '子插件'] },
 			{ title: '能力', groups: [] },

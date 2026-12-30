@@ -81,6 +81,39 @@ test('通用设置能编辑旧对象名单，错误输入不清空白名单或�
   assert.deepEqual(writeValue(kernel, 'group-welcome.groups', '*', raw).stored, ['*'])
 })
 
+test('工具使用策略兼容旧配置，单项热改只保存对应键，错误档位或开关不落盘', async t => {
+  // 已配置人设和预设的旧实例，不会触发首装自举。
+  const previous = '[提醒:回话请调用工具send_message，写正文对方收不到，更不要在正文编造对方信息]'
+  const { kernel, configPath } = await boot(t, { config: {
+    toolPolicy: undefined, dsh: { agentPreset: 'qq-chat' }, promptTexts: { tail: { default: previous } },
+    pluginConfig: { 'persona-voice': { activePersona: '测试人设' } },
+  } })
+  const disk = () => JSON.parse(fs.readFileSync(configPath, 'utf8'))
+  const set = (key, value) => kernel.handleAdminRpc('set', { key: 'toolPolicy.' + key, value })
+  const initial = { enabled: true, initiative: 'natural', followThrough: true, privateFinal: true, diagnostics: true }
+  const { controls } = kernel.adminSchema()
+  const tail = controls.find(c => c.key === 'promptTexts.tail.default')
+  assert.notEqual(tail.value, previous)
+  assert.equal(tail.value, tail.helperDefault)
+  assert.equal(tail.modified, false)
+  const rows = controls.filter(c => c.group === '工具使用')
+  assert.deepEqual(Object.fromEntries(rows.map(c => [c.key.split('.')[1], c.value])), initial)
+  assert.deepEqual(kernel.runtime.toolPolicy, initial)
+  assert.equal(disk().toolPolicy, undefined)
+  for (const [key, value] of [['initiative', 'unknown'], ['diagnostics', 'false']]) {
+    assert.equal((await set(key, value)).ok, false)
+    assert.equal(disk().toolPolicy, undefined)
+  }
+  const edited = {}
+  for (const [key, value] of Object.entries({ initiative: 'curious', enabled: false, followThrough: false, privateFinal: false, diagnostics: false })) {
+    assert.equal((await set(key, value)).ok, true)
+    edited[key] = value
+    assert.deepEqual(disk().toolPolicy, edited)
+    assert.deepEqual(kernel.runtime.toolPolicy, { ...initial, ...edited })
+  }
+  assert.equal(disk().promptTexts.tail.default, previous)
+})
+
 test('旧时间配置按原时长展示，单项修改不影响其他值或接话窗口', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const h = await boot(t, { config: { pluginConfig: { imagegen: { cooldownMs: 60000, ackCooldownMs: 2500 },

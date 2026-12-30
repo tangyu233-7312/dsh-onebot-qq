@@ -15,8 +15,7 @@ export default {
   setup(bot) {
     bot.registerTool('get_current_time', {
       description: '读取当前运行设备的准确系统时间，返回北京时间、星期、UTC、设备时区及Unix毫秒时间戳。'
-        + '涉及现在几点、今天/昨天、星期、早晚问候或经过多久时应先调用，不要凭聊天节奏猜；'
-        + '计算间隔必须对照消息接收时间，不能凭空还原旧消息时间。本工具不联网、不修改设备时钟。',
+        + '需要准确时间、核对跨天日期或设置绝对时间提醒时先读。计算间隔要对照消息时间，普通寒暄无需调用。不联网，不修改时钟。',
       parameters: {},
       async execute() {
         if (bot.cfg?.enabled === false) return { ok: false, reason: '设备时间工具已关闭' }

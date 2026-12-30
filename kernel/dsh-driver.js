@@ -578,7 +578,7 @@ export function createDshDriver(opts) {
     else if (type === 'turn/end' && turnEndFns.has(session.id)) fireTurnEnd(session.id, event)
     else if (type === 'user/message') {
       for (const fn of inputFns.get(session.id) || []) {
-        try { fn(event.data?.source?.rpcId) } catch (e) { log.warn(`input 回调异常: ${e.message}`) }
+        try { fn(event.data?.source?.rpcId, event.data?.source?.kind) } catch (e) { log.warn(`input 回调异常: ${e.message}`) }
       }
     }
   }))

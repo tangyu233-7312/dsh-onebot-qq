@@ -170,7 +170,7 @@ export function registerChatHistory(bot, archiveDir) {
         if (bot.core?.archive?.enabled !== true) return '聊天留档未开启，不能检索'
       }
       const denial = access()
-      if (denial) return failed(denial)
+      if (denial) return { ...failed(denial), code: 'out_of_scope' }
       if (!args || Object.keys(args).some(k => k !== 'request_id' && !Object.hasOwn(parameters, k))) return failed('只支持本聊天查询，请检查参数')
       const value = name => {
         const field = searchSchema[name]

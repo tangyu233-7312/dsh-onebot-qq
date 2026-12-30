@@ -129,6 +129,21 @@ test('self_log：读得到流水账和「今天那行」', async () => {
   } finally { s.restore() }
 })
 
+test('self_log：误标为群聊的旧后台感想只供主人看，同群就地观看和公开标题仍可见', async t => {
+  const opts = { chatKey: 'group:10002' }
+  const s = setup(opts)
+  t.after(s.restore)
+  const entry = { kind: 'watch', chatKey: opts.chatKey, where: '私聊', thought: '私下感想' }
+  s.selfLog.append({ ...entry, what: '私人点播', channel: 'master' })
+  s.selfLog.append({ ...entry, what: '自主标题', channel: 'self', bvid: 'BV1xx411c7mD' })
+  s.selfLog.append({ kind: 'watch', what: '就地观看', where: '群聊', chatKey: opts.chatKey })
+  const group = await s.tools.self_log.execute({})
+  assert.deepEqual(group.rows.map(r => r.what), ['自主标题', '就地观看'])
+  assert.doesNotMatch(JSON.stringify(group), /私下感想|私人点播/)
+  opts.chatKey = 'private:10001'
+  assert.equal((await s.tools.self_log.execute({})).rows[0].thought, '私下感想')
+})
+
 test('关掉插件：两个工具都拒绝', async () => {
   const s = setup({ cfg: { enabled: false } })
   try {

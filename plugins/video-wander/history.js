@@ -2,12 +2,33 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { readJsonFile, writeJsonFileSync } from '../../platform/atomic.js'
+import { visibleSelfRows } from '../../platform/self-visibility.js'
 
 const textOf = (content) => typeof content === 'string' ? content
   : (Array.isArray(content) ? content.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : '')
 const stampOf = (value) => Number(value) || Date.parse(value) || 0
 const titleOf = (row) => String(row.title || (String(row.what || '').match(/「(.+)」/) || [])[1] || row.what || '')
 const keyOf = (value) => crypto.createHash('sha256').update(String(value)).digest('hex')
+
+// 只传档案文件名短标识，旧记录原 id 可能包含宿主会话号。定位时仍逐条核对可见性。
+export const watchRecordId = row => keyOf(row.id).slice(0, 16)
+
+export function visibleWatch(row, turn, adminQq) {
+  if (!turn?.chatKey) return null
+  // 老版就地观看没有 chatKey，仅在仍属同一宿主会话时认领。
+  const inline = (row.status ?? row.reason) === 'inline'
+  const origin = row.chatKey || (row.sessionId && row.sessionId === turn.sessionId ? turn.chatKey : '')
+  // 配置的私聊收件人可以不同于管理员，仅确认投递到本私聊的那条允许回看。
+  if (row.sent === true && row.chatKey === turn.chatKey && turn.chatKey.startsWith('private:')) return row
+  const [visible] = visibleSelfRows([{
+    kind: 'watch', ts: row.ts ?? row.at, what: row.title, channel: row.channel ?? row.trigger,
+    bvid: row.bvid, thought: row.thought, where: row.where,
+    chatKey: inline ? origin : '', archive: row,
+  }], { chatKey: turn.chatKey, adminQq })
+  if (!visible) return null
+  // 跨聊天共享的自主观看只剩公开字段，不能再按 BV 回填私下的感想、图片或字幕。
+  return visible.archive ?? { ts: visible.ts, bvid: visible.bvid, title: visible.what, publicOnly: true }
+}
 
 /** 观看档案独立于短期 self-log；原会话、原日志和图片均不改写。 */
 export function createWatchHistory({ dataDir, dsh, selfLog, log }) {
@@ -20,9 +41,9 @@ export function createWatchHistory({ dataDir, dsh, selfLog, log }) {
     writeJsonFileSync(path.join(recordsDir, keyOf(row.id) + '.json'), row)
     return row
   }
-  function all() {
+  function all(recordId = '') {
     if (!fs.existsSync(recordsDir)) return []
-    return fs.readdirSync(recordsDir).filter((n) => n.endsWith('.json')).flatMap((n) => {
+    return fs.readdirSync(recordsDir).filter(n => n.endsWith('.json') && n.startsWith(recordId)).flatMap((n) => {
       try { return [readJsonFile(path.join(recordsDir, n))] } catch (e) {
         warning = '部分观看档案读取失败，原始会话仍保留'
         log.warn('[观看档案] ' + n + ' 读取失败: ' + e.message)

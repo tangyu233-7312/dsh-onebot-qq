@@ -19,6 +19,7 @@
  *     "plugins": { "<id>": false },            // 子插件总开关
  *     "pluginConfig": { "<id>": { ... } },     // 子插件配置（与各自 configSchema 对齐）
  *     "pacing": { reply: {...}, merge: {...} },
+ *     "toolPolicy": { enabled, initiative, followThrough, privateFinal, diagnostics },
  *     "credentials": { gptImage: { baseUrl, apiKey, model } },
  *     "compat": { imageRoots: [] }
  *   }
@@ -37,6 +38,10 @@ import { defaultRules } from './compaction-rules.js'
 const { prompts: _prompts, ...replyConfig } = REPLY_DEFAULTS
 export const CONFIG_VERSION = 2
 export const SUBMISSION_FAILURE_TEXT = '这条消息没能正常处理，请稍后再试。'
+export const TOOL_POLICY_DEFAULTS = Object.freeze({
+  enabled: true, initiative: 'natural', followThrough: true, privateFinal: true, diagnostics: true,
+})
+export const TOOL_INITIATIVES = Object.freeze({ cautious: '谨慎', natural: '自然主动', curious: '积极探索' })
 
 /** 不含任何私有值的默认配置（adminQq = 0 表示未配置，激活时会明确报错）。 */
 export function defaultConfig() {
@@ -74,6 +79,7 @@ export function defaultConfig() {
     },
     archive: { enabled: true, dir: 'logs/qq_chat' },
     toolPrefix: 'mcp__qq__',
+    toolPolicy: { ...TOOL_POLICY_DEFAULTS },
     plugins: {},
     // 子插件配置：空对象起步，各字段默认值由插件自己的 configSchema 提供（withDefaults 补）。
     pluginConfig: {},
@@ -267,6 +273,18 @@ export function validateConfig(cfg) {
   const protocol = String(cfg?.credentials?.gptImage?.protocol || '').trim()
   if (protocol && !['openai-images', 'openai-chat'].includes(protocol)) {
     errors.push(`credentials.gptImage.protocol 不支持：${protocol}（可用 openai-images / openai-chat）`)
+  }
+  if (cfg?.toolPolicy !== undefined) {
+    if (!isPlainObject(cfg.toolPolicy)) errors.push('toolPolicy 必须是对象')
+    else for (const [key, fallback] of Object.entries(TOOL_POLICY_DEFAULTS)) {
+      const value = cfg.toolPolicy[key]
+      if (value === undefined) continue
+      if (key === 'initiative') {
+        if (typeof value !== 'string' || !Object.hasOwn(TOOL_INITIATIVES, value)) {
+          errors.push(`toolPolicy.initiative 必须选用 ${Object.keys(TOOL_INITIATIVES).join(' / ')}`)
+        }
+      } else if (typeof value !== typeof fallback) errors.push(`toolPolicy.${key} 必须是布尔值`)
+    }
   }
   return errors
 }

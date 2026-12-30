@@ -13,7 +13,8 @@ export async function admitVideoToolImages(value, attachments, log) {
       refs = []
       for (const input of inputs) refs.push(await attachments.saveImage(input))
     }
-    if (refs.length !== images.length) throw new Error('宿主未返回完整图片引用')
+    if (!Array.isArray(refs) || refs.length !== images.length || images.some((_, i) => !refs[i]))
+      throw new Error('宿主未返回完整图片引用')
     log.info(`[看视频] 工具回执已挂 ${refs.length} 张画面`)
     return { ...text, visualStatus: 'available', images: refs.map((attachment, i) => ({
       attachment, name: images[i].name, ...(images[i].path ? { path: images[i].path } : {}),
@@ -28,8 +29,13 @@ export async function admitVideoToolImages(value, attachments, log) {
 }
 
 export function renderVideoToolOutput(value) {
-  const parts = [{ type: 'text', text: JSON.stringify(value) }]
-  for (const image of value?.images || []) {
+  // 附件只随图片块投递。原始留帧路径与内部会话号不进模型，也不把留帧总数当成本次图片数。
+  const { images, visualError, ...text } = value
+  if (Array.isArray(text.items)) {
+    text.items = text.items.map(({ frames, framesDir, sessionId, ...item }) => item)
+  }
+  const parts = [{ type: 'text', text: JSON.stringify(text) }]
+  for (const image of images || []) {
     if (!image.attachment) continue
     parts.push({ type: 'text', text: '[视频画面：' + image.name + ']' },
       { type: 'image', attachment: image.attachment })

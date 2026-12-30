@@ -143,7 +143,9 @@ test('留档关闭、非主人、混合输入、主动轮和后台活动均不�
   assert.match((await call(active)).reason, /留档未开启/)
   for (const diff of [{ isMaster: false }, { senderQq: MEMBER_QQ }, { chatKey: 'private:' + MEMBER_QQ },
     { chatKey: group, isMaster: false, wakeKind: 'at' }, { awakeEpoch: '1' }, { wakeKind: 'proactive' }, { alarmId: 'a' }]) {
-    assert.match((await call({ ...active, ...diff })).reason, /仅限主人/)
+    const denied = await call({ ...active, ...diff })
+    assert.equal(denied.code, 'out_of_scope')
+    assert.match(denied.reason, /仅限主人/)
   }
 })
 

@@ -156,6 +156,7 @@ test('相同搜索批次只在本轮复用，查询顺序/内容保留，不叠�
   assert.equal(calls, 2)
   assert.ok(webLookupHint('OneBot get_msg').includes('https://11.onebot.dev/'))
   assert.equal(webLookupHint('早上好'), '', '普通聊天不增加联网提示负担')
+  assert.equal(webLookupHint('我只是说最新版的资料，不要联网搜索'), '', '通用词不触发额外联网说明')
   assert.equal(webLookupHint('OneBot v12').includes('11.onebot.dev'), false)
   assert.match(webLookupHint('ComfyUI'), /云端API和本机服务/)
 })

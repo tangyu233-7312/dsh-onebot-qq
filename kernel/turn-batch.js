@@ -1,7 +1,7 @@
 import { buildPromptText, toWellFormedText } from './format.js'
 import { batchQuoteText } from './quoted-message.js'
 
-export function buildBatchPrompt(events, { greeted, promptText }) {
+export function buildBatchPrompt(events, { greeted, promptText, toolPolicy }) {
   const history = new Set()
   const hints = new Set()
   const quotes = events.length > 1 ? new Map() : null
@@ -15,7 +15,7 @@ export function buildBatchPrompt(events, { greeted, promptText }) {
       hints.add(text)
       return true
     })
-    const opts = { greeted, promptText, quoteText: batchQuoteText(event, quotes), fileHint: event._scratch.fileHint }
+    const opts = { greeted, promptText, toolPolicy, quoteText: batchQuoteText(event, quotes), fileHint: event._scratch.fileHint }
     if (events.length === 1) return buildPromptText(event, opts)
     return buildPromptText({ ...event, historyBlock, hint }, { ...opts,
       batchItem: true, batchHeader: i === 0,

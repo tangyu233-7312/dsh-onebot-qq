@@ -16,8 +16,9 @@ export function shareTurnEffects(turn, effects = {
   })
 }
 
-export function createTurnLifecycle(kernel, prefix) {
+export function createTurnLifecycle(kernel, prefix, getRuntime) {
   const { state, dsh, log, replyTrace } = kernel
+  const { toolTrace } = replyTrace
   // ── 轮次上下文：绑定到 DSH 的 turn/start → turn/end ─────────
   // ⚠️ `sessionController.prompt()` 只是 **admission**（内部选择 followup 或 steer），模型真正
   //    开始跑是之后的事。所以：
@@ -44,9 +45,11 @@ export function createTurnLifecycle(kernel, prefix) {
     timer.unref?.()
     turnSessionTimers.set(key, timer)
   }
-  function noteEvent(sessionId, event) {
-    if (!PROGRESS_EVENTS.has(event.type)) return
+  function noteEvent(sessionId, event, session) {
+    if (!PROGRESS_EVENTS.has(event.type) && event.type !== 'request/header') return
     const key = String(sessionId)
+    toolTrace.observe(key, event, session)
+    if (event.type === 'request/header') return
     if (turnSessionTimers.has(key)) watch(key)
     if (event.type !== 'assistant/message' && event.type !== 'tool/result') return
     const turn = kernel.turnBySession.get(key)
@@ -72,17 +75,28 @@ export function createTurnLifecycle(kernel, prefix) {
     delete turn._readConfirmed
   }
 
-  // 仅在已确认单条文字并且模型明确声明完成后调用。发送期间来了新输入仍继续。
-  function concludePrivateReply(turn, exec) {
-    if (turn.wakeKind !== 'private' || turn.isGroup || turn.awakeEpoch || turn.alarmId
-      || turn._steered || turn.arrivedDuringTurn || turn._finished || turn._submissionFailed) return
+  function privateEndGate(turn, exec, sid) {
+    if (getRuntime?.()?.toolPolicy?.privateFinal === false) return 'disabled'
+    if (turn._steered || turn.arrivedDuringTurn || kernel.pendingTurns.get(sid)?.length) return 'input'
+    if (turn._finished || turn._submissionFailed || kernel.turnBySession.get(sid) !== turn
+      || kernel.scopedSessions.has(sid) || kernel.awake?.isActive(sid) || exec?.signal?.aborted) return 'inactive'
     if (!turn._singleSendId || turn._singleSendId !== exec?.callId || exec.parent
-      || (exec.rootCallId && exec.rootCallId !== exec.callId) || exec.signal?.aborted
-      || typeof exec.concludeTurn !== 'function') return
+      || (exec.rootCallId && exec.rootCallId !== exec.callId)) return 'sequence'
+    return typeof exec.concludeTurn === 'function' ? 'eligible' : 'unsupported'
+  }
+
+  // 只观察当前私聊已确认的投递。资格与模型声明分开，省略或 false 均正常继续。
+  function concludePrivateReply(turn, exec, final, blocked) {
+    if (turn.wakeKind !== 'private' || turn.isGroup || turn.awakeEpoch || turn.alarmId) return
     const sid = String(turn.sessionId)
-    if (kernel.turnBySession.get(sid) !== turn || kernel.pendingTurns.get(sid)?.length
-      || kernel.scopedSessions.has(sid) || kernel.awake?.isActive(sid)) return
-    try { exec.concludeTurn() } catch { log.warn('[收尾] 宿主未接受提前结束，按普通回合继续') }
+    const gate = blocked || privateEndGate(turn, exec, sid)
+    toolTrace.privateReply(sid, exec?.callId, final, gate)
+    if (final === true && gate === 'eligible') {
+      try {
+        exec.concludeTurn()
+        toolTrace.requestedEnd(sid)
+      } catch { log.warn('[收尾] 宿主未接受提前结束，按普通回合继续') }
+    }
   }
   const holdTurnSession = (sessionId, turnCtx) => {
     if (!sessionId) return
@@ -164,20 +178,22 @@ export function createTurnLifecycle(kernel, prefix) {
     const key = String(sessionId || '')
     if (!key || boundTurnHooks.has(key)) return
     boundTurnHooks.add(key)
-    dsh.onTurnStart(key, () => startPendingTurn(key))
+    dsh.onTurnStart(key, event => startPendingTurn(key, event))
     dsh.onTurnEnd(key, event => finishRunningTurn(key, event))
-    dsh.onInput(key, (requestId) => consumeInput(key, requestId))
+    dsh.onInput(key, (requestId, kind) => consumeInput(key, requestId, kind))
   }
-  function startPendingTurn(sessionId) {
+  function startPendingTurn(sessionId, event) {
     const key = String(sessionId || '')
     // The first claimed batch can contain steers before a queued input.
     // Bind attribution only when the durable user/message event names its request.
     runningSessions.add(key)
+    toolTrace.start(key, event?.data?.turn, prefix)
     watch(key)
   }
 
   function finishRunningTurn(sessionId, event) {
     const key = String(sessionId || '')
+    toolTrace.finish(key, event?.data?.reason?.kind, event?.time)
     runningSessions.delete(key)
     clearTimeout(turnSessionTimers.get(key))
     turnSessionTimers.delete(key)
@@ -200,12 +216,16 @@ export function createTurnLifecycle(kernel, prefix) {
       log.debug(`turn/end 清理 ${key} → ${turnCtx.chatKey}#${turnCtx.triggerMsgId ?? '-'}`)
     }
   }
-  function consumeInput(sessionId, requestId) {
-    if (!requestId) return
-    const input = kernel.pendingTurns.get(sessionId)?.find((t) => t.requestId === requestId)
-    if (!input) return
+  function consumeInput(sessionId, requestId, kind) {
+    const input = requestId && kernel.pendingTurns.get(sessionId)?.find((t) => t.requestId === requestId)
+    if (!input) {
+      // 同一宿主会话也可能由网页插话。只标记真实用户输入，不绑定 QQ 身份或运行时上下文。
+      if (kind === 'user') toolTrace.consumed(sessionId)
+      return
+    }
     removePendingTurn(sessionId, input)
     input._turnStarted = true
+    toolTrace.consumed(sessionId, input._traceIds)
     replyTrace.mark(input._traceIds, 'consumed', 'consumed')
     const effects = input._onConsumed || []
     delete input._onConsumed
@@ -252,6 +272,7 @@ export function createTurnLifecycle(kernel, prefix) {
   }
 
   function close() {
+    toolTrace.clear()
     for (const timer of turnSessionTimers.values()) clearTimeout(timer)
     turnSessionTimers.clear()
     runningSessions.clear()

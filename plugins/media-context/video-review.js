@@ -80,7 +80,8 @@ export function setupVideoReview(bot, { allowed, remember, recent }) {
     const video = row.video
     if (args.at_sec != null && video.duration > 0 && args.at_sec > video.duration) return failed('指定时间超出视频时长')
     const textOnly = /^(0|false|no|否)$/i.test(String(args.frames ?? '1').trim())
-    if (textOnly) return { ok: true, message_id: row.messageId, duration: video.duration, sampleTimes: video.refs.map(frameTimeLabel) }
+    if (textOnly) return { ok: true, message_id: row.messageId, duration: video.duration, sampleTimes: video.refs.map(frameTimeLabel),
+      visualStatus: 'not_requested', note: '仅列采样时间。看图时沿用 message_id，省略 frames。' }
     const key = turn._effects ?? turn
     const budget = budgets.get(key) ?? { used: 0, busy: false }
     budgets.set(key, budget)

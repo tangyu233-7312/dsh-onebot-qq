@@ -33,6 +33,7 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   const h = await fixture(t, {
     dsh: { agentPreset: 'qq-chat', compaction }, promptTexts: { head: { first: 'PRIVATE_SENTINEL' } },
     groupBehavior: { [GROUP_ID]: { memory: 'off' } },
+    toolPolicy: { initiative: 'curious', privateFinal: false },
     outbound: { visitPrivateAllowed: true },
     pacing: { reply: { minGapMs: 12 * 60000, style: { splitProbability: 0.15 }, groups: [GROUP_ID], privateQqs: [ADMIN_QQ] } },
     pluginConfig: {
@@ -59,7 +60,7 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   const { id } = await h.doOp('create', { name: '日常' })
   assert.deepEqual(h.api.store.read(), before)
   const text = fs.readFileSync(h.file, 'utf8')
-  assert.doesNotMatch(text, /PRIVATE_SENTINEL|adminQq|\.enabled"|groupUser|Include"|privateQqs|visitPrivateAllowed|toolRecall|\.overrides|credentials|onebot|promptTexts/)
+  assert.doesNotMatch(text, /PRIVATE_SENTINEL|adminQq|\.enabled"|groupUser|Include"|privateQqs|visitPrivateAllowed|toolRecall|\.overrides|credentials|onebot|promptTexts|toolPolicy/)
   const values = JSON.parse(text).items[0].values
   assert.equal(Object.keys(values).length, publicKeys.length + localKeys.length + compressionFields.length)
   assert.equal(values['pacing.reply.minGapMs'], 12)
@@ -85,7 +86,7 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   assert.equal(after.pluginConfig['gate-wake'].groupFollowUpMs, 10)
   assert.equal(h.kernel.runtime.pluginConfig['long-memory'].halfLifeDays, 22)
   assert.deepEqual(after.dsh, before.dsh)
-  for (const k of ['onebot', 'adminQq', 'credentials', 'plugins', 'promptTexts', 'groupBehavior']) assert.deepEqual(after[k], before[k])
+  for (const k of ['onebot', 'adminQq', 'credentials', 'plugins', 'promptTexts', 'groupBehavior', 'toolPolicy']) assert.deepEqual(after[k], before[k])
   assert.deepEqual(after.pacing.reply.groups, before.pacing.reply.groups)
   assert.deepEqual(after.pacing.reply.privateQqs, before.pacing.reply.privateQqs)
   assert.deepEqual(after.pluginConfig['gate-wake'].groupUserBlocklist, before.pluginConfig['gate-wake'].groupUserBlocklist)

@@ -5,8 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 
 import plugin from '../plugins/video-wander/index.js'
+import { createWatchHistory } from '../plugins/video-wander/history.js'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
+const ownerChat = { chatKey: 'private:10001', senderQq: 10001, sessionId: 'owner-session' }
 
 /** 假侧车：返回一个真 JPEG 帧 */
 function setup(over = {}) {
@@ -361,7 +363,8 @@ test('watch_video：任务号只允许原会话请求者取消，取消不再交
 
 test('watch_video：对话里能自己触发一次观看，立刻返回', async () => {
   const shares = []
-  const s = setup({ cfg: { autoEnabled: true }, shared: { recordPublicVideo: item => shares.push(item) } })
+  const s = setup({ turnCtx: { chatKey: 'group:20002', sessionId: 'session-normal', senderQq: 10001 },
+    cfg: { autoEnabled: true, masterQq: '10002' }, shared: { recordPublicVideo: item => shares.push(item) } })
   try {
     s.bot.pacing = { pause: { paused: () => true } }
     assert.equal(typeof s.tools.watch_video?.execute, 'function', '应注册 watch_video 工具')
@@ -370,6 +373,14 @@ test('watch_video：对话里能自己触发一次观看，立刻返回', async 
     await new Promise((res) => setTimeout(res, 1800))
     assert.equal(s.delivered.length, 1, '看完应该发一条')
     assert.equal(shares.length, 0, '明确点看的内容不进入分享候选')
+    assert.equal(s.selfLogRows[0].chatKey, 'private:10002')
+    assert.equal((await s.tools.watch_read.execute({})).count, 0, '群中发起的后台观看也不在群中回显私聊感想')
+    assert.equal((await s.tools.watch_status.execute()).lastWatched, null)
+    s.over.turnCtx = { chatKey: 'private:10002', sessionId: 'recipient' }
+    assert.equal((await s.tools.watch_status.execute()).lastWatched.bvid, s.selfLogRows[0].bvid)
+    assert.match((await s.tools.watch_read.execute({ bvid: s.selfLogRows[0].bvid })).items[0].thought, /街道/)
+    s.over.turnCtx = ownerChat
+    assert.match((await s.tools.watch_read.execute({ bvid: s.selfLogRows[0].bvid })).items[0].thought, /街道/)
   } finally { s.restore() }
 })
 
@@ -668,7 +679,7 @@ test('长视频分档：帧数被夹在合法范围（侧车硬上限 24，最�
 
 // ── 2026-10-30 线上：它点了「去看」，但看完的结果没回到它自己的记录里 ─────
 test('WATCH-READ 翻自己看过的视频：给完整感想，并能带出当时抽的帧', async () => {
-  const s = setup({ cfg: { autoEnabled: true, masterQq: '10001' } })
+  const s = setup({ turnCtx: ownerChat, cfg: { autoEnabled: true, masterQq: '10001' } })
   try {
     await s.shared.videoWanderRunNow('测试')
     // ① 帧要留一份自己的（侧车 10 分钟就删）
@@ -684,7 +695,7 @@ test('WATCH-READ 翻自己看过的视频：给完整感想，并能带出当时
     assert.ok(fs.readdirSync(bvidDir, { recursive: true }).some((f) => /\.jpg$/i.test(f)), '帧文件要真的在')
 
     // ② watch_read 要把感想原文带出来 + 帧路径
-    const r = await s.tools.watch_read.execute({})
+    const r = await s.tools.watch_read.execute({ bvid: watched.bvid })
     assert.equal(r.ok, true)
     // 正常看完只记一条（「看完了」），不再先记「看了」；
     // watch_read 按 bvid 找带感想的即可。
@@ -696,7 +707,7 @@ test('WATCH-READ 翻自己看过的视频：给完整感想，并能带出当时
 })
 
 test('WATCH-READ 只看到保留期内；按 bvid 查单条；没交感想要如实说', async () => {
-  const s = setup({ cfg: { autoEnabled: true, masterQq: '10001', historyKeepDays: 30 } })
+  const s = setup({ turnCtx: ownerChat, cfg: { autoEnabled: true, masterQq: '10001', historyKeepDays: 30 } })
   try {
     const old = Date.now() - 20 * 86400 * 1000
     s.selfLogRows.push({ kind: 'watch', ts: old, at: '09:00', bvid: 'BVold', what: '看完了「很久以前」', thought: '早忘光了' })
@@ -704,7 +715,9 @@ test('WATCH-READ 只看到保留期内；按 bvid 查单条；没交感想要如
 
     const r = await s.tools.watch_read.execute({ days: '3' })
     assert.equal(r.count, 1, '缩短查询窗口不应返回 20 天前的记录')
-    assert.match(r.items[0].thought, /没交感想/, '没感想要说没有，别让它编')
+    assert.equal(r.items[0].thought, undefined, '即使只有一条，最近列表也只给索引')
+    const selected = await s.tools.watch_read.execute({ record_id: r.items[0].record_id })
+    assert.match(selected.items[0].thought, /没交感想/, '没感想要说没有，别让它编')
 
     const one = await s.tools.watch_read.execute({ bvid: 'BVold', days: '30' })
     assert.equal(one.items.length, 1, '按 bvid + 放宽天数能查到')
@@ -713,6 +726,105 @@ test('WATCH-READ 只看到保留期内；按 bvid 查单条；没交感想要如
     const none = await s.tools.watch_read.execute({ bvid: 'BVnotexist' })
     assert.equal(none.items.length, 0)
     assert.match(String(none.note), /没找到/)
+  } finally { s.restore() }
+})
+
+test('多条匹配只列短索引，分页末条仍需选取，重复 BV 可定位原次画面和字幕', async () => {
+  const s = setup({ turnCtx: ownerChat })
+  try {
+    const { put } = createWatchHistory({ dataDir: s.dir, dsh: s.bot.dsh, log: quiet })
+    const read = s.tools.watch_read.execute
+    const ts = Date.now(), bvid = 'BV1GJ411x7h7'
+    for (let i = 0; i < 6; i++) {
+      const file = path.join(s.dir, i + '.jpg')
+      fs.writeFileSync(file, Buffer.from([0xff, 0xd8, 0xff, i]))
+      put({ id: 'session:example:' + i, ts: ts - i * 1000, bvid, title: '片段' + i + '长'.repeat(100),
+        thought: '当时感想' + i, frames: [{ file }], subtitle: { text: '字幕' + i + '词'.repeat(5000) } })
+    }
+    const page = await read({ query: '片段' })
+    assert.equal(page.count, 6)
+    assert.equal(page.nextOffset, 5)
+    assert.equal(page.items.length, 5)
+    assert.equal(new Set(page.items.map(r => r.record_id)).size, 5)
+    assert.ok(page.items.every(r => r.title.endsWith('…')))
+    const tail = await read({ query: '片段', offset: '5' })
+    assert.equal(tail.items.length, 1)
+    for (const result of [page, tail, await read({})]) {
+      assert.equal(result.images.length, 0)
+      assert.doesNotMatch(JSON.stringify(result), /感想|字幕|session:example|\.jpg/)
+    }
+    const record_id = page.items[2].record_id
+    put({ id: 'new', ts: ts + 1, bvid, title: '新一次', thought: '最新感想', frames: [] })
+    put({ id: 'different', ts: ts + 2, bvid: 'BV1gJ411x7h7', title: '仅大小写不同的另一条', frames: [] })
+    assert.equal((await read({ bvid })).items[0].thought, '最新感想')
+    const byPage = await read({ bvid, offset: '3', frames: '0' })
+    assert.equal(byPage.items[0].record_id, record_id)
+    assert.equal(byPage.images.length, 0)
+    assert.match(byPage.items[0].subtitle.text, /^字幕2/)
+    for (const result of [await read({ record_id }), await read({ query: '片段2' })]) {
+      assert.equal(result.items[0].thought, '当时感想2')
+      assert.equal(result.images.length, 1)
+      assert.equal(Buffer.from(result.images[0].data, 'base64').at(-1), 2)
+    }
+    assert.equal(s.prompts.length + s.readBodies.length + s.delivered.length, 0)
+  } finally { s.restore() }
+})
+
+test('观看记录号只作定位，群聊不继承主人私聊权限，公开视频不回填私人内容', async () => {
+  const s = setup({ turnCtx: ownerChat })
+  try {
+    const { put } = createWatchHistory({ dataDir: s.dir, dsh: s.bot.dsh, log: quiet })
+    const read = s.tools.watch_read.execute
+    const original = { ts: Date.now(), bvid: 'BV1GJ411x7h7', title: '公开标题', channel: 'timer',
+      sessionId: 'watch-session', status: 'reported', thought: '私人感想', subtitle: { text: '私人字幕' },
+      frames: [{ file: path.join(s.dir, 'f0.jpg') }] }
+    put({ ...original, id: 'public' })
+    put({ ...original, id: 'private', bvid: 'BV1aa411c7dd', title: '后台点看', channel: 'master', chatKey: ownerChat.chatKey })
+    put({ ...original, id: 'unknown', bvid: 'BVold', title: '未知来源', channel: '' })
+    put({ ...original, id: 'incorrect', bvid: 'BVincorrect', title: '旧误记群', channel: 'master', chatKey: 'group:20002' })
+    put({ ...original, id: 'inline', bvid: 'BVinline', title: '旧就地观看', channel: 'master', status: 'inline', sessionId: 'origin', thought: '' })
+    const records = await read({})
+    assert.equal(records.count, 5)
+    assert.equal((await read({ bvid: original.bvid })).items[0].thought, '私人感想')
+    s.over.turnCtx = { ...ownerChat, chatKey: 'group:20002', isMaster: true, sessionId: 'another' }
+    for (const row of records.items) {
+      assert.equal((await read({ record_id: row.record_id })).count, 0)
+    }
+    const list = await read({})
+    assert.equal(list.count, 1)
+    assert.equal(list.items[0].publicOnly, true)
+    const pub = await read({ bvid: original.bvid })
+    assert.match(pub.items[0].url, /BV1GJ411x7h7/)
+    assert.doesNotMatch(JSON.stringify([pub, list]), /私人|record_id|watch-session|后台点看|未知来源|\.jpg/)
+    s.over.turnCtx.sessionId = 'origin'
+    assert.equal((await read({ bvid: 'BVinline' })).items[0].title, '旧就地观看')
+    s.over.turnCtx = { chatKey: 'private:10002', sessionId: 'recipient' }
+    const recipient = { ...original, id: 'recipient', bvid: 'BVsent', channel: 'master', chatKey: 'private:10002' }
+    put({ ...recipient, sent: false })
+    assert.equal((await read({ bvid: 'BVsent' })).count, 0)
+    put({ ...recipient, sent: false, thought: '' })
+    assert.equal((await read({ bvid: 'BVsent' })).count, 0, '感想为空也不开放后台字幕或图片')
+    put({ ...recipient, sent: true })
+    assert.equal((await read({ bvid: 'BVsent' })).items[0].thought, '私人感想')
+    s.over.turnCtx = null
+    assert.equal((await read({})).ok, false)
+  } finally { s.restore() }
+})
+
+test('就地观看仅当前聊天及主人可见，观看状态也不向别处暴露片名', async () => {
+  const s = setup({ turnCtx: { chatKey: 'group:20001', sessionId: 'first' } })
+  try {
+    const url = 'BV1GJ411x7h7'
+    await s.tools.watch_now.execute({ url }, { agent: { session: { id: 'first' } } })
+    s.over.turnCtx.sessionId = 'second'
+    assert.equal((await s.tools.watch_read.execute({ bvid: url })).images.length, 1)
+    assert.equal((await s.tools.watch_status.execute()).lastWatched.bvid, url)
+    assert.doesNotMatch(JSON.stringify(s.shared.videoWanderStatus().recent), /group:20001/)
+    s.over.turnCtx.chatKey = 'group:20002'
+    assert.equal((await s.tools.watch_read.execute({ bvid: url })).count, 0)
+    assert.equal((await s.tools.watch_status.execute()).lastWatched, null)
+    s.over.turnCtx = ownerChat
+    assert.equal((await s.tools.watch_read.execute({ bvid: url })).images.length, 1)
   } finally { s.restore() }
 })
 
@@ -729,7 +841,7 @@ test('连续视频使用不同会话；原映射保留；过期 self-log 不影�
     const bvid = s.selfLogRows[0].bvid
     s.selfLogRows.length = 0
     s.shared.__dispose?.()
-    reloaded = setup({ dir: s.dir })
+    reloaded = setup({ dir: s.dir, turnCtx: ownerChat })
     const r = await reloaded.tools.watch_read.execute({ bvid })
     assert.equal(r.items.length, 1)
     assert.match(r.items[0].thought, /街道/)
@@ -740,7 +852,7 @@ test('连续视频使用不同会话；原映射保留；过期 self-log 不影�
 
 test('最终提交只接受当前观看的首次结果；旧会话及重复提交不能覆盖', async () => {
   const replies = []
-  const s = setup({ onPrompt: async ({ tools, sid, exec }) => {
+  const s = setup({ turnCtx: ownerChat, onPrompt: async ({ tools, sid, exec }) => {
     replies.push(await tools.report_watched.execute({ thought: '旧会话内容' }, { ...exec, agent: { session: { id: 'old-wander' } } }))
     replies.push(await tools.report_watched.execute({ thought: '应保留的最终感想' }, exec))
     replies.push(await tools.skip_watching.execute({ reason: '不应覆盖' }, exec))
@@ -752,7 +864,7 @@ test('最终提交只接受当前观看的首次结果；旧会话及重复提�
     assert.equal(s.delivered.length, 1)
     assert.match(s.delivered[0].text, /应保留的最终感想/)
     assert.equal(s.shared.__concluded, 1)
-    assert.equal((await s.tools.watch_read.execute({})).items[0].thought, '应保留的最终感想')
+    assert.equal((await s.tools.watch_read.execute({ bvid: s.selfLogRows[0].bvid })).items[0].thought, '应保留的最终感想')
   } finally { s.restore() }
 })
 
@@ -764,7 +876,7 @@ test('旧观看记录补建索引：原始材料配对成功报告，忽略压�
     { type: 'tool/call', seq: 2, data: { name: 'mcp__qq__report_watched', callId: 'r', arguments: JSON.stringify({ thought: '旧感想原文' }) } },
     { type: 'tool/result', seq: 3, data: { message: { source: { callId: 'r' }, content: [{ type: 'text', text: '{"ok":true}' }] } } },
     message(4, '压缩摘要不可当成观看', { op: 'replace', startSeq: 1, endSeq: 3 })]
-  const s = setup({ legacyEvents: events })
+  const s = setup({ turnCtx: ownerChat, legacyEvents: events })
   try {
     s.selfLogRows.push({ kind: 'watch', ts: ts + 1000, bvid: 'BVold', what: '看完了「旧视频完整标题」', thought: '截短的旧感想' })
     const day = new Date(ts)
@@ -780,11 +892,17 @@ test('旧观看记录补建索引：原始材料配对成功报告，忽略压�
     assert.equal((await s.tools.watch_read.execute({ query: '压缩摘要' })).count, 0)
     assert.equal((await s.tools.watch_read.execute({})).count, 1)
     assert.equal(s.prompts.length, 0, '索引迁移不能调用模型')
+    const { put } = createWatchHistory({ dataDir: s.dir, dsh: s.bot.dsh, log: quiet })
+    put({ id: 'another', ts, bvid: 'BVold', title: '同天又看' })
+    const ambiguous = await s.tools.watch_read.execute({ record_id: r.items[0].record_id })
+    assert.equal(ambiguous.images.length, 0, '同日旧版帧不能确定是哪一次时不传图片')
+    put({ id: 'another', ts, bvid: 'BVold', title: '同天又看', frames: [] })
+    assert.equal((await s.tools.watch_read.execute({ query: '同天又看' })).images.length, 0, '新版未留帧不借用同日旧帧')
   } finally { s.restore() }
 })
 
 test('保留期控制查询窗和分页；查询及修改天数不提前清理档案', async () => {
-  const s = setup({ cfg: { historyKeepDays: 30 } })
+  const s = setup({ turnCtx: ownerChat, cfg: { historyKeepDays: 30 } })
   try {
     for (let i = 0; i < 8; i += 1) s.selfLogRows.push({ kind: 'watch', ts: Date.now() - i * 86400000,
       bvid: 'BV' + i, what: '看完了「历史测试' + i + '」', thought: '感想' + i })
@@ -793,8 +911,10 @@ test('保留期控制查询窗和分页；查询及修改天数不提前清理�
     assert.equal(first.nextOffset, 5)
     const next = await s.tools.watch_read.execute({ offset: String(first.nextOffset), frames: '0' })
     assert.equal(next.items.length, 3)
+    assert.equal((await s.tools.watch_read.execute({ record_id: next.items[2].record_id })).items[0].thought, '感想7')
     assert.equal((await s.tools.watch_read.execute({ query: '历史测试7' })).items[0].thought, '感想7')
     s.cfg.historyKeepDays = 3
+    assert.equal((await s.tools.watch_read.execute({ record_id: next.items[2].record_id })).count, 0)
     const pruned = await s.tools.watch_read.execute({ bvid: 'BV7', days: '30' })
     assert.equal(pruned.count, 0)
     const files = fs.readdirSync(path.join(s.dir, 'state', 'video-wander', 'history', 'records'))
@@ -809,7 +929,7 @@ test('保留期控制查询窗和分页；查询及修改天数不提前清理�
 test('每日北京时间23:00清理超过3天的档案和帧；重载、观看、查询与改配置不额外扫描', async (t) => {
   const begin = Date.parse('2026-12-02T22:59:00+08:00')
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: begin })
-  const s = setup()
+  const s = setup({ turnCtx: ownerChat })
   const framesRoot = path.join(s.dir, 'state', 'video-wander', 'frames')
   const stale = (name, ts, nested = false) => {
     const d = path.join(framesRoot, '2026-11-29', name, ...(nested ? ['watch-id'] : []))
@@ -843,7 +963,7 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
     const recordsDir = path.join(s.dir, 'state', 'video-wander', 'history', 'records')
     assert.equal(fs.readdirSync(recordsDir).length, 2)
     s.shared.videoWanderReload()
-    s.bot.currentTurn = () => ({ wakeKind: 'at' })
+    s.bot.currentTurn = () => ({ ...ownerChat, wakeKind: 'at' })
     assert.equal((await s.tools.watch_now.execute({}, { agent: { session: { id: 'private-test' } } })).ok, true)
     assert.ok(fs.existsSync(oldFrame), '重载、查询和观看均不清理过期帧')
     const status = s.shared.videoWanderStatus()
@@ -1039,7 +1159,7 @@ test('字幕贯通：当前观看和独立观看都同步设置、提供字幕�
         syncs += 1
       },
     }
-    s = setup({ shared, turnCtx: {}, sidecarData: {
+    s = setup({ shared, turnCtx: ownerChat, sidecarData: {
       subtitleStatus: 'available', subtitle: { text: '字幕内容'.repeat(200), lines: 80, truncated: false },
     } })
     try {
@@ -1057,11 +1177,12 @@ test('字幕贯通：当前观看和独立观看都同步设置、提供字幕�
       assert.equal(syncs, 1)
       assert.equal(s.readBodies[0].subtitle, true)
       assert.equal(s.readBodies[0].subtitleMaxChars, 500)
-      const original = await s.tools.watch_read.execute({ frames: '0' })
+      const original = await s.tools.watch_read.execute({ query: '测试视频', frames: '0' })
       assert.equal(original.items[0].subtitle.chars, 500)
+      assert.match(original.subtitleNote, /截断/)
       s.shared.__dispose?.()
-      reloaded = setup({ dir: s.dir, shared: { videoSubtitleSettings: shared.videoSubtitleSettings } })
-      const old = await reloaded.tools.watch_read.execute({ frames: '0' })
+      reloaded = setup({ turnCtx: ownerChat, dir: s.dir, shared: { videoSubtitleSettings: shared.videoSubtitleSettings } })
+      const old = await reloaded.tools.watch_read.execute({ record_id: original.items[0].record_id, frames: '0' })
       assert.deepEqual(old.items[0].subtitle, original.items[0].subtitle)
       assert.equal(old.items[0].subtitleStatus, 'available')
       assert.equal(reloaded.readBodies.length, 0, '回看只读本地档案，不重新下载')
@@ -1073,7 +1194,7 @@ test('字幕贯通：当前观看和独立观看都同步设置、提供字幕�
 test('字幕降级：统一开关、无轨和下载失败如实返回，旧档案不冒充没有字幕轨', async (t) => {
   for (const status of ['disabled', 'unavailable', 'login_required', 'download_failed']) await t.test(status, async () => {
     const settings = { subtitle: status !== 'disabled', subtitleMaxChars: 6000 }
-    const s = setup({ turnCtx: {},
+    const s = setup({ turnCtx: ownerChat,
       shared: { videoSubtitleSettings: () => settings },
       sidecarData: status === 'disabled' ? { subtitleStatus: 'available', subtitle: { text: '不应显示' } }
         : { subtitleStatus: status, subtitle: null },
@@ -1083,16 +1204,16 @@ test('字幕降级：统一开关、无轨和下载失败如实返回，旧档�
       assert.equal(r.ok, true, '字幕失败不影响已有画面')
       assert.equal(r.subtitle, null)
       assert.equal(r.subtitleStatus, status)
-      const old = await s.tools.watch_read.execute({ frames: '0' })
+      const old = await s.tools.watch_read.execute({ query: '测试视频', frames: '0' })
       assert.equal(old.items[0].subtitleStatus, status)
       assert.equal(old.items[0].subtitle, null)
     } finally { s.restore() }
   })
   await t.test('旧档案', async () => {
-    const s = setup()
+    const s = setup({ turnCtx: ownerChat })
     try {
       s.selfLogRows.push({ kind: 'watch', ts: Date.now(), bvid: 'BVold', what: '旧记录' })
-      const r = await s.tools.watch_read.execute({ frames: '0' })
+      const r = await s.tools.watch_read.execute({ bvid: 'BVold', frames: '0' })
       assert.equal(r.items[0].subtitleStatus, 'not_recorded')
       assert.equal(r.items[0].subtitle, null)
       assert.equal(s.readBodies.length, 0)

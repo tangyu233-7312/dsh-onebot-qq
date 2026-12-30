@@ -87,8 +87,8 @@ export function setupImageFollowup(bot) {
     const source = names[row.kind] + '消息' + row.messageId
     if (row.kind === 'video') {
       if (!video) return note('最近的是视频。若问的是图片，请确认具体来源。')
-      return note(source + '，先用上下文。画面不足可调 watch_read，message_id="' + row.messageId
-        + '"，按采样序号填 frame 或按秒填 at_sec。以实际采样为准。')
+      return note(source + '，上下文缺画面时用 watch_read，message_id="' + row.messageId
+        + '"，默认带图。可按序号填 frame 或按秒填 at_sec，以实际采样为准。')
     }
     const selected = new Set(Array.from(text.matchAll(/第([一二三四五六七八九十\d]+)张/g), m => ordinal(m[1])))
     if (!selected.size && row.count === 1) selected.add(1)

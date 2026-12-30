@@ -118,10 +118,10 @@ export function createConfigStore({ kernel = null, configPath = '', dataDir = ''
 
     // ③ 热重载：失败 → 回滚 → 再尽力重载回老配置
     try {
+      // reloadConfig 已调用 applyRuntimeConfig。重复应用会把仍在窗口内的插话清掉。
       if (typeof kernel?.reloadConfig === 'function') await maybe(kernel.reloadConfig())
-      // 整批切换只热加载一次，并把实际回读检查放在回滚保护内。
-      if (verify) verify(read())
       else if (typeof kernel?.applyRuntimeConfig === 'function') await maybe(kernel.applyRuntimeConfig(kernel.runtime))
+      if (verify) verify(read())
     } catch (e) {
       let rolled = false
       try {

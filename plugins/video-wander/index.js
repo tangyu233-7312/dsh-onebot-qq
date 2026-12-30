@@ -26,7 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createWatchHistory } from './history.js'
+import { createWatchHistory, visibleWatch, watchRecordId } from './history.js'
 import { createMediaJobs } from '../../kernel/media-jobs.js'
 import { watchSettings } from '../../kernel/watch-settings.js'
 import { isInsidePath } from '../../platform/paths.js'
@@ -125,10 +125,10 @@ export default {
      * 私聊里的它根本不知道，于是出现「唉？已经看了吗？」。台账是跨会话的唯一真相。
      * 内核没暴露 selfLog（老副本 / 单测）时静默降级，不影响看视频。
      */
-    const logSelf = (entry) => {
+    const logSelf = (entry, chatKey = masterTarget()) => {
       try {
-        const turn = bot.currentTurn?.()
-        bot.selfLog?.append?.({ kind: 'watch', ...entry, chatKey: turn?.chatKey || masterTarget() })
+        // 后台感想只发私聊，不能按触发点看的群聊归属。就地观看显式传入当前聊天。
+        bot.selfLog?.append?.({ kind: 'watch', ...entry, chatKey })
       } catch { /* 记账失败不许影响看视频 */ }
     }
     /** 只有 pacing 主动轮占自主观看额度；被叫或无法识别来源时按 master 处理。 */
@@ -568,11 +568,12 @@ export default {
         job?.sending()
         const delivery = job?.delivery ?? (autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {})
         await bot.deliver(to, text, { ...delivery, signal })
-        history.put({ ...row, sent: true })
+        history.put({ ...row, sent: true, chatKey: to })
         if (autonomous && cfg().sendTitle !== false && pluginOn()) {
           bot.shared.recordPublicVideo?.({ bvid: video.bvid, title: video.title, channel: trigger })
         }
-        st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid, title: video.title.slice(0, 60), ok: true, reason: 'sent' })
+        st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid,
+          title: video.title.slice(0, 60), ok: true, reason: 'sent', sent: true, chatKey: to })
         save(st)
         log.info('[看视频的地方] 已发给 ' + to + '：' + video.bvid + '（' + got.thought.length + ' 字）')
         return { ok: true, sent: true, to, bvid: video.bvid }
@@ -695,10 +696,13 @@ export default {
       cleanupTimer.unref?.()
     }
     /** 旧版帧按观看日查，新版直接使用该次观看保存的路径，避免串到同视频的另一次观看。 */
-    function findFrameDir(row) {
+    function findFrameDir(row, records) {
       const explicit = (row.frames || []).map((f) => f.file).filter((f) => f && fs.existsSync(f))
       if (explicit.length) return { dir: path.dirname(explicit[0]), files: explicit }
-      if (!row.bvid || row.frames?.length) return null
+      // 新档案显式保存了空数组时不能回退到同日旧帧。旧版同日重复观看也无法辨别归属。
+      if (!row.bvid || Array.isArray(row.frames)) return null
+      if ((records ?? history.all()).some(other => other.id !== row.id
+        && !Array.isArray(other.frames) && other.bvid === row.bvid && localDate(other.ts) === localDate(row.ts))) return null
       const d = frameDirOf(row.bvid, localDate(row.ts))
       try {
         if (fs.statSync(d).isDirectory()) {
@@ -790,11 +794,13 @@ export default {
     }
 
     bot.registerTool('watch_status', {
-      description: '查自己「看视频」的节奏：多久看一次、今天看了几次、上次看了什么。想确认还能不能看时用。',
+      description: '查自己的观看频率、今日次数、剩余额度及本聊天可见的最近一次观看。',
       parameters: {},
       async execute() {
         const st = state()
-        const last = [...(st.runs || [])].reverse().find((r) => r.ok)
+        const turn = bot.currentTurn?.()
+        const adminQq = bot.core?.adminQq
+        const last = (st.runs || []).findLast(r => r.ok && visibleWatch(r, turn, adminQq))
         const { selfToday, masterToday, selfCap, masterMaxPerDay, summary, timer } = usageOf(st)
         return {
           ok: true,
@@ -816,98 +822,121 @@ export default {
       },
     })
 
-    // ── 工具：翻自己看过的视频（任何会话都能调，只读）──────────
-    // 2026-10-31 线上：主人隔几小时在私聊问「那个《此弟不宜久留》你看了啥」，
-    // 它只剩标题、说"画面没送过来，只能照标题瞎猜" —— 因为看视频那一轮在别的会话里。
-    // 现在：感想原文进流水账（每轮能看到），这份工具有需要时再翻完整记录 + 当时抽的帧。
+    // ── 工具：已读聊天视频按消息回看，自主观看档案按可见范围查找 ──
     bot.registerTool('watch_read', {
-      description: '翻你自己看过哪些 B 站视频：完整感想原文、什么时候看的、链接、保存的平台字幕及当时抽的画面帧（返回可直接看图）。'
-        + '回看当前聊天已读的 QQ 视频或自动解析的 B 站画面时必须填 message_id，仅在上下文缺少画面时使用。'
-        + '想回答「我前几天看的那个视频说了什么」「那天画面是什么样的」就调它；'
-        + '字幕状态 not_recorded 表示旧记录当时没保存字幕，不能据此认定视频没有字幕轨。'
-        + '经历时间线只列观看时间和标题；感想为空不代表没抽帧，是否能看画面以本次图片回执为准。',
+      description: '回看已读的聊天视频用 message_id。查你自己看过的 B 站视频，按 BV 或唯一标题取感想、已存字幕和采样图。最近或多条候选先列索引。'
+        + '画面以实际返回的图片为准。字幕 not_recorded 表示当时未保存。',
       parameters: {
         message_id: { type: 'string', description: '原视频 QQ 消息号。只回看本聊天同一提问者的近期视频，不查自主观看档案。多人另填本次提问 request_id' },
         frame: { type: 'integer', description: '聊天视频的第几张采样图，从 1 开始。与 at_sec 二选一' },
         at_sec: { type: 'number', description: '聊天视频的目标秒，返回最接近的采样画面，须核对实际秒数' },
         resample: { type: 'boolean', description: '仅当用户明确要求重新抽帧时填 true。普通回看省略，优先复用已读画面' },
-        bvid: { type: 'string', description: '想查某一条就填 BV 号；留空 = 看最近的几条' },
-        query: { type: 'string', description: '可选：标题关键词' },
-        days: { type: 'string', description: '可选：只查最近几天；不填就查控制台设置的保留期内全部记录' },
-        offset: { type: 'string', description: '可选：跳过几条结果，用于继续翻页，默认 0' },
-        frames: { type: 'string', description: '要不要连画面一起看：1/true = 带上帧（默认带），0/false = 只看文字' },
+        bvid: { type: 'string', description: '精确 BV 号，默认最近一次' },
+        query: { type: 'string', description: '标题关键词' },
+        record_id: { type: 'string', description: '按索引里的记录号回看那一次' },
+        days: { type: 'string', description: '最近几天，默认全部保留期' },
+        offset: { type: 'string', description: '跳过几条，翻页用上次的 nextOffset' },
+        frames: { type: 'string', description: '看图省略。填字符串 "0" 时，message_id 只列时长和采样点，档案详情只取文字含已存字幕。' },
       },
       async execute(args = {}, exec) {
         if (['message_id', 'frame', 'at_sec', 'resample'].some(key => Object.hasOwn(args, key))) {
+          if (args.record_id != null) return { ok: false, reason: '聊天视频不能与观看档案记录号混用' }
           if (!bot.shared?.readChatVideo) return { ok: false, reason: '本聊天未启用视频画面追问' }
           return bot.shared.readChatVideo(args, exec)
         }
+        const turn = bot.currentTurn?.()
+        if (!turn?.chatKey) return { ok: false, reason: '无法确认本轮会话' }
+        const recordId = String(args.record_id || '').trim()
+        if (args.record_id != null && !/^[a-f0-9]{16}$/.test(recordId)) return { ok: false, reason: '请沿用索引返回的记录号' }
         const wantBvid = String(args.bvid || '').trim()
         const days = Math.min(keepDays(), Math.max(1, Math.round(Number(args.days) || keepDays())))
         const query = String(args.query || '').trim().toLowerCase()
-        const offset = Math.max(0, Math.floor(Number(args.offset) || 0))
+        const offset = recordId ? 0 : Math.max(0, Math.floor(Number(args.offset) || 0))
         const withFrames = !/^(0|false|no|否)$/i.test(String(args.frames ?? '1').trim())
         const since = now() - days * 86400 * 1000
         try { await history.importLegacy() } catch { /* 下方明确提示索引未完成，不冒充无记录 */ }
-        const rows = history.all()
+        // 按记录号只读候选文件，仍验证记录内容、权限及保留期。旧版帧无独立目录时另查同日重看。
+        const records = history.all(recordId)
+        const adminQq = bot.core?.adminQq
+        const rows = records
           .filter((r) => Number(r.ts) >= since)
-          .filter((r) => (wantBvid ? String(r.bvid || '').toLowerCase() === wantBvid.toLowerCase() : true))
+          .filter(r => !wantBvid || r.bvid === wantBvid)
           .filter((r) => !query || String(r.title || '').toLowerCase().includes(query))
+          .map(r => visibleWatch(r, turn, adminQq))
+          .filter(r => r && (!recordId || (!r.publicOnly && watchRecordId(r) === recordId)))
         if (!rows.length) {
           return {
             ok: true,
             items: [],
             count: 0,
             historyWarning: history.warning(),
-            note: (wantBvid ? '没找到 ' + wantBvid : '最近 ' + days + ' 天没有看过视频的记录')
+            note: '没找到本聊天可见的匹配记录'
               + '（控制台保留期 ' + keepDays() + ' 天）',
           }
         }
-        const picked = rows.slice(offset, offset + (wantBvid ? 1 : 5))
-        const items = []
-        const images = []
-        for (const r of picked) {
-          const item = {
-            when: localDate(Number(r.ts)) + ' ' + new Date(r.ts).toLocaleTimeString('zh-CN', { hour12: false }),
-            title: String(r.title || ''),
-            bvid: String(r.bvid || ''),
-            url: biliTargetOf(r.bvid)?.url || '',
-            thought: String(r.thought || '') || '（这次没交感想）',
-            channel: String(r.channel || ''),
-            sessionId: r.sessionId || '',
-            status: r.status,
-            ...subtitleOf(r, !Object.hasOwn(r, 'subtitleStatus')),
-          }
-          if (withFrames && r.bvid) {
-            const fd = findFrameDir(r)
-            if (fd) {
-              item.framesDir = fd.dir
-              item.frames = fd.files.map((f, i) => ({ n: i + 1, path: f }))
-              for (const [i, file] of fd.files.entries()) {
-                if (images.length >= 6) break
-                try {
-                  const buf = await fs.promises.readFile(file)
-                  if (!buf.length) continue
-                  images.push({ path: file, name: String(r.bvid) + '#' + (i + 1),
-                    mediaType: mediaTypeOf(buf), data: buf.toString('base64') })
-                } catch (e) { log.warn('[看视频的地方] 历史帧读取失败 ' + file + ': ' + e.message) }
-              }
-            } else {
-              item.frames = []
-              item.framesGone = '未找到当次保存画面；可能此前已过期清理或当时未留存，不能据标题编画面'
-            }
-          }
-          items.push(item)
+        const detail = Boolean(recordId || wantBvid || (query && rows.length === 1))
+        const picked = rows.slice(offset, offset + (detail ? 1 : 5))
+        const page = { ok: true, count: rows.length, historyWarning: history.warning(),
+          nextOffset: offset + picked.length < rows.length ? offset + picked.length : null }
+        const summary = r => ({
+          when: localDate(Number(r.ts)) + ' ' + new Date(r.ts).toLocaleTimeString('zh-CN', { hour12: false }),
+          title: String(r.title || ''), bvid: String(r.bvid || ''),
+          ...(r.publicOnly ? { publicOnly: true } : { record_id: watchRecordId(r) }),
+        })
+        if (!detail || !picked.length || picked[0].publicOnly) {
+          const items = picked.map(r => {
+            const item = summary(r)
+            if (detail) item.url = biliTargetOf(r.bvid)?.url || ''
+            else if (item.title.length > 80) item.title = item.title.slice(0, 80) + '…'
+            return item
+          })
+          return { ...page, items, images: [], visualStatus: 'not_requested',
+            note: !items.length ? '已到末页' : items.some(r => r.record_id)
+              ? '仅列索引。用 record_id 回看选中的一次。' : '仅有公开资料。' }
         }
+        const r = picked[0]
+        const item = {
+          ...summary(r),
+          url: biliTargetOf(r.bvid)?.url || '',
+          thought: String(r.thought || '') || '（这次没交感想）',
+          channel: String(r.channel || ''),
+          sessionId: r.sessionId || '',
+          status: r.status,
+          ...subtitleOf(r, !Object.hasOwn(r, 'subtitleStatus')),
+        }
+        const images = []
+        if (!withFrames) {
+          // 仅报档案记载，不为文字查询逐档探测文件。旧记录缺少索引时不能断言没有画面。
+          if (r.frames?.length) item.recordedFrames = r.frames.length
+        } else if (r.bvid) {
+          const fd = findFrameDir(r, recordId ? null : records)
+          if (fd) {
+            item.framesDir = fd.dir
+            item.frames = fd.files.map((f, i) => ({ n: i + 1, path: f }))
+            for (const [i, file] of fd.files.entries()) {
+              if (images.length >= 6) break
+              try {
+                const buf = await fs.promises.readFile(file)
+                if (!buf.length) continue
+                images.push({ path: file, name: String(r.bvid) + '#' + (i + 1),
+                  mediaType: mediaTypeOf(buf), data: buf.toString('base64') })
+              } catch (e) { log.warn('[看视频的地方] 历史帧读取失败 ' + file + ': ' + e.message) }
+            }
+            if (!images.length) item.frameNote = '留帧读取失败'
+          } else {
+            item.frames = []
+            item.framesGone = '未找到当次保存画面，可能未留存、已清理或无法区分同日重看。不能据标题编画面。'
+          }
+        } else item.frameNote = '档案缺少 BV 号，无法定位留帧'
         return {
-          ok: true,
-          count: rows.length,
-          items,
+          ...page,
+          items: [item],
           // 内核将字节存为宿主附件，路径仅用于定位原始留帧。
-          images: images.slice(0, 6),
-          nextOffset: offset + picked.length < rows.length ? offset + picked.length : null,
-          historyWarning: history.warning(),
-          note: withFrames ? '' : '按你的要求没带画面',
+          images,
+          ...(item.subtitle?.truncated ? { subtitleNote: '字幕已截断，仅能核对返回的片段。' } : {}),
+          ...(!withFrames ? { visualStatus: 'not_requested',
+            note: '本次只取文字。留帧记录未经核验，需要画面可省略 frames 回看。' }
+            : images.length ? {} : { visualStatus: 'unavailable' }),
         }
       },
     })
@@ -916,15 +945,9 @@ export default {
     // 定时器是「到点自己看」；这个是「聊着聊着想去看看」。
     // 定时、主动接话和点看分别计数。自由时间使用共享预算。
     bot.registerTool('watch_video', {
-      description: '自己挑一个 B 站热门视频看（不需要对方给链接）。'
-        + '调用后会**真的去看**：挑视频 → 下载抽帧 → 写感想 → 把「看了什么 + 感想 + 链接」私聊发给主人。'
-        + '当前这一轮只要回一句「我去翻翻」之类的就行，不用等结果。'
-        + '主人叫你看的**不占额度、不受冷却**；只有你自己起的念头才占「每天自己看几次」的额度。'
-        + '想知道今天看过几个、还剩多少额度，调 watch_status。'
-        + '**在对话里想真的当场看，用 watch_now**（画面会直接给你，你自己说看到什么）；'
-        + 'watch_video 是"点一下，看完另外发给你"，你自己不会亲眼看到画面。'
-        + '自由时间调用会改为直接在当前对话提供画面，不自动给主人汇报；是否分享由你决定。'
-        + '想用的时候：对方让你随便看看、你自己想找点话题、或者闲着没事想翻点新东西。',
+      description: '自选 B 站热门视频。普通聊天按请求启动后台点看，提交的感想另发给主人，回执只表示受理。'
+        + '只想在当前对话看画面用 watch_now。主动接话可自主选片。'
+        + '自由时间直接返回画面，是否分享由你决定。点看与主动观看分开计额，额度见 watch_status。',
       parameters: {},
       async execute(args = {}, exec) {
         const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
@@ -979,9 +1002,7 @@ export default {
           ok: true,
           channel,
           ...(job ? { accepted: true, taskId: job.id } : {}),
-          message: channel === 'self'
-            ? '我去翻翻，看完了把看到的东西发给你'
-            : '好，我这就去看，看完跟你说看到了什么',
+          message: '已启动后台观看，尚未取得结果。提交的感想会另发给主人。',
         }
       },
     })
@@ -1019,15 +1040,11 @@ export default {
     }
 
     const inlineWatch = {
-      description: '**真的在这个对话里看一个 B 站视频**：工具会当场下载并抽几帧，'
-        + '工具回执直接带上那些画面（按时间顺序），然后你自己说看到了什么、想到什么 —— '
-        + '就在这个对话里说，没有人替你转述。'
-        + '不传 url = 看你这条消息里贴的那个（或它刚分享的）；'
-        + '传 url（B 站链接或 BV 号）= 看那条——比如先搜到几个候选、看过标题和简介，'
-        + '觉得值得再花时间看画面，就把链接传进来。'
-        + '主人叫你看的不占自主额度；自由时间采用共享的宽松预算，不要求每看一次都发感想。',
+      description: '当场下载 B 站视频并抽帧，按时间顺序把画面和可用字幕交给当前对话。'
+        + '已看过的视频优先用 watch_read 回看。需要看新视频或进一步观看时，再用本工具。'
+        + '点看不占主动观看额度，自由时间使用共享预算，可自行决定是否分享。',
       parameters: {
-        url: { type: 'string', description: '可选：要看的 B 站视频链接或 BV 号。不传就看你这条消息里贴的那个。' },
+        url: { type: 'string', description: '看指定视频须填 B 站视频链接或 BV 号。省略时自选热门视频。' },
       },
       async execute(args, exec) {
         if (!pluginOn()) return { ok: false, reason: '看视频功能没启用' }
@@ -1102,13 +1119,13 @@ export default {
           const kept = keepFrames(video.bvid, data.frames, id)
           const subtitles = subtitleOf(data)
           log.info('[看视频的地方] 字幕状态=' + subtitles.subtitleStatus + ' 字数=' + (subtitles.subtitle?.chars || 0))
-          history.put({ id, ts: now(), bvid: video.bvid, title: video.title, sessionId: sid,
+          history.put({ id, ts: now(), bvid: video.bvid, title: video.title, sessionId: sid, chatKey: turn.chatKey,
             channel, status: 'inline', thought: '', frames: kept?.frames || [], ...subtitles })
           // 记账（跨会话台账 + 本插件的 runs）
           const st = state()
           st.seen = { ...(st.seen || {}), [video.bvid]: now() }
           if (channel === 'self') st.chatLastAt = now()
-          st.runs.push({ at: now(), trigger: channel, quota: channel === 'self' ? 'self' : channel === 'leisure' ? 'leisure' : 'free', bvid: video.bvid, title: String(video.title || '').slice(0, 60), ok: true, reason: 'inline' })
+          st.runs.push({ at: now(), trigger: channel, quota: channel === 'self' ? 'self' : channel === 'leisure' ? 'leisure' : 'free', bvid: video.bvid, title: String(video.title || '').slice(0, 60), ok: true, reason: 'inline', chatKey: turn.chatKey })
           save(st)
           logSelf({
             what: '看了 B 站视频「' + String(video.title || video.bvid).slice(0, 40) + '」',
@@ -1116,7 +1133,7 @@ export default {
             where: turn.chatKey?.startsWith('group:') ? '群聊' : '私聊',
             channel,
             bvid: video.bvid,
-          })
+          }, turn.chatKey)
           const durSec = Number(data.durationSec) || Number(video.duration) || 0
           if (leisure) {
             const recent = (leisure.watchInterest?.recent || []).filter(id => id !== video.bvid)
@@ -1231,7 +1248,7 @@ export default {
           lastPrunedAt: Number(st.framesPrunedAt) || 0,
         },
         history: { dir: history.root, keepDays: keepDays(), warning: history.warning() },
-        recent: (st.runs || []).slice(-8).reverse(),
+        recent: (st.runs || []).slice(-8).reverse().map(({ chatKey, ...row }) => row),
       }
     }
     /**

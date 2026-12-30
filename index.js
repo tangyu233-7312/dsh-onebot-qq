@@ -24,6 +24,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import crypto from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { createConversationWindow } from './kernel/conversation-window.js'
 import { webLookupHint } from './kernel/web-lookup-policy.js'
 import { registerNativeTools } from './kernel/native-tools.js'
@@ -305,7 +306,7 @@ export async function apply(ctx, bundleConfig = {}) {
       || state.runtimeIgnore?.has?.(String(gid)) === true || state.runtimeIgnore?.has?.(Number(gid)) === true
   }
   const pacing = createPacing({ log: logFor('pacing'), state, dataDir, groupBehavior, groupBlocked })
-  const replyTrace = createReplyTrace(path.join(dataDir, 'state', 'reply-daily.json'), log)
+  const replyTrace = createReplyTrace(path.join(dataDir, 'state', 'reply-daily.json'), log, () => runtime)
   pacing.apply(runtime.pacing)
   const archiveCfg = { ...runtime.archive }
   const archive = createChatArchive(archiveCfg, log)
@@ -373,7 +374,7 @@ export async function apply(ctx, bundleConfig = {}) {
 
   // ── 我自己的流水账（跨会话的自我记录，2026-10-30）───────────────
   // 为什么放内核而不是某个插件：所有插件 + 内核自己都要写它，且要能热改配置（保留天数）。
-  // 「谁干活谁 append」，读取方是每轮 before-turn 的那一行「我今天的经历」。
+  // 「谁干活谁 append」，读取方是每轮 before-turn 的那一行「今日经历摘要」。
   /**
    * 当前生效的人设版本名（2026-10-30 人设版本化）。
    * 唯一真相是 workspace/.persona.json 的 name / 配置里的 activePersona ——
@@ -710,7 +711,7 @@ export async function apply(ctx, bundleConfig = {}) {
   kernel.toolDefs.set('send_message', {
     pluginId: 'kernel',
     description:
-      '把一条文本消息发到 QQ（群或私聊）。这是给 QQ 用户回话的唯一正确方式：不要在正文里写要发的内容，直接调用本工具。'
+      '向 QQ 群或私聊发送文字，内部正文不会送达。可以先查证再回答，也可以先接话再继续办事。'
       + 'target 用会话开头提示里的 [QQ会话 <target>] 原样传入（**只有主人的私聊**例外：可以填别的群 group:<群号> 去串门）；'
       + '引用默认不用你管（内核按回复期间群里插话数自动决定）；'
       + '只在想引用更早的另一条时才传 reply_to（传 0 = 明确不要挂）；内容会被网关强制脱敏并限长。'
@@ -719,7 +720,7 @@ export async function apply(ctx, bundleConfig = {}) {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
       reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
-      final: { type: 'boolean', description: '普通私聊已答完且无需其他操作时填 true。要继续做事就省略，发送后仍能使用工具。' },
+      final: { type: 'boolean', description: '普通私聊请填。答完或问完等回复用 true，还要查资料、办事或补发用 false。其他场景省略。' },
       sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
     },
     async execute(args = {}, exec) {
@@ -753,9 +754,9 @@ export async function apply(ctx, bundleConfig = {}) {
           ? `本轮本来提醒过表情包还没发：下一条 send_message 加 sticker:"${tag}" 就能带一张（不发也行）`
           : '本轮本来提醒过表情包还没发：下一条 send_message 加 sticker:"随便挑" 就能带一张（不发也行）'
       }
-      if (args.final === true && !crossChat && !wantSticker && !out.stickerNote
-        && !r.messageIds && r.deliveryOutcome === 'acknowledged' && r.mode === 'plain') {
-        turns.concludePrivateReply(turnCtx, exec)
+      if (!crossChat && turnCtx.wakeKind === 'private' && r.deliveryOutcome === 'acknowledged') {
+        const blocked = wantSticker || out.stickerNote ? 'sticker' : r.messageIds || r.mode !== 'plain' ? 'format' : null
+        turns.concludePrivateReply(turnCtx, exec, args.final, blocked)
       }
       return out
     },
@@ -1024,7 +1025,7 @@ export async function apply(ctx, bundleConfig = {}) {
     }
   }, { order: 5, pluginId: 'kernel:commands' })
 
-  // ── 内置管线钩子 1.5：before-turn 注入「我今天的经历」一行（2026-10-30）──────
+  // ── 内置管线钩子 1.5：before-turn 注入「今日经历摘要」一行（2026-10-30）──────
   // 这是「跨会话的自我」：DSH 的会话是一条 QQ 线一个，它在家（私聊）不知道自己在群里/看视频的地方
   // 干过什么 —— 于是会出现「唉？已经看了吗？」。这里把它自己的流水账压成一行，每轮都带上。
   //
@@ -1053,7 +1054,7 @@ export async function apply(ctx, bundleConfig = {}) {
       if (ev.isGroup) {
         ev.hint.push(who + promptText('selfLog.group', { log: tl }))
       } else {
-        // `[详细需调用工具查看]`：这一行只是摘要（todayLine 只取最近 6 条、只挑 4 类 kind），
+        // 今日经历只给摘要（todayLine 只取最近 6 条、只挑 4 类 kind），
         // 不加这句它会以为这就是全部，追问细节时凭印象编。详情走 self_log 工具。
         ev.hint.push(who + promptText('selfLog.private', { log: tl }))
       }
@@ -1114,7 +1115,7 @@ export async function apply(ctx, bundleConfig = {}) {
 
   registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRuntime: () => runtime })
 
-  const turns = createTurnLifecycle(kernel, prefix)
+  const turns = createTurnLifecycle(kernel, prefix, () => runtime)
   const { holdTurnSession, holdActiveTurn, bindTurnHooks, pushPendingTurn, removePendingTurn, hasPendingTurn, runningSessions } = turns
   // 重启前读真实活动。入站、批次和主动准备可能嵌套，处理阶段只报告有无。
   let handling = 0
@@ -1221,7 +1222,7 @@ export async function apply(ctx, bundleConfig = {}) {
             log.info('[主动接话] 同群上轮已正常结束，材料完全一致，跳过本次模型请求')
             return false
           }
-          turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText })
+          turnCtx.promptText = buildBatchPrompt(items, { greeted: greetedSessions.has(sid), promptText, toolPolicy: runtime.toolPolicy })
           replyTrace.context(turnCtx._traceIds, items, ev.imageParts)
           if (ev.wake.kind === 'proactive') log.info('[主动接话] 候选入站 → 交模型判断接不接')
           onSubmitting?.()
@@ -1363,7 +1364,7 @@ export async function apply(ctx, bundleConfig = {}) {
   })
   ctx.on('session/event', (session, event) => {
     if (event.type === 'compaction/end' && !event.data?.error) kernel.shared.longMemory?.onCompacted(session?.id)
-    turns.noteEvent(session?.id, event)
+    turns.noteEvent(session?.id, event, session)
     awake.sessionEvent(session, event)
   })
   ctx.on('agent/pre-step', async (payload, next) => {
@@ -1545,6 +1546,16 @@ export async function apply(ctx, bundleConfig = {}) {
     const pending = errs.length > 0 && allowPending && errs.length === 1 && /adminQq/.test(String(errs[0]))
     if (errs.length && !pending) throw new Error('QQ 机器人配置校验失败：' + errs.join('；'))
     const wasReady = configReady
+    // 策略和本轮文案由装配点现读。仅调整这些值时不清窗口、已排队的补充或记忆去重。
+    const liveEdit = wasReady && !pending
+      && (!isDeepStrictEqual(runtime.toolPolicy, next.toolPolicy) || !isDeepStrictEqual(runtime.promptTexts, next.promptTexts))
+      && isDeepStrictEqual({ ...runtime, toolPolicy: next.toolPolicy, promptTexts: next.promptTexts }, next)
+    if (liveEdit) {
+      runtime.toolPolicy = next.toolPolicy
+      runtime.promptTexts = next.promptTexts
+      if (nextRaw !== undefined) raw = nextRaw
+      return reloadResult()
+    }
     configReady = !pending
     kernel.configReady = configReady
     if (pending) {
@@ -1593,6 +1604,9 @@ export async function apply(ctx, bundleConfig = {}) {
     if (!pending && !wasReady && bundleConfig.autoConnect !== false) {
       onebot.connect().catch((e) => log.warn(`配置就绪后自动连接协议端失败（可在控制台点「重新连接 OneBot」）: ${e.message}`))
     }
+    return reloadResult(pending, errs)
+  }
+  function reloadResult(pending = false, errs = []) {
     return {
       ok: true,
       configReady,

@@ -104,5 +104,6 @@ test('QQ内核实际挂接网页策略：同轮重复只执行一次，闲聊不
   assert.equal(calls, 1)
   finish(h, req)
   await emitRaw(h.kernel, groupAtEvent({ text: '请联网搜索OneBot官方资料', messageId: 105 }))
-  assert.match(h.ctx._prompts.at(-1).content[0].text, /联网补查/)
+  assert.match(h.ctx._prompts.at(-1).content[0].text, /文档参考：OneBot v11/)
+  assert.doesNotMatch(h.ctx._prompts.at(-1).content[0].text, /联网补查|web_search|web_fetch/)
 })

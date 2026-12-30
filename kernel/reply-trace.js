@@ -1,4 +1,5 @@
 import { createDailyStats } from './reply-daily.js'
+import { createToolTrace } from './tool-trace.js'
 
 const CAPACITY = 80
 const gateReasons = new Set(['gate-wake:blocklist', 'gate-wake:ignore-group', 'gate-wake:group-allowlist', 'gate-wake:allowed-users'])
@@ -11,9 +12,10 @@ function inboundOutcome(ev) {
   return ev.stopped ? 'handled_or_blocked' : 'not_woken'
 }
 
-export function createReplyTrace(file, log) {
+export function createReplyTrace(file, log, getRuntime) {
   const stats = createDailyStats(file, log)
   const recent = new Map()
+  const toolTrace = createToolTrace(recent, getRuntime)
   let nextId = 0
 
   function begin(ev, at) {
@@ -105,8 +107,10 @@ export function createReplyTrace(file, log) {
   }
 
   return { begin, mark, context, trackInbound, finishInbound, runTool, daily: stats.snapshot, flush: stats.flush,
+    toolTrace, catalog: toolTrace.catalog, toolResult: toolTrace.toolResult,
     snapshot: () => [...recent.values()].reverse().slice(0, 20).map(item => ({ ...item, stages: { ...item.stages },
       ...(item.context ? { context: { ...item.context } } : {}),
+      ...toolTrace.snapshot(item),
       ...(item.tools ? { tools: { ...item.tools } } : {}) })),
   }
 }

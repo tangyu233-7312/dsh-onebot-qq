@@ -9,7 +9,7 @@
  */
 
 import { createEvent } from '../contracts.js'
-import { PROMPT_TEXT_DEFAULTS, renderPromptText } from './prompt-texts.js'
+import { renderPromptText } from './prompt-texts.js'
 
 export { escapeCq, escapeCqText, escapeCqParam } from '../platform/cq-file.js'
 
@@ -607,11 +607,16 @@ export function buildPromptText(ev, opts = {}) {
   const tailId = isSynthTurn
     ? (ev.isGroup ? 'proactive.tail.group' : 'proactive.tail.private')
     : ev.wake?.kind === 'followup' ? 'tail.followup' : 'tail.default'
-  let rawTail = (isSynthTurn && customTail) ? customTail : String(t(tailId)).trim()
-  // 只替换普通私聊的默认收尾。自定义提示、主动轮、插话和自由时间保持原样。
+  // 不读正文做路由。收尾只在普通消息提供一次短提醒，插话不声明提前结束。
+  const check = !synth && !ev._scratch?.awakeDelta && opts.toolPolicy?.enabled !== false
+    && tailId === 'tail.default' && opts.batchTail !== false ? t('tools.reminder') : ''
+  const vars = { check }
+  let rawTail = (isSynthTurn && customTail) ? customTail : String(t(tailId, vars)).trim()
+  // 自定义或清空的普通收尾始终优先。合批的提交上下文在最后一条上。
   if (ev.wake?.kind === 'private' && !ev.isGroup && ev.turnCtx?.deliveryMode === 'queue'
-    && !ev.turnCtx.awakeEpoch && !ev._scratch?.awakeDelta && rawTail === PROMPT_TEXT_DEFAULTS['tail.default']) {
-    rawTail = '[回话用 send_message，不编造对方信息。一次答完请传 "final":true。还要继续发言、翻群或用工具就省略，等回执后继续。]'
+    && !ev.turnCtx.awakeEpoch && !ev._scratch?.awakeDelta && opts.toolPolicy?.privateFinal !== false
+    && rawTail === renderPromptText('tail.default', vars)) {
+    rawTail = String(t('tail.private', vars)).trim()
   }
   // 它自己带了「[提醒: …]」就整句用它，否则补上前缀；**配成空串 = 这轮不带收尾句**（不是悄悄补默认值）
   const tail = rawTail ? (rawTail.startsWith('[') ? '\n' + rawTail : '\n[提醒: ' + rawTail + ']') : ''

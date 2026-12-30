@@ -76,7 +76,7 @@ export function registerChatTasks(kernel, currentTurn) {
   }
   kernel.toolDefs.set('chat_tasks', {
     pluginId: 'kernel',
-    description: '询问画到哪、视频看完了吗、还有哪些后台任务时查询。只返回当前聊天本人可见的生图、点看和唱歌任务。没有结果不代表已送达。',
+    description: '对方在等图、视频或歌，想知道进展时查这里。只读当前聊天本人可见的任务，空列表不能证明已送达，询问进度不授权取消。',
     parameters: {},
     execute() {
       const turn = requester()

@@ -1,5 +1,5 @@
 import { MERGE_DEFAULTS, REPLY_DEFAULTS } from '../kernel/pacing-defaults.js'
-import { SUBMISSION_FAILURE_TEXT } from '../kernel/config-store.js'
+import { SUBMISSION_FAILURE_TEXT, TOOL_INITIATIVES, TOOL_POLICY_DEFAULTS } from '../kernel/config-store.js'
 import { PROMPT_TEXT_DEFS } from '../kernel/prompt-texts.js'
 
 // ============================================================
@@ -136,6 +136,29 @@ export const CORE_CONTROLS = [
     key: 'pacing.merge.skipIfSlowMs', group: '消息设置', type: 'int', label: '慢群不等阈值', unit: '毫秒',
     min: 0, max: 600000, step: 1000, default: 30000,
     hint: '距上一条群消息超过这个间隔 = 不是连发，直接回答、不进合批。',
+  },
+
+  // 工具使用只调整 QQ 对话策略和诊断，保留 DSH 的工具声明、调用权限与插话机制。
+  {
+    key: 'toolPolicy.enabled', group: '工具使用', type: 'bool', label: '主动使用工具', default: TOOL_POLICY_DEFAULTS.enabled,
+    hint: '在对话中提示模型自行查证、了解话题。关闭后仍能调用已授权的工具。不会唤醒群聊，也不会按关键词自动执行。',
+  },
+  {
+    key: 'toolPolicy.initiative', group: '工具使用', type: 'enum', label: '工具使用倾向', default: TOOL_POLICY_DEFAULTS.initiative,
+    options: Object.entries(TOOL_INITIATIVES).map(([value, label]) => ({ value, label })),
+    hint: '开启「主动使用工具」时生效。谨慎侧重必要核实，自然主动鼓励按需了解，积极探索更鼓励深入话题。各档都由模型决定是否调用。',
+  },
+  {
+    key: 'toolPolicy.followThrough', group: '工具使用', type: 'bool', label: '判断是否需要补查', default: TOOL_POLICY_DEFAULTS.followThrough,
+    hint: '提示模型在结果缺少关键依据时继续查证，信息够用就回答。只调整提示，不设置固定查询次数。',
+  },
+  {
+    key: 'toolPolicy.privateFinal', group: '工具使用', type: 'bool', label: '私聊提前收尾', default: TOOL_POLICY_DEFAULTS.privateFinal,
+    hint: '普通私聊中模型明确表示已答完，单条文字发送得到确认且没有新输入时，允许省去后续推理。群聊和插话沿用正常流程。',
+  },
+  {
+    key: 'toolPolicy.diagnostics', group: '工具使用', type: 'bool', label: '工具使用诊断', default: TOOL_POLICY_DEFAULTS.diagnostics,
+    hint: '「总览 → 最近回复诊断」显示有限工具明细和私聊收尾计数。只用内存，重启清零，无正文或参数。关闭后暂停诊断，不影响原有回复统计。',
   },
 
   // ── 主动接话：没人叫也偶尔接一句（高级项默认折叠）─────────────
@@ -365,6 +388,7 @@ export const CORE_CONTROLS = [
 // `helper` 让前端给出「↺ 恢复默认提示词」，`default` 让没改过的人看到出厂原文。
 const PROMPT_TEXT_CONTROLS = PROMPT_TEXT_DEFS.map((def) => ({
   key: def.path || `promptTexts.${def.id}`,
+  promptId: def.id,
   group: '提示词',
   section: def.section,
   type: 'text',

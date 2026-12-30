@@ -300,6 +300,33 @@ test('控制台按用途导航，搜索可直接定位原有表单', async t => 
   assert.equal(countInputs(tree), 1)
 })
 
+test('聊天页可选工具使用倾向，跳转后展开当前文案并可恢复默认', async t => {
+  const schema = await bootSchema(t)
+  const prompt = schema.controls.find(c => c.key === 'promptTexts.tools.natural')
+  assert.ok(prompt)
+  prompt.value = '测试文案'
+  const view = renderClientPage({ tab: 'group:工具使用', schema })
+  const nav = findElement(view.renderShell(), n => n.type === 'nav' && n.props['aria-label'] === '聊天设置')
+  assert.match(textOfNode(nav), /工具使用/)
+  assert.equal(countInputs(view.tree), 5)
+  const select = findElement(view.tree, n => n.type === 'select')
+  assert.equal(select.props.value, 'natural')
+  assert.match(textOfNode(select), /谨慎.*自然主动.*积极探索/)
+  const preview = () => textOfNode(findElement(view.tree, n => n.type === 'details'))
+  assert.match(preview(), /测试文案/)
+  const enabled = schema.controls.find(c => c.key === 'toolPolicy.enabled')
+  enabled.value = false
+  view.rerender()
+  assert.doesNotMatch(preview(), /测试文案/)
+  assert.ok(preview().includes(schema.controls.find(c => c.key === 'promptTexts.tools.followThrough').value))
+  findElement(view.tree, n => n.type === 'button' && textOfNode(n).includes('编辑工具使用提示词')).props.onClick()
+  const editor = view.rerender()
+  assert.equal(findElement(editor, n => n.type === 'textarea' && n.props['aria-label'] === prompt.label).props.defaultValue, prompt.value)
+  assert.equal(view.requests.length, 0)
+  findElement(editor, n => n.type === 'button' && textOfNode(n).includes('恢复默认提示词')).props.onClick()
+  assert.deepEqual(view.requests[0].slice(1), ['set', { key: prompt.key, value: prompt.helperDefault }])
+})
+
 test('「提示词」页：每段提示词都是一个可编辑框（默认收起，点开能看到原文）', async t => {
   const schema = await bootSchema(t)
   const page = schema.controls.filter(c => c.group === '提示词')

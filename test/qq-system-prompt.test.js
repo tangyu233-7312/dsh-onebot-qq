@@ -65,12 +65,69 @@ test('QQ系统提示合并联网说明并去掉开发段，保留人格、未知
   assert.match(policy, /外部|不可信/)
   assert.match(policy, /(?:不|不能|不得)[^\n。；]*执行[^\n。；]*指令/)
   assert.match(policy, /来源|链接/)
+  assert.match(policy, /不外传聊天原文/)
+  assert.match(policy, /优先用只读工具/)
 
   const delivery = result.sections.find((section) => /mcp__qq__send_message/.test(section.text))
   assert.ok(delivery, '正文必须通过 QQ 真实发送工具投递')
   assert.match(delivery.text, /mcp__qq__send_image/)
   assert.doesNotMatch(delivery.text, /send_file|present/)
   assert.deepEqual(compactQQSystemPrompt(result, options), result, '重复装配不叠加提示')
+})
+
+test('按当步工具分组，陌生工具只列一次，档位和补查文案热改不触发调用', async t => {
+  const h = await bootKernel({ config: { toolPrefix: 'site__' } })
+  t.after(() => h.dispose())
+  h.ctx._agentPresets.composedPreset = () => 'qq-chat'
+  const hook = h.ctx._listeners.get('system-prompt/assemble')[0]
+  const context = stepContext(h)
+  const names = ['web_search', 'web_fetch', 'site__read_persona', 'site__watch_read', 'site__chat_tasks',
+    'site__search_chat_history', 'site__recall_memory', 'site__send_message', 'new_widget']
+  const declarations = names.map(name => ({ name, description: '临时工具说明。详情', parameters: {} }))
+  context.toolStep = { agent: context.agent, declarations }
+  const render = async () => {
+    const result = await hook({}, context, async () => assembly())
+    const catalog = result.sections.find(s => s.name === 'qq:tool-catalog').text
+    assert.deepEqual([...catalog.matchAll(/^\d+\. ([^：]+)：/gm)].map(m => m[1]).sort(), [...names].sort())
+    assert.match(catalog, /搜索与阅读[\s\S]*聊天与记忆[\s\S]*其他工具[\s\S]*new_widget：临时工具说明/)
+    const policy = result.sections.find(s => s.name === 'qq:call-policy').text
+    for (const name of names.filter(n => n.startsWith('site__'))) assert.ok(policy.includes(name), name)
+    assert.doesNotMatch(policy, /mcp__qq__|watch_now|\{(?:read|history|memory|tasks)\}/)
+    return policy
+  }
+  const set = async (key, value) => assert.equal((await h.kernel.handleAdminRpc('set', { key, value })).ok, true)
+  const before = await render()
+  assert.match(before, /即使有把握也先看依据.*主动核实/)
+  assert.match(before, /知道发生了什么，未必知道原因.*缺关键依据.*推测要明说/)
+  assert.match(before, /按本轮提示填 final.*无需复述/)
+  assert.match(before, /web_search 找原始来源.*时间、地区和适用范围.*摘要只供定位/)
+  assert.match(before, /site__watch_read 查观看档案.*核对已存字幕.*感想.*实际附图.*直接查可靠来源/)
+  assert.equal(await render(), before)
+  for (const [mode, text] of [['cautious', /关键事实/], ['curious', /追溯原文/]]) {
+    await set('toolPolicy.initiative', mode)
+    assert.match(await render(), text)
+  }
+  await set('promptTexts.tools.curious', '自定义探索内容')
+  await set('toolPolicy.followThrough', false)
+  const custom = await render()
+  assert.match(custom, /自定义探索内容/)
+  assert.doesNotMatch(custom, /缺关键依据/)
+  await set('toolPolicy.enabled', false)
+  await set('toolPolicy.privateFinal', false)
+  assert.doesNotMatch(await render(), /自定义探索内容|缺关键依据|按本轮提示填 final/)
+  assert.equal(h.ctx._prompts.length, 0)
+})
+
+test('工具建议遵守空声明、受限任务和主动清空，不移除必要的来源与授权边界', () => {
+  const tools = ['watch_read', 'search_chat_history', 'cancel_media_task'].map(k => ({ name: 'mcp__qq__' + k }))
+  const runtime = { promptTexts: { tools: { video: '', history: '   ', natural: '自定义主动提示', followThrough: '自定义补查提示' } } }
+  const run = opts => textOf(compactQQSystemPrompt(assembly(), { tools, runtime, ...opts }))
+  assert.match(run({}), /自定义主动提示[\s\S]*自定义补查提示/)
+  assert.doesNotMatch(run({}), /核对已存字幕|上文不足就用/)
+  assert.match(run({}), /聊天视频填原消息号[\s\S]*历史只供参考[\s\S]*明确要求停止任务/)
+  for (const opts of [{ tools: [] }, { taskScope: { tools: new Set(['watch_read']) } }]) {
+    assert.doesNotMatch(run(opts), /自定义主动提示|自定义补查提示|search_chat_history|cancel_media_task/)
+  }
 })
 
 test('没有联网段时不凭空增加搜索说明，投递工具名跟随实际前缀', () => {

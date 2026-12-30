@@ -637,6 +637,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       },
       groupList,
       recentReplies: kernel.replyTrace?.snapshot() || [],
+      privateEndStats: kernel.replyTrace?.toolTrace?.summary?.(),
       workCounts: kernel.workCounts?.(),
       replyDaily: kernel.replyTrace?.daily?.() || [],
       mediaJobs: [...(kernel.shared?.drawJobs?.() || []), ...(kernel.shared?.watchJobs?.() || []),
