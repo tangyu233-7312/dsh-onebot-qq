@@ -242,6 +242,27 @@ test('send_image和空间配图按真实来源授权，公开工作区只用共�
   assert.equal(posts.length, 3, '越权配图不得触达协议端')
 })
 
+test('原创库副本专用，主人特权、共享参考目录及软硬链接都不能借普通发图、改图和空间绕开审核', async t => {
+  const dir = fixtureDir(t), refs = path.join(dir, 'qq-refs')
+  const library = path.join(dir, 'qq-original-stickers')
+  const copy = write(path.join(library, 'A12345678.png'), PNG)
+  const normal = write(path.join(refs, 'normal.png'), PNG)
+  const linked = path.join(refs, 'via-link.png')
+  fs.linkSync(copy, linked)
+  fs.symlinkSync(library, path.join(refs, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')
+  const h = harness(t, dir, { enabled: true, refDir: refs, dailyLimit: 10, maxImages: 1, keepDays: 0 })
+  files.setup(h.bot); imagegen.setup(h.bot); qzone.setup(h.bot)
+  h.setTurn({ chatKey: 'private:10001', isMaster: true })
+  const run = (name, args) => h.tools.get(name).execute(args)
+  assert.deepEqual((await run('list_images', { where: 'refs' })).items.map(i => i.path), [normal])
+  for (const file of [copy, linked, path.join(refs, 'alias', path.basename(copy))]) {
+    await assert.rejects(run('send_image', { target: 'group:20001', file }), /来源权限/)
+    await assert.rejects(run('generate_image', { prompt: '测试', image: file }), /来源权限/)
+    assert.match((await run('post_qzone', { content: '测试', images: file })).reason, /来源权限/)
+  }
+  assert.equal(h.sent.length, 0)
+})
+
 test('空间全局跳过原因不进入群或公开工作区status与命令回执，主人私聊可管理', async t => {
   const h = harness(t, fixtureDir(t), { enabled: true, nudgeHour: 0 })
   qzone.setup(h.bot)

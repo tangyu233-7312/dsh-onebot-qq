@@ -114,9 +114,22 @@ const configSchema = {
     type: 'int', default: 3000, min: 0, unit: '毫秒', group: '唤醒', label: '回戳冷却',
     hint: '同一聊天中，同一个人在冷却内重复戳机器人时，不重复回戳和回话。0 不限制。',
   },
+  activePoke: {
+    type: 'bool', default: true, group: '唤醒', label: '允许主动戳一戳',
+    hint: '聊天时可自行戳一下刚发消息的群友或私聊好友，不定时找人。群聊还需允许本群表情包。与被戳回一句分开控制。',
+  },
+  activePokeCooldownSec: {
+    type: 'int', default: 300, min: 30, max: 3600, step: 1, unit: '秒', group: '唤醒',
+    parentKey: 'gate-wake.activePoke', label: '主动戳人间隔',
+    hint: '同一聊天共用。即使投递未确认，也不会马上再戳。',
+  },
   lineHistorySize: {
     type: 'int', default: 3, min: 0, max: 12, unit: '句', group: '唤醒', label: '呼名和回戳避开最近几句',
     hint: '同一聊天内，纯呼名和回戳各记各的。句子用完先复用最早的一句。0 完全随机，不改变冷却时间。',
+  },
+  parentQuoteChars: {
+    type: 'int', default: 80, min: 0, max: 120, unit: '字', group: '唤醒', label: '引用再往前看一条',
+    hint: '直接引用的消息也有引用时，最多补一小段原话。只取同一聊天的文字，不读取上层附件。0 关闭。',
   },
 }
 
@@ -309,6 +322,9 @@ async function handlePoke(bot, ev, notice) {
   if (effective(bot, 'pokeBack') === false || !ev.mentionedSelf) return
   const poker = notice?.userId ?? ev.sender?.qq ?? null
   const scratch = scratchOf(bot, ev.chatKey)
+  // 主动戳后对方立刻戳回来，到这里收住。与普通回戳的冷却分开。
+  const last = scratch.activePoke
+  if (last?.user === poker && Date.now() - last.at < 10000) return
   if (inCooldown(scratch, `poke:${poker ?? ''}`, effective(bot, 'pokeCooldownMs'))) return
   // 回戳是锦上添花：适配器没有 poke / 本机 QQ 不支持 send_poke / 接口抽风，都不该连带着把话也吞了
   let poked = false
@@ -418,6 +434,22 @@ export default {
     }
     // 现读：内核/控制台若替换了 runtimeIgnore，以它为准（没有就用本插件这份）
     const runtimeOf = (b) => b.runtimeIgnore ?? b.state?.runtimeIgnore ?? runtimeIgnore
+
+    // 贴回应或主动戳人时再次核实当前名单。私聊没有群名单，仍受全局名单限制。
+    if (bot.shared) bot.shared.canReactWith = (gid, qq) => {
+      if (gid && blocked(effective(bot, 'groupUserBlocklist'), gid)?.includes(qq)) return false
+      if (qq === Number(bot.cfg.adminQq)) return true
+      const members = gid && allowed(effective(bot, 'groupUserAllowlist'), gid)
+      const users = toNumList(effective(bot, 'allowedUsers'))
+      return (!members?.length || members.includes(qq)) && (!users.length || users.includes(qq))
+    }
+    if (bot.shared) bot.shared.activePoke = (chat, user) => {
+      if (!effective(bot, 'enabled') || !effective(bot, 'activePoke')) return null
+      const scratch = scratchOf(bot, chat)
+      const ms = Math.min(3600, Math.max(30, Number(effective(bot, 'activePokeCooldownSec')) || 300)) * 1000
+      if (scratch.activePoke && Date.now() - scratch.activePoke.at < ms) return null
+      return () => { scratch.activePoke = { user, at: Date.now() } }
+    }
 
     /** 门禁拦下：统一置 stopped + 原因（后续阶段全跳过 = 不写留档、不采集表情） */
     const stopGate = (ev, why, reason) => {

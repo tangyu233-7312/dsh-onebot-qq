@@ -21,6 +21,7 @@ import { isInsidePath } from '../../platform/paths.js'
 import { cqImage } from '../../platform/cq-file.js'
 import { createSourceAccess, isWithinRealDirectory } from './sources.js'
 import { hasQuotedFileRequest, fileReadIdentity } from './read-consent.js'
+import { detailSchema, setupImageDetails } from './image-detail.js'
 
 /** target 只认这两种形态（sendImageTo 的校验口径） */
 const TARGET_RE = /^(group|private):(\d{1,12})$/
@@ -51,7 +52,7 @@ function destName(name) {
 }
 
 /**
- * 取入站文件字节。`ev.files` 给 `{ name, url, path, size, fileId }`：
+ * 取入站文件流。`ev.files` 给 `{ name, url, path, size, fileId }`：
  *   · url/path 是**这台机器上真实存在**的本地文件 → 直接读；
  *   · url 是 http 直链 → 下载；
  *   · 只有 fileId（或容器路径读不到）时 → 回协议端要 http 直链（getFileUrl）→ 下载；
@@ -62,15 +63,21 @@ function destName(name) {
  * 以前先信它 → existsSync false → 报「文件段没有可取的地址（缺 url）」，
  * 用户看到的就是"文件发了三遍都收不到"。（2026-11-18 踩过）
  */
-async function fetchFileBytes(bot, f, ctx = {}) {
+async function fileSource(bot, f, ctx = {}) {
+  // 直到写端已打开才创建读流，避免来源被清理时 error 早于消费者监听。
+  async function* localFile(file) { yield* fs.createReadStream(file) }
+  async function chunks(res) {
+    // 正式宿主使用 fetch 的可读流，兼容只提供 arrayBuffer 的适配器。
+    return res.body ?? [Buffer.from(await res.arrayBuffer())]
+  }
   const src = String(f?.url || f?.path || '')
-  if (src && fs.existsSync(src) && fs.statSync(src).isFile()) return fs.readFileSync(src)
+  if (src && fs.existsSync(src) && fs.statSync(src).isFile()) return localFile(src)
   let directError
   if (/^https?:\/\//.test(src)) {
     try {
       const res = await fetch(src, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return Buffer.from(await res.arrayBuffer())
+      return chunks(res)
     } catch (e) { directError = e }
   }
   // ① 容器部署的关键一步：拿 file_id 换 http 直链（宿主机能下，协议端自己回源）
@@ -78,7 +85,7 @@ async function fetchFileBytes(bot, f, ctx = {}) {
     const url = await bot.onebot.getFileUrl(f.fileId, ctx)
     if (url) {
       const res = await fetch(url, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) })
-      if (res.ok) return Buffer.from(await res.arrayBuffer())
+      if (res.ok) return chunks(res)
       throw new Error(`直链下载 HTTP ${res.status}（签名链接可能已过期，重发一次文件即可）`)
     }
   }
@@ -86,16 +93,36 @@ async function fetchFileBytes(bot, f, ctx = {}) {
   if (f?.fileId && typeof bot.onebot?.getFile === 'function') {
     const info = await bot.onebot.getFile(f.fileId)
     const local = info?.file
-    if (local && fs.existsSync(local) && fs.statSync(local).isFile()) return fs.readFileSync(local)
+    if (local && fs.existsSync(local) && fs.statSync(local).isFile()) return localFile(local)
     if (info?.url && /^https?:\/\//.test(info.url)) {
       const res = await fetch(info.url, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) })
       if (!res.ok) throw new Error(`溯源直链 HTTP ${res.status}`)
-      return Buffer.from(await res.arrayBuffer())
+      return chunks(res)
     }
   }
-  if (directError) throw new Error(`原文件直链下载失败，且未取得新的可下载地址：${directError.message}`)
-  if (src) throw new Error(`文件不在这台机器上: ${src.slice(0, 80)}`)
+  if (directError) throw new Error('原文件直链下载失败，且未取得新的可下载地址')
+  if (src) throw new Error('文件不在这台机器上')
   throw new Error(f?.fileId ? `协议端没给可下载地址（file_id 有，直链取不到）` : '文件段没有可取的地址（缺 url 且缺 file_id）')
+}
+
+// 不信任附件自报的大小。落盘成功前不登记来源，错误或超限时只撤掉本次独占创建的半份文件。
+async function saveUpload(dest, source, limit, active) {
+  let handle, total = 0, complete = false
+  try {
+    handle = await fs.promises.open(dest, 'wx', 0o600)
+    for await (const chunk of source) {
+      total += chunk.byteLength
+      if (limit && total > limit) return null
+      if (!active()) throw new Error('文件接收已取消')
+      await handle.writeFile(chunk)
+    }
+    complete = active()
+    if (!complete) throw new Error('文件接收已取消')
+    return total
+  } finally {
+    await handle?.close()
+    if (!complete && handle) await fs.promises.unlink(dest).catch(() => {})
+  }
 }
 
 export default {
@@ -106,9 +133,7 @@ export default {
     enabled: {
       type: 'bool', default: true, group: '文件与图片', section: '开关与收件目录',
       label: '文件与图片（收文件 + 发图）',
-      hint: '总开关：关 = 不接收入站文件、send_image 拒绝发图（纯文本照常）。'
-        + '\n下面按「收文件 → 存哪 → 能读什么 → 发图」分了几个可折叠的小节；'
-        + '想调哪一块就点开哪一块，不用从头翻到尾。',
+      hint: '关闭后不接收入站文件，不能放大查看、圈图或用 send_image 发图。普通文字聊天照常。',
     },
     downloadPolicy: {
       type: 'enum', default: 'woken', group: '文件与图片', section: '收文件：何时下、多大、几个',
@@ -141,6 +166,7 @@ export default {
       hint: '默认 **5 天**：每 24 小时检查一次，把超过这个天数的入站文件删掉（0 = 永不清）。'
         + '删的只是上面那个收件目录里的东西，不碰人设、记忆、聊天记录。',
     },
+    ...detailSchema,
     imageWhitelist: {
       type: 'group', default: [], group: '文件与图片', section: '发图',
       label: '可发图片目录白名单',
@@ -180,8 +206,17 @@ export default {
       // 内核注入缺失时（单测/手工装配）的兜底：数据目录 + 临时根
       return [String(bot.core?.dataDir || '.'), String(bot.core?.tmp?.root || '')].filter(Boolean)
     }
-    // 空间配图沿用这一份目录白名单；它仍须独立检查真实调用来源。
-    if (bot.shared) bot.shared.fileTransfer = { imageRoots: whitelist }
+    // 仅记短期撤回通知的聊天与消息号。正在解码、扫描或等待附件时也能撤销本轮许可。
+    const recalls = new Map()
+    const forget = (chat, id) => {
+      if (id == null) return
+      recalls.set((chat || '*') + '/' + id, Date.now() + 30 * 60000)
+      while (recalls.size > 512) recalls.delete(recalls.keys().next().value)
+    }
+    const revoked = (chat, id) => recalls.get(chat + '/' + id) > Date.now() || recalls.get('*/' + id) > Date.now()
+    // 空间配图沿用这一份目录白名单，仍须独立检查真实调用来源。
+    if (bot.shared) bot.shared.fileTransfer = { imageRoots: whitelist, revoked, forget, enabled: enabledNow }
+    const imageDetails = setupImageDetails(bot, { resolve: file => resolveAllowedImage(file, whitelist()), revoked })
     const sharedImage = file => {
       const refs = bot.shared?.imagegen?.isSharedReference
       const inRefs = typeof refs === 'function' ? refs(file) : isWithinRealDirectory(file, path.join(String(bot.core?.dataDir || '.'), 'qq-refs'))
@@ -255,6 +290,7 @@ export default {
       const limitBytes = maxFileBytes()
       const maxMB = Number(cfgNow().maxFileMB) || 0
       const dir = uploadDirNow()
+      const active = () => enabledNow() && !ev.stopped && !revoked(ev.chatKey, ev.messageId) && !revoked(ev.chatKey, ev.replyToId)
       try {
         fs.mkdirSync(dir, { recursive: true })
       } catch (e) {
@@ -262,27 +298,28 @@ export default {
         return
       }
       for (const f of picked) {
+        if (!active()) return
         const label = f?.name || '?'
         const declared = Number(f?.size) || 0
         if (limitBytes && declared > limitBytes) {
           ev.hint.push(bot.prompt('file.tooBigDeclared', { name: label, max: maxMB, size: (declared / 1048576).toFixed(1) }))
-          log.info(`跳过超大入站文件 ${label}（声明 ${declared} 字节 > ${limitBytes}）`)
+          log.info(`跳过超大入站文件（声明 ${declared} 字节 > ${limitBytes}）`)
           continue
         }
         try {
-          const buf = await fetchFileBytes(bot, f, {
+          const dest = path.join(dir, destName(label))
+          const source = await fileSource(bot, f, {
             groupId: ev.groupId ?? null,
             // 私聊时发送者就是文件所有者；群聊也带上（会话类型判断错时还有一次机会）
             userId: ev._scratch?.replyFileSender ?? ev.sender?.qq ?? null,
             fileHash: f?.fileHash || '',
           })
-          if (limitBytes && buf.length > limitBytes) {
+          const size = await saveUpload(dest, source, limitBytes, active)
+          if (size == null) {
             ev.hint.push(bot.prompt('file.tooBigActual', { name: label, max: maxMB }))
-            log.info(`跳过超大入站文件 ${label}（下载后 ${buf.length} 字节 > ${limitBytes}）`)
+            log.info(`文件流超过接收上限（${limitBytes} 字节），已停止接收`)
             continue
           }
-          const dest = path.join(dir, destName(label))
-          fs.writeFileSync(dest, buf)
           sources.remember(dest, ev.chatKey)
           const extras = scratch.turnExtras || (scratch.turnExtras = {})
           const grants = extras.fileReadGrants || (extras.fileReadGrants = [])
@@ -293,14 +330,15 @@ export default {
           const isZip = /\.zip$/i.test(label)
           ev.hint.push(bot.prompt('file.saved', {
             path: dest,
-            size: (buf.length / 1024).toFixed(1),
+            size: (size / 1024).toFixed(1),
             zipTip: isZip ? bot.prompt('file.zipTip') : '',
           }))
-          log.info(`QQ 文件已保存: ${dest}（${buf.length} 字节，来自 ${label}）`)
+          log.info(`QQ 文件已保存（${size} 字节）`)
         } catch (e) {
           // 落盘失败也如实告知；不抛，别让一个坏文件拖垮整条消息
-          log.warn(`QQ 文件接收失败 (${label}): ${e.message}`)
-          ev.hint.push(bot.prompt('file.failed', { name: label, error: e.message }))
+          const error = /^(?:直链下载 HTTP \d+|溯源直链 HTTP \d+|原文件直链下载失败|文件不在这台机器上|协议端没给可下载地址|文件段没有可取的地址|文件接收已取消)/.exec(e?.message)?.[0] || '直链或文件不可用'
+          log.warn(`QQ 文件接收失败：${error}`)
+          ev.hint.push(bot.prompt('file.failed', { name: label, error }))
         }
       }
     }
@@ -321,14 +359,15 @@ export default {
 
     // ── 出站：发图工具（引擎会加工具前缀，名字沿用旧工具，人设/指令文件不用改） ──
     bot.registerTool('send_image', {
-      description: '把服务器上的本地图片发到 QQ 会话（只能发图，不能发文件）。'
-        + '图片路径必须在白名单目录下，且来自当前会话或明确共享的参考图/表情包库；caption 里不要写服务器内部信息。',
+      description: '发本聊天或共享库白名单图片。本轮提问者直发或引用的静图可改用 zoom 只看局部，或 mark 圈图发回，两者互斥。位置均按整图从左上起算。',
       parameters: {
         target: { type: 'string', required: true, description: '会话目标，形如 group:<群号> 或 private:<QQ号>' },
-        file: { type: 'string', required: true, description: '服务器上的本地图片绝对路径（必须在白名单目录下）' },
-        text: { type: 'string', description: '随图发送的一句说明文字' },
+        file: { type: 'string', required: true, description: '图片绝对路径，按提示原样传入' },
+        zoom: { type: 'string', description: '只看不发。九宫格 1–9（逐行）或千分比 x,y,宽,高' },
+        mark: { type: 'string', description: '需要指位置才填，格式同 zoom，分号隔开至多三处，发整图' },
+        text: { type: 'string', description: '随图说明，勿写内部路径' },
       },
-      async execute(args) {
+      async execute(args, exec) {
         if (!enabledNow()) throw new Error('文件与发图未启用（file-transfer.enabled=false）：先去控制台「文件与图片」页打开开关')
         const target = String(args?.target || '')
         if (!TARGET_RE.test(target)) {
@@ -336,10 +375,11 @@ export default {
         }
         const turn = bot.currentTurn?.()
         if (!turn?.chatKey) throw new Error('拿不到可信当前会话，不能发送图片；请重试。')
+        if (args.zoom !== undefined || args.mark !== undefined) return imageDetails(args, turn, exec)
         const masterPrivate = turn.isMaster === true && turn.chatKey === `private:${bot.core?.adminQq}`
         if (!masterPrivate && target !== turn.chatKey) throw new Error('图片只能发送到真实当前会话，不能通过 target 切换目标。')
         const real = resolveAllowedImage(String(args?.file || ''), whitelist())
-        if (!sharedImage(real) && !sources.allows(real, turn)) throw new Error('当前会话没有这张图片的来源权限；请先在本会话发图，或使用共享参考图。')
+        if (!sources.allows(real, turn, sharedImage(real))) throw new Error('当前会话没有这张图片的来源权限；请先在本会话发图，或使用共享参考图。')
         const r = await bot.sendMedia(target, cqImage(real), String(args?.text ?? '').trim())
         const messageId = r && typeof r === 'object' ? (r.messageId ?? null) : (r ?? null)
         log.info(`发出图片 ${target} (${real}, id=${messageId ?? '?'})`)

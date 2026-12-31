@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { cqMedia } from '../../platform/cq-file.js'
 import { createModelCatalog } from './models.js'
 import { createVoiceJobs } from './jobs.js'
+import { createVoiceLines } from './lines.js'
 import { sanitizeTaskReason } from './sanitize-task-reason.js'
 import { hasQuotedFileRequest } from '../file-transfer/read-consent.js'
 
@@ -84,6 +85,9 @@ export default {
     const cfg = () => bot.cfg || {}
     const log = bot.log || console
     const ttsOn = () => cfg().ttsEnabled === true
+    const lines = createVoiceLines(bot)
+    if (bot.shared) bot.shared.forgetVoiceLines = lines.forget
+    bot.on('before-turn', lines.describe, { order: 51 })
     const singOn = () => cfg().singEnabled === true
     const requesterOf = turn => Number(turn?.senderQq) || 0
     const isMasterQq = qq => Number(qq) > 0 && Number(qq) === Number(bot.core?.adminQq)
@@ -270,7 +274,7 @@ export default {
 
     /** 音频 → silk → 发出去。 */
     async function sendAsVoice(target, audioPath, caption = '', { signal, turn, free = false,
-      deferredTask = false, onSending, kind = 'tts' } = {}) {
+      deferredTask = false, onSending, kind = 'tts', speech } = {}) {
       const cancelled = () => signal?.aborted || (!deferredTask && turn?._finished)
         || (free && bot.shared?.freeTime?.active(turn) !== true)
         || bot.allowedInGroup?.(target, kind) === false || !(kind === 'sing' ? singOn() : ttsOn())
@@ -312,11 +316,12 @@ export default {
       if (!r.ok) return { ok: false, reason: `转语音失败：${r.reason}` }
       try {
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次语音已取消，未发送' }
-        await bot.sendMedia(target, cqMedia('record', r.silk), caption || '', {
+        const receipt = await bot.sendMedia(target, cqMedia('record', r.silk), caption || '', {
           groupCapability: kind,
           ...(turn ? { turnCtx: turn } : {}), ...(deferredTask ? { deferredTask: true } : {}),
           ...(onSending ? { onSending } : {}),
         })
+        if (kind === 'tts' && speech && !cancelled()) lines.remember(receipt, splitText(speech).display)
         return { ok: true, seconds: r.seconds, bytes: r.bytes }
       } catch (e) {
         if (deferredTask) throw e // 保留协议明确拒绝或未确认的原始投递结果
@@ -592,6 +597,8 @@ export default {
       ;(bot.shared.chatTasks ??= {}).song = taskView
     }
     bot.onDispose?.(() => {
+      lines.forget()
+      if (bot.shared?.forgetVoiceLines === lines.forget) delete bot.shared.forgetVoiceLines
       voiceJobs.close()
       if (bot.shared?.songJobs === voiceJobs.snapshot) delete bot.shared.songJobs
       if (bot.shared?.chatTasks?.song === taskView) delete bot.shared.chatTasks.song
@@ -606,6 +613,7 @@ export default {
         + '返回 ok:false（太长/没配/合成失败）就正常用文字说完，别解释为什么没语音。',
       parameters: {
         text: { type: 'string', description: '要念的话（可带 (情绪) / [音效] 标签）', required: true },
+        replay: { type: 'integer', description: '重演本轮直接引用的本机语音 ID，text 只填一个情绪标签或空串。' },
         caption: { type: 'string', description: '随语音附一句文字，一般不用给' },
       },
       async execute(args, exec) {
@@ -614,6 +622,8 @@ export default {
         const target = turn?.chatKey
         if (!target) return { ok: false, reason: '没有进行中的会话' }
         if (bot.allowedInGroup?.(target, 'tts') === false) return { ok: false, blocked: true, reason: '本群已关闭语音输出' }
+        const speech = args?.replay == null ? args?.text ?? '' : lines.replay(turn, args.replay, args?.text)
+        if (speech == null) return { ok: false, blocked: true, reason: '本轮没有可重演的语音，或语气标签不合规。未合成。' }
         const cap = Math.max(0, Number(cfg().ttsPerTurn))
         if (cap <= 0) return { ok: false, reason: '配置不允许主动发语音，用文字说' }
         const free = bot.shared?.freeTime?.active(turn) === true
@@ -631,9 +641,14 @@ export default {
         turn.voiceSpoke = sent + 1
         let delivered = false
         try {
-          const r = await makeSpeech(args?.text ?? '', exec?.signal)
+          const r = await makeSpeech(speech, exec?.signal)
           if (!r.ok) { log.warn(`[语音] 合成失败（降级为文字）: ${r.reason}`); return r }
-          const s = await sendAsVoice(target, r.audio, args?.caption || '', { signal: exec?.signal, turn, free })
+          const s = await sendAsVoice(target, r.audio, args?.caption || '', {
+            signal: exec?.signal, turn, free, speech,
+            onSending: args?.replay == null ? undefined : () => {
+              if (lines.replay(turn, args.replay, args.text) !== speech) throw new Error('原语音已过期或撤回，停止重演')
+            },
+          })
           fsp.unlink(r.audio).catch(() => {})
           if (!s.ok) return s
           delivered = true
@@ -880,7 +895,7 @@ export default {
         if (free && !bot.shared.freeTime.claim(turn, 'tts').ok) return
         const r = await makeSpeech(text)
         if (!r.ok) { log.warn(`[语音] 自动朗读跳过：${r.reason}`); return }
-        const s = await sendAsVoice(target, r.audio, '', { turn, free })
+        const s = await sendAsVoice(target, r.audio, '', { turn, free, speech: text })
         fsp.unlink(r.audio).catch(() => {})
         if (s.ok) log.info(`[语音] 自动朗读 ${s.seconds}s → ${target}`)
       } catch (e) {

@@ -1,5 +1,6 @@
 /** 普通图、被引图与转发图共享下载/缩图路径；转发图另外限制数量、字节及耗时。 */
 import fs from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { detectImageMediaType, promptSpeakerName } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 import { appendForwardStatus } from './forward-context.js'
@@ -279,6 +280,18 @@ export async function loadIncomingImages(ev, { onebot, tmp, shrink = async (buf)
       if (history) { historyMedia++; historyFrames += frames.length; if (stored.hash) historySeen.set(stored.hash, name) }
       else if (stored.hash) hashes.add(stored.hash)
       ev.imagePaths.push(tmpPath)
+      // 只登记本次确实附上的直发、直接引用或已核实追问静图。不给历史、转发、表情和视频帧派生权限。
+      if (!history && !forwarded && !im.isSticker && !tmpPath.endsWith('.gif') && !ev._scratch.awakeDelta
+          && ev.sender?.qq && /^-?[1-9]\d*$/.test(ev.messageId) && /^-?[1-9]\d*$/.test(sourceMessageId)
+          && stored.bytes.length <= 12 * 1048576) {
+        const shrunk = buf !== stored.bytes
+        const grants = ev._scratch.imageDetails ??= []
+        const { chatKey, messageId, index: slot } = source || mediaSource(ev, im, index)
+        grants.push({ path: tmpPath, source: { chatKey, messageId, index: slot },
+          requestId: String(ev.messageId), requester: String(ev.sender.qq),
+          hash: (!shrunk && stored.hash) || createHash('sha256').update(buf).digest('hex'),
+          originalHash: shrunk ? stored.hash : undefined })
+      }
       if (forwarded) im._forwardResult = { ok: true }
       report?.record(im, index, { ok: true })
     } catch (error) {

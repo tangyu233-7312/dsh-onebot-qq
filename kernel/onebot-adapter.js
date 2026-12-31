@@ -429,11 +429,30 @@ export class OneBotAdapter {
 
   // ── 其它 OneBot 接口 ──────────────────────────────────────
 
+  /** 贴在既有消息上，成功没有新消息号。协议拒绝、断线和超时一律不重试。 */
+  async react(messageId, emojiId) {
+    const action = 'set_msg_emoji_like'
+    let response
+    try {
+      response = await this._post(action, { message_id: Number(messageId), emoji_id: String(emojiId), set: true }, 4000)
+    } catch { /* 无法判断动作是否生效 */ }
+    const { status, data, bodyError } = response || {}
+    if (!bodyError && status >= 200 && status < 300 && data?.status === 'ok'
+      && (data.retcode === 0 || data.retcode === '0')) return { ok: true }
+    if (response && deliveryResponse(action, response).error?.deliveryOutcome === 'rejected') {
+      return { ok: false, rejected: true, reason: '协议端拒绝贴回应，可能不支持这项操作。' }
+    }
+    return { ok: false, unknown: true, reason: '贴回应结果未确认，不要重试或补发。' }
+  }
+
   /** 撤回一条消息（OneBot delete_msg）。加 15s 超时：协议端 recallMsg 会卡十几秒。 */
   async recall(messageId) {
     try {
       const { data } = await this._post('delete_msg', { message_id: Number(messageId) }, 15000)
-      if (data.status === 'ok') return { ok: true }
+      if (data.status === 'ok') {
+        this.onRecalled?.(messageId)
+        return { ok: true }
+      }
       const raw = String(data?.wording || data?.message || '')
       this.log.warn(`[撤回] 失败 (message_id=${messageId}): ${raw.slice(0, 500) || '（无原文）'}`)
       return { ok: false, raw, msg: recallFailureText(raw) }
@@ -525,9 +544,9 @@ export class OneBotAdapter {
   }
 
   /** 按消息 ID 反查单条消息（OneBot get_msg，用于引用唤醒判定与被引正文/图片提取）。 */
-  async msgById(messageId) {
+  async msgById(messageId, timeoutMs = 6000) {
     try {
-      const { data } = await this._post('get_msg', { message_id: Number(messageId) }, 6000)
+      const { data } = await this._post('get_msg', { message_id: Number(messageId) }, timeoutMs)
       const msg = data?.status === 'ok' ? data.data : null
       const receipt = this.#privateTargets.get(String(messageId))
       if (receipt && receipt.self === this.selfId && Date.now() - receipt.at < 86400000
@@ -776,8 +795,9 @@ export class OneBotAdapter {
     const { type, id } = chatTarget(chatKey)
     const params = type === 'group' ? { group_id: id, user_id: Number(userId) } : { user_id: Number(userId) }
     try {
-      const { data } = await this._post('send_poke', params)
-      return data.status === 'ok'
+      const { status, data, bodyError } = await this._post('send_poke', params, 4000)
+      return !bodyError && status >= 200 && status < 300 && data?.status === 'ok'
+        && (data.retcode === 0 || data.retcode === '0')
     } catch (e) {
       this.log.debug(`戳一戳失败(忽略): ${e.message}`)
       return false

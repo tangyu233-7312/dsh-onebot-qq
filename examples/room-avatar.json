@@ -1,0 +1,504 @@
+{
+  "format": "qq-room/1",
+  "name": "小满",
+  "colors": {
+    "hair": "#39304f",
+    "braid": "#28223f",
+    "ribbon": "#ff704d",
+    "face": "#ffcfaa",
+    "eyes": "#2e2038",
+    "outfit": "#2ca69d",
+    "trim": "#efd77e",
+    "socks": "#ffefd8",
+    "blush": "#f58477",
+    "pants": "#47405f"
+  },
+  "parts": [
+    {
+      "shape": "rod",
+      "joint": "legL",
+      "at": [-0.146,0.267,0],
+      "size": [0.169,0.403,0.169],
+      "color": "pants"
+    },
+    {
+      "shape": "rod",
+      "joint": "legL",
+      "at": [-0.146,0.152,0],
+      "size": [0.177,0.098,0.177],
+      "color": "socks"
+    },
+    {
+      "shape": "cushion",
+      "joint": "legL",
+      "at": [-0.146,0.091,0.029],
+      "size": [0.213,0.154,0.309],
+      "color": "#733f40"
+    },
+    {
+      "shape": "soft",
+      "joint": "legL",
+      "at": [-0.146,0.048,0.034],
+      "size": [0.221,0.061,0.31],
+      "color": "socks"
+    },
+    {
+      "shape": "ball",
+      "joint": "armL",
+      "at": [-0.311,0.69,0.033],
+      "size": [0.235,0.441,0.217],
+      "color": "outfit",
+      "rotate": [0.024,0,-0.29]
+    },
+    {
+      "shape": "ball",
+      "joint": "armL",
+      "at": [-0.377,0.514,0.066],
+      "size": [0.168,0.172,0.164],
+      "color": "face"
+    },
+    {
+      "shape": "ball",
+      "joint": "armL",
+      "at": [-0.347,0.569,0.056],
+      "size": [0.189,0.115,0.202],
+      "color": "socks"
+    },
+    {
+      "shape": "rod",
+      "joint": "legR",
+      "at": [0.146,0.267,0],
+      "size": [0.169,0.403,0.169],
+      "color": "pants"
+    },
+    {
+      "shape": "rod",
+      "joint": "legR",
+      "at": [0.146,0.152,0],
+      "size": [0.177,0.098,0.177],
+      "color": "socks"
+    },
+    {
+      "shape": "cushion",
+      "joint": "legR",
+      "at": [0.146,0.091,0.029],
+      "size": [0.213,0.154,0.309],
+      "color": "#733f40"
+    },
+    {
+      "shape": "soft",
+      "joint": "legR",
+      "at": [0.146,0.048,0.034],
+      "size": [0.221,0.061,0.31],
+      "color": "socks"
+    },
+    {
+      "shape": "ball",
+      "joint": "armR",
+      "at": [0.311,0.69,0.033],
+      "size": [0.235,0.441,0.217],
+      "color": "outfit",
+      "rotate": [0.024,0,0.29]
+    },
+    {
+      "shape": "ball",
+      "joint": "armR",
+      "at": [0.377,0.514,0.066],
+      "size": [0.168,0.172,0.164],
+      "color": "face"
+    },
+    {
+      "shape": "ball",
+      "joint": "armR",
+      "at": [0.347,0.569,0.056],
+      "size": [0.189,0.115,0.202],
+      "color": "socks"
+    },
+    {
+      "shape": "cap",
+      "joint": "body",
+      "at": [0,0.639,0],
+      "size": [0.604,0.455,0.483],
+      "color": "outfit"
+    },
+    {
+      "shape": "rod",
+      "joint": "body",
+      "at": [0,0.451,0],
+      "size": [0.597,0.084,0.48],
+      "color": "trim"
+    },
+    {
+      "shape": "cushion",
+      "joint": "body",
+      "at": [0,0.633,0.184],
+      "size": [0.314,0.157,0.091],
+      "color": "socks"
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0,0.87,0],
+      "size": [0.647,0.219,0.51],
+      "color": "trim"
+    },
+    {
+      "shape": "box",
+      "joint": "body",
+      "at": [-0.081,0.76,0.21],
+      "size": [0.016,0.187,0.016],
+      "color": "socks",
+      "rotate": [0,0,-0.09]
+    },
+    {
+      "shape": "box",
+      "joint": "body",
+      "at": [0.081,0.76,0.21],
+      "size": [0.016,0.187,0.016],
+      "color": "socks",
+      "rotate": [0,0,0.09]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [0,1.258,-0.091],
+      "size": [0.99,0.987,0.824],
+      "color": "hair"
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [0,1.202,0.063],
+      "size": [0.897,0.809,0.781],
+      "color": "face"
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [-0.422,1.274,0.115],
+      "size": [0.237,0.671,0.39],
+      "color": "hair",
+      "rotate": [0,0,-0.112]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.427,1.024,-0.091],
+      "size": [0.269,0.409,0.281],
+      "color": "braid",
+      "rotate": [0,0,0.11]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.459,0.931,-0.148],
+      "size": [0.284,0.119,0.258],
+      "color": "ribbon"
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.437,0.847,-0.132],
+      "size": [0.233,0.207,0.27],
+      "color": "hair",
+      "rotate": [0,0,0.3]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.482,0.73,-0.163],
+      "size": [0.207,0.207,0.25],
+      "color": "hair",
+      "rotate": [0,0,0.3]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.527,0.613,-0.194],
+      "size": [0.181,0.207,0.23],
+      "color": "hair",
+      "rotate": [0,0,0.3]
+    },
+    {
+      "shape": "round",
+      "joint": "eyes",
+      "at": [-0.169,1.196,0.408],
+      "size": [0.139,0.194,0.065],
+      "color": "eyes",
+      "rotate": [0,-0.335,0]
+    },
+    {
+      "shape": "ball",
+      "joint": "eyes",
+      "at": [-0.169,1.162,0.429],
+      "size": [0.096,0.099,0.036],
+      "color": "#824940",
+      "rotate": [0,-0.335,0]
+    },
+    {
+      "shape": "bead",
+      "joint": "eyes",
+      "at": [-0.186,1.239,0.444],
+      "size": [0.044,0.054,0.027],
+      "color": "socks"
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.261,1.094,0.349],
+      "size": [0.122,0.049,0.027],
+      "color": "blush",
+      "rotate": [0,-0.58,0]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.171,1.337,0.397],
+      "size": [0.118,0.022,0.026],
+      "color": "hair",
+      "rotate": [0,-0.31,-0.123]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [0.422,1.274,0.115],
+      "size": [0.237,0.671,0.39],
+      "color": "hair",
+      "rotate": [0,0,0.112]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.427,1.024,-0.091],
+      "size": [0.269,0.409,0.281],
+      "color": "braid",
+      "rotate": [0,0,-0.11]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.459,0.931,-0.148],
+      "size": [0.284,0.119,0.258],
+      "color": "ribbon"
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.437,0.847,-0.132],
+      "size": [0.233,0.207,0.27],
+      "color": "hair",
+      "rotate": [0,0,-0.3]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.482,0.73,-0.163],
+      "size": [0.207,0.207,0.25],
+      "color": "hair",
+      "rotate": [0,0,-0.3]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.527,0.613,-0.194],
+      "size": [0.181,0.207,0.23],
+      "color": "hair",
+      "rotate": [0,0,-0.3]
+    },
+    {
+      "shape": "round",
+      "joint": "eyes",
+      "at": [0.169,1.196,0.408],
+      "size": [0.139,0.194,0.065],
+      "color": "eyes",
+      "rotate": [0,0.335,0]
+    },
+    {
+      "shape": "ball",
+      "joint": "eyes",
+      "at": [0.169,1.162,0.429],
+      "size": [0.096,0.099,0.036],
+      "color": "#824940",
+      "rotate": [0,0.335,0]
+    },
+    {
+      "shape": "bead",
+      "joint": "eyes",
+      "at": [0.148,1.239,0.444],
+      "size": [0.044,0.054,0.027],
+      "color": "socks"
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.261,1.094,0.349],
+      "size": [0.122,0.049,0.027],
+      "color": "blush",
+      "rotate": [0,0.58,0]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0.171,1.337,0.397],
+      "size": [0.118,0.022,0.026],
+      "color": "hair",
+      "rotate": [0,0.31,0.123]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [0,1.098,0.441],
+      "size": [0.068,0.037,0.019],
+      "color": "#8c403d"
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [-0.286,1.483,0.154],
+      "size": [0.305,0.428,0.24],
+      "color": "hair",
+      "rotate": [0.299,-0.24,-0.639]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [-0.143,1.499,0.262],
+      "size": [0.305,0.428,0.24],
+      "color": "hair",
+      "rotate": [0.299,-0.12,-0.493]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [0,1.509,0.298],
+      "size": [0.305,0.428,0.24],
+      "color": "hair",
+      "rotate": [0.299,0,-0.347]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [0.143,1.499,0.262],
+      "size": [0.305,0.428,0.24],
+      "color": "hair",
+      "rotate": [0.299,0.12,-0.201]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [0.286,1.483,0.154],
+      "size": [0.305,0.428,0.24],
+      "color": "hair",
+      "rotate": [0.299,0.24,-0.055]
+    },
+    {
+      "shape": "round",
+      "joint": "body",
+      "at": [-0.011,1.694,-0.013],
+      "size": [1.078,0.384,0.907],
+      "color": "outfit",
+      "rotate": [0,0,-0.105]
+    },
+    {
+      "shape": "ball",
+      "joint": "body",
+      "at": [-0.026,1.887,-0.045],
+      "size": [0.122,0.076,0.122],
+      "color": "outfit"
+    },
+    {
+      "shape": "cone",
+      "joint": "body",
+      "at": [0.343,1.555,0.333],
+      "size": [0.085,0.138,0.038],
+      "color": "#ffb335",
+      "rotate": [0,0.346,0]
+    },
+    {
+      "shape": "cone",
+      "joint": "body",
+      "at": [0.378,1.528,0.32],
+      "size": [0.085,0.138,0.038],
+      "color": "#ffb335",
+      "rotate": [0,0.346,-1.257]
+    },
+    {
+      "shape": "cone",
+      "joint": "body",
+      "at": [0.364,1.485,0.325],
+      "size": [0.085,0.138,0.038],
+      "color": "#ffb335",
+      "rotate": [0,0.346,-2.513]
+    },
+    {
+      "shape": "cone",
+      "joint": "body",
+      "at": [0.322,1.485,0.341],
+      "size": [0.085,0.138,0.038],
+      "color": "#ffb335",
+      "rotate": [0,0.346,-3.77]
+    },
+    {
+      "shape": "cone",
+      "joint": "body",
+      "at": [0.308,1.528,0.346],
+      "size": [0.085,0.138,0.038],
+      "color": "#ffb335",
+      "rotate": [0,0.346,-5.027]
+    },
+    {
+      "shape": "cushion",
+      "joint": "phone",
+      "at": [0,0.717,0.433],
+      "size": [0.236,0.361,0.051],
+      "color": "#253449",
+      "rotate": [-0.22,0,0]
+    },
+    {
+      "shape": "bead",
+      "joint": "phone",
+      "at": [0.067,0.812,0.492],
+      "size": [0.039,0.039,0.024],
+      "color": "socks"
+    },
+    {
+      "shape": "soft",
+      "joint": "book",
+      "at": [-0.139,0.694,0.372],
+      "size": [0.294,0.297,0.047],
+      "color": "#39ad9e",
+      "rotate": [-0.299,0.49,0]
+    },
+    {
+      "shape": "soft",
+      "joint": "book",
+      "at": [0.139,0.694,0.372],
+      "size": [0.294,0.297,0.047],
+      "color": "#248a89",
+      "rotate": [-0.299,-0.49,0]
+    },
+    {
+      "shape": "rod",
+      "joint": "mic",
+      "at": [0.213,0.842,0.423],
+      "size": [0.052,0.311,0.052],
+      "color": "braid",
+      "rotate": [0,0,0.472]
+    },
+    {
+      "shape": "ball",
+      "joint": "mic",
+      "at": [0.141,0.991,0.425],
+      "size": [0.139,0.158,0.144],
+      "color": "#253449"
+    },
+    {
+      "shape": "rod",
+      "joint": "brush",
+      "at": [-0.332,0.779,0.349],
+      "size": [0.023,0.409,0.023],
+      "color": "#ffb335",
+      "rotate": [0,0,-0.251]
+    }
+  ]
+}

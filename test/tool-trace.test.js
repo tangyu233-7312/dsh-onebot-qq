@@ -8,11 +8,11 @@ const watch = 'mcp__qq__watch_read'
 const names = [send, watch, 'web_search', 'mcp__qq__report_watched']
 const secret = '不应回显的内容'
 
-async function start(t, toolPolicy = {}, hasProjection = true, earlyUser = false, beforeInput) {
+async function start(t, toolPolicy = {}, hasProjection = true, earlyUser = false, beforeInput, input = {}) {
   const { kernel, ctx, dispose, sent } = await bootKernel({ config: { toolPolicy, pacing: { merge: { enabled: false }, reply: { enabled: false } } } })
   t.after(dispose)
   if (beforeInput) await beforeInput(kernel)
-  await emitRaw(kernel, privateEvent({ text: secret }))
+  await emitRaw(kernel, { ...privateEvent({ text: secret }), ...input })
   const request = ctx._prompts[0]
   const header = { config: { provider: 'test', model: 'combo:兜底' }, tools: names.map(name => ({ name, description: secret })) }
   const session = { id: request.sessionId, ...(hasProjection ? { requestHeader: () => header } : {}) }
@@ -81,6 +81,19 @@ function watchStep(h, opts = {}) {
   h.emit('tool/result', { step: 1, message: { toolCallId: callId, isError: false } })
   h.emit('step/end', { step: 1 })
 }
+
+test('私聊文字后戳一戳不虚增第二条发送或缺失回执，也不请求自动停轮', async t => {
+  const h = await start(t, {}, true, false, undefined, { sub_type: 'friend', message_id: 710 })
+  h.kernel.onebot.poke = async () => true
+  watchStep(h)
+  assert.equal(await sendStep(h, 2, false), 0)
+  assert.equal(await sendStep(h, 3, undefined, { args: { text: '', poke: true, reply_to: 710 } }), 0)
+  h.emit('turn/end', { reason: { kind: 'completed' } })
+  const { privateObservationStats: stats } = await h.kernel.handleAdminRpc('status')
+  assert.equal(stats.multi, 0)
+  assert.equal(stats.incomplete, 0)
+  assert.equal(h.sent.length, 1)
+})
 
 for (const [mode, choices, counts] of [
   ['答完后只写正文', [false, true], { more: 1, candidate: 1, text: 1 }],

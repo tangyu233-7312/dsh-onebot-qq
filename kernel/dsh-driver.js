@@ -286,6 +286,7 @@ export function createDshDriver(opts) {
         }
       }
       log.warn(`${kind === 'size' ? '图片超出 DSH 限额' : '本会话模型不支持图片'}，尝试仅提交文字 (${sessionId})`)
+      submission.onTextOnly?.()
       await submitPrompt(sessionId, [
         { type: 'text', text: promptText + degradeSuffix(kind, imageCount) },
       ], submission)
@@ -393,12 +394,14 @@ export function createDshDriver(opts) {
       if (!Array.isArray(list) || !list.length) return ''
       ev._scratch ||= {}
       const cfg = opts.historyConfig?.()
-      const { lines, messages, next } = groupHistoryWindow(list, {
-        groupId: ev.groupId, exclude: ids, count, previous, cfg,
+      const primary = ev.wake?.kind === 'proactive' ? [] : undefined
+      const { lines, visibleText, messages, next } = groupHistoryWindow(list, {
+        groupId: ev.groupId, exclude: ids, count, previous, cfg, primary,
         since: Date.now() - historyNumber(cfg, 'groupContextMinutes') * 60000,
       })
       // 图片使用完整最近窗口，独立于文字增量水位。
       ev._scratch['media:historyMessages'] = messages
+      ev._scratch.historyTextIds = visibleText
       if (state && next != null) ev._scratch.commitGroupContext = () => {
         if (state.lastContextId === previous) state.lastContextId = next
       }
@@ -409,7 +412,9 @@ export function createDshDriver(opts) {
         ev._scratch.proactiveHistory = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex')
       }
       if (!lines.length) return ''
-      return '\n' + (header ? header + '\n' : '') + lines.join('\n')
+      const block = (header ? header + '\n' : '') + lines.join('\n')
+      if (primary?.length) ev._scratch.proactiveLines = { block, primary }
+      return '\n' + block
     } catch (e) {
       log.debug(`取群聊上文失败 (${ev.groupId}): ${e.message}`)
       return ''

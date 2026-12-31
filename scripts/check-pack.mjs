@@ -48,6 +48,9 @@ const FORBIDDEN = [
 const REQUIRED = [
   'package.json',
   'index.js',
+  'client.js',
+  'client.loft.js',
+  'examples/room-avatar.json',
   'contracts.js',
   'bin/dsh-onebot-qq.mjs',
   'kernel/config-store.js',

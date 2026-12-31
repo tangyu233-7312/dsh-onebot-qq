@@ -27,6 +27,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { cqImage } from '../../platform/cq-file.js'
+import { reservedOriginal } from '../file-transfer/sources.js'
 
 /** 内置默认句池（配置里 lines 为空时用） */
 const DEFAULT_LINES = [
@@ -247,6 +248,7 @@ export default {
           const files = imageFiles()
           if (files.length && Math.random() * 100 < pct) {
             const file = pickOne(files)
+            if (reservedOriginal(file, bot.core?.dataDir)) return sent
             try {
               const r = await bot.sendMedia(chatKey, cqImage(file), '')
               log.info(`[入群欢迎] 附图 ${path.basename(file)} → ${chatKey}（${r?.messageId ?? 'ok'}）`)

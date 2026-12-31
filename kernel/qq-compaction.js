@@ -48,9 +48,10 @@ export async function apply(ctx) {
   } catch { /* 宿主未提供此模块时保留原始预设 */ }
   if (supportsTail == null) ctx.logger.warn('无法确认宿主的压缩能力，保留 QQ 原始预设')
   const policy = { supportsTail, byType: false, uniform: null, base: null }
-  ctx.on('internal/config', (fiber, next) => {
+  // 旧 Cordis 将 Fiber 绑定为 this，第一参是原配置（可以为空）。新版改为第一参传 Fiber。
+  ctx.on('internal/config', function (fiber, next) {
     const config = next()
-    const row = fiber.entry?.options
+    const row = (this?.entry ?? fiber?.entry)?.options
     if (row?.id !== 'preset-qq-chat' || row.name !== '@deepseek-ai/dsh-agent-preset') return config
     const preset = adaptQQPreset(config, supportsTail)
     const basic = qqCompaction(preset)

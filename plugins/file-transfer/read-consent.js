@@ -15,11 +15,15 @@ export function fileReadIdentity(file) {
   return { path: real, bytes: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs }
 }
 
-export function hasCurrentFileGrant(file, turn) {
-  if (!turn?.chatKey || turn._finished) return false
+export function hasCurrentFileGrant(file, turn, revoked) {
+  if (!turn?.chatKey || turn._finished || turn._effects?.closed) return false
   const now = fileReadIdentity(file)
-  return Array.isArray(turn.fileReadGrants) && turn.fileReadGrants.some(grant =>
+  const grants = turn._selectedRequest && !turn.awakeEpoch && turn._inputs
+    ? turn._inputs.flatMap(input => input.fileReadGrants || []) : turn.fileReadGrants
+  return Array.isArray(grants) && grants.some(grant =>
     grant.chatKey === turn.chatKey && grant.messageId != null && grant.replyToId != null
+    && (!turn._selectedRequest || String(grant.messageId) === String(turn.triggerMsgId))
+    && !revoked?.(turn.chatKey, grant.messageId) && !revoked?.(turn.chatKey, grant.replyToId)
     && (grant.expiresAt == null || grant.expiresAt > Date.now())
     && grant.files?.some(row => row.path === now.path && row.bytes === now.bytes
       && row.mtime === now.mtime && row.ctime === now.ctime))

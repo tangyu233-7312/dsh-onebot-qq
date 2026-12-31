@@ -262,10 +262,10 @@ test('失效图片不触发提醒，清单去重限量且不泄露目录，未�
   assert.equal(h.sent.length, 1)
 })
 
-test('表情设置归入四节，库目录标记重启，采集上限热改不移除已有图', async t => {
+test('表情设置按用途分节，库目录标记重启，采集上限热改不移除已有图', async t => {
   const h = await boot(t, { collect: true, max: 10 })
   const rows = h.kernel.adminSchema().controls.filter(c => c.group === '表情包' && c.type !== 'info')
-  assert.deepEqual(new Set(rows.map(c => c.section)), new Set(['发送与轮换', '私聊提醒', '群聊提醒', '图库与采集']))
+  assert.deepEqual(new Set(rows.map(c => c.section)), new Set(['发送与轮换', '私聊提醒', '群聊提醒', '图库与采集', '原创表情包']))
   assert.equal(rows.find(c => c.key === 'stickers.dir').restartRequired, true)
   const input = path.join(h.dataDir, 'sample.png')
   const dir = path.join(h.dataDir, 'qq-stickers')

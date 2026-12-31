@@ -81,11 +81,13 @@ export class PrivateObservation {
     if (this.expected?.id !== data.callId || name !== this.expected?.name || !entry.call.name) this.blocked = true
     this.expected = undefined
     if (name === this.prefix + 'send_message') {
+      const args = rawArgs(data.arguments)
+      // 戳人不产生文字回执，也不应把「文字 + 戳人」记为私聊多发或漏发。
+      if (args?.poke === true) { this.blocked = true; return }
       entry.send = true
       this.attempts++
       if (!this.ready) this.blocked = true
       if (!this.blocked) {
-        const args = rawArgs(data.arguments)
         if (args?.target !== this.target || typeof args.final !== 'boolean') this.blocked = true
         else entry.declared = args.final
       }

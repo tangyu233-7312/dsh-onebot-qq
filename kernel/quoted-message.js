@@ -1,4 +1,4 @@
-import { extractText, promptMessageBody, promptSpeakerName, senderNameOf } from './format.js'
+import { clipChars, extractText, promptMessageBody, promptSpeakerName, senderNameOf } from './format.js'
 import { renderPromptText } from './prompt-texts.js'
 
 // 两条引用可能在第一条完成唤醒判定前同时到达。只共享正在进行的请求。
@@ -78,7 +78,39 @@ export async function loadQuotedMessage(ev, onebot) {
   }
 }
 
-export async function appendQuotedMessage(ev, { onebot, promptText = renderPromptText }) {
+// 只取上层文字，不递归装配引用，也不把它作为附件、权限、记忆或工具调用的来源。
+async function appendParentText(ev, parsed, onebot, promptText, limit) {
+  const id = parsed.quotes[0]
+  const batch = ev._scratch.contextBatch
+  const scope = batch ?? ev._scratch
+  if (!(limit > 0) || scope.parentQuoteUsed || parsed.quotes.length !== 1
+    || !/^-?[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))
+    || !ev.rawSegments?.some(seg => seg.type === 'reply' && String(seg.data?.id ?? seg.data?.message_id) === String(ev.replyToId))
+    || (batch?.events ?? [ev]).some(row => [String(row.messageId), String(row.replyToId)].includes(id))) return
+  if (!promptText('quote.parent').trim()) return
+  await scope.groupContext
+  const history = batch?.snapshot?._scratch ?? ev._scratch
+  if (ev.stopped || history.historyTextIds?.has(id)) return
+  scope.parentQuoteUsed = true
+  const row = history['media:historyMessages']?.find(m => String(m.message_id ?? m.messageId) === id)
+  // 群历史来自当前群；单独反查时要求协议返回完整的消息号与归属，不再扩大查询窗口。
+  const parent = row && ev.isGroup ? { ...row, group_id: row.group_id ?? row.groupId ?? ev.groupId }
+    : await onebot.msgById(id, 600)
+  if (ev.stopped || String(parent?.message_id ?? parent?.messageId) !== id
+    || ownership({ ...ev, replyToId: id }, parent, onebot) !== 'same') return
+  const source = extractText(parent.message ?? parent.raw_message ?? '', onebot.selfId)
+  if (source.quotes.some(q => [id, String(ev.messageId), String(ev.replyToId)].includes(q))) return
+  const text = source.rawSegments.filter(s => s?.type === 'text')
+    .map(s => s.data?.text ?? s.text ?? '').join('').trim()
+  if (!text) return
+  const name = promptSpeakerName(clipChars(senderNameOf(parent.sender, parent.user_id), 24))
+  const snippet = clipChars(text, Math.min(120, Math.trunc(limit)))
+  const hint = promptText('quote.parent', { reply: ev.replyToId, name,
+    text: promptMessageBody(snippet) + (snippet.length < text.length ? '…' : '') })
+  if (hint) ev.hint.push(hint)
+}
+
+export async function appendQuotedMessage(ev, { onebot, promptText = renderPromptText, parentQuoteChars = 80 }) {
   if (!ev.replyToId || ev._scratch.quoteText) return
   let message
   try { message = await loadQuotedMessage(ev, onebot) } catch { /* 与找不到原消息同样处理 */ }
@@ -115,5 +147,10 @@ export async function appendQuotedMessage(ev, { onebot, promptText = renderPromp
     }
   }
   ev._scratch.replyRawSegments = parsed.rawSegments
+  ev._scratch.replyAuthorQq = qq
   ev._scratch.replyForwards = parsed.forwards
+  if (parsed.quotes.length) {
+    try { await appendParentText(ev, parsed, onebot, promptText, parentQuoteChars) }
+    catch { /* 可选的上层原话取不到，保留直接引用 */ }
+  }
 }

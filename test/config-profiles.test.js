@@ -50,6 +50,7 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   for (const values of [{ adminQq: 1 }, { 'pacing.reply.enabled': true }, { 'toolPolicy.privateSeries': true }, { 'long-memory.llmReasoningEffort': '未知' },
     { 'toolPolicy.privateObserve': true }, { 'pacing.reply.hourlyMax': '额外文案' }, { 'pacing.reply.minGapMs': { foo: true } },
     { 'persona-voice.addresses': '' }, { 'stickers.favoriteIds': 1 }, { 'imagegen.reviewEnabled': true },
+    { 'gate-wake.activePoke': true }, { 'gate-wake.activePokeCooldownSec': 30 },
     { 'long-memory.chatCorrections': true }, { 'video-wander.contentMaxResults': 3 }]) {
     assert.equal(isPublicProfile({ version: 1, values }), false)
   }

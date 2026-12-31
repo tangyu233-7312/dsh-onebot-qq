@@ -63,6 +63,20 @@ export function setupVideoReview(bot, { allowed, remember, recent }) {
 
   // 一个 DSH 回合的并行工具共用剩余帧数；长时间任务不能把结果交给已重置的会话。
   const budgets = new WeakMap()
+  // 局部放大和聊天视频回看共用整轮画面额度，并行调用不重复领用。
+  function frames(turn) {
+    const key = turn._effects ?? turn
+    const budget = budgets.get(key) ?? { used: 0, zooms: 0, busy: false }
+    budgets.set(key, budget)
+    const used = (turn._inputs || [turn]).reduce((n, input) => n + (input._inputFrames || 0), 0)
+    return { budget, left: (Number(bot.cfg.turnMaxFrames) || 12) - used - budget.used - budget.zooms }
+  }
+  bot.shared.claimZoomFrame = turn => {
+    const { budget, left } = frames(turn)
+    if (budget.busy || left <= 0) return false
+    budget.zooms++
+    return true
+  }
   bot.shared.readChatVideo = async (args, exec) => {
     const turn = bot.currentTurn()
     if (!turn?.sessionId || !turn._hasAnchor || !ordinary(turn.wakeKind) || !turn.senderQq || turn.awakeEpoch || turn.alarmId)
@@ -82,12 +96,9 @@ export function setupVideoReview(bot, { allowed, remember, recent }) {
     const textOnly = /^(0|false|no|否)$/i.test(String(args.frames ?? '1').trim())
     if (textOnly) return { ok: true, message_id: row.messageId, duration: video.duration, sampleTimes: video.refs.map(frameTimeLabel),
       visualStatus: 'not_requested', note: '仅列采样时间。看图时沿用 message_id，省略 frames。' }
-    const key = turn._effects ?? turn
-    const budget = budgets.get(key) ?? { used: 0, busy: false }
-    budgets.set(key, budget)
+    const { budget, left } = frames(turn)
     if (budget.busy) return failed('本轮正在回看视频，请等待已有的工具结果')
-    const used = (turn._inputs || [turn]).reduce((n, input) => n + (input._inputFrames || 0), 0)
-    const limit = Math.min(value('videoFollowUpFrames'), (Number(bot.cfg.turnMaxFrames) || 12) - used) - budget.used
+    const limit = Math.min(value('videoFollowUpFrames') - budget.used, left)
     if (limit <= 0) return failed('本轮可补充的画面已达上限，请利用现有内容')
     const signal = AbortSignal.any([AbortSignal.timeout(value('videoFollowUpTimeoutSec') * 1000), ...(exec?.signal ? [exec.signal] : [])])
     const ev = { chatKey: chat, groupId: turn.groupId, isGroup: turn.isGroup, sender: { qq: turn.senderQq },

@@ -39,7 +39,7 @@ const speaker = row => {
 }
 
 /** 只采用同群接口给出的本次窗口，保留原始段供图片和附件按原规则独立核实。 */
-export function groupHistoryWindow(list, { groupId, exclude, count, since, previous, cfg, manual = false }) {
+export function groupHistoryWindow(list, { groupId, exclude, count, since, previous, cfg, manual = false, primary }) {
   const depth = historyNumber(cfg, 'historyReplyDepth')
   const quoteChars = historyNumber(cfg, 'historyReplyChars')
   const lineChars = historyNumber(cfg, manual ? 'historyLineChars' : 'groupContextChars')
@@ -60,8 +60,12 @@ export function groupHistoryWindow(list, { groupId, exclude, count, since, previ
   window.reverse()
   const byId = new Map(window.filter(row => row.id).map(row => [row.id, row]))
   const lines = []
+  const visibleText = new Set()
   for (const row of window) {
     if (!row.fresh || !row.text) continue
+    // 主动接话只可回应真正写入本次增量的主消息，回复链中的转述和旧窗口不授权。
+    if (row.id) primary?.push(row.m)
+    if (row.id) visibleText.add(row.id)
     const stamp = cfg?.historyShowTime !== false && row.time > 0 && Number.isFinite(new Date(row.time).getTime())
       ? beijingTime(row.time).slice(0, 16) + ' ' : ''
     let line = stamp + (row.id ? '#' + row.id + ' ' : '')
@@ -73,11 +77,14 @@ export function groupHistoryWindow(list, { groupId, exclude, count, since, previ
       const target = byId.get(reply)
       if (!target) { line += '] '; break }
       line += ' ' + speaker(target.m)
-      if (quoteChars && target.text) line += ' ' + JSON.stringify(clipChars(target.text, quoteChars)).replace(/[\u2028\u2029]/g, ' ')
+      if (quoteChars && target.text) {
+        visibleText.add(reply)
+        line += ' ' + JSON.stringify(clipChars(target.text, quoteChars)).replace(/[\u2028\u2029]/g, ' ')
+      }
       line += '] '
       reply = target.reply
     }
     lines.push(line + speaker(row.m) + ': ' + promptMessageBody(clipChars(row.text, lineChars)))
   }
-  return { lines, messages: window.map(row => row.m), next: rows.at(-1)?.message_id }
+  return { lines, visibleText, messages: window.map(row => row.m), next: rows.at(-1)?.message_id }
 }

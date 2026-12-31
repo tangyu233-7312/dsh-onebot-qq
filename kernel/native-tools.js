@@ -33,6 +33,8 @@ const REQUEST_TOOLS = new Set([...TASK_TOOLS, 'set_alarm', 'update_alarm', 'canc
 function selectRequester(turn, tool, args, adminQq) {
   if (!turn?.isGroup || turn.awakeEpoch || turn.alarmId || !turn._replyAuthors?.size) return turn
   const bindSender = (tool === 'generate_image' && (args?.background === true || args?.review))
+    || tool === 'read_file'
+    || (tool === 'send_image' && (args?.zoom !== undefined || args?.mark !== undefined))
     || (tool === 'watch_read' && args?.message_id != null)
   if (!bindSender && !REQUEST_TOOLS.has(tool)) return turn
   const requestId = args?.request_id
@@ -95,7 +97,7 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
             schema: { type: 'object', additionalProperties: true },
             render: (_args, value) => {
               if (videoImages) return renderVideoToolOutput(value)
-              if (toolName === 'generate_image' && value?.preview?.attachmentId) {
+              if ((toolName === 'generate_image' || toolName === 'send_image') && value?.preview?.attachmentId) {
                 const { preview, ...text } = value
                 return [{ type: 'text', text: JSON.stringify(text) }, { type: 'image', attachment: preview }]
               }
@@ -139,6 +141,12 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
             let callArgs = args
             const wanted = args && typeof args === 'object' && typeof args.target === 'string' ? args.target : ''
             if (turnCtx?.chatKey && wanted && wanted !== turnCtx.chatKey) {
+              if (toolName === 'send_message' && (args.reaction != null || args.poke === true)) {
+                return { ok: false, blocked: true, reason: '贴回应和戳一戳只能用于本轮所在聊天。' }
+              }
+              if (toolName === 'send_image' && (args.zoom !== undefined || args.mark !== undefined)) {
+                return { ok: false, blocked: true, reason: '局部查看和圈图只限本聊天，未发送。' }
+              }
               if (toolName === 'generate_image' && !reviewOff && args.review) return { ok: false, blocked: true,
                 reason: '成品预览和点评仅限本次发起请求的会话。本次未生成。' }
               const ownMaster = turnCtx.wakeKind !== 'alarm' && isMasterPrivate(turnCtx.chatKey, kernel.adminQq)

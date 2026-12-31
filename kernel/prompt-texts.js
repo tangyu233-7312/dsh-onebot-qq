@@ -553,9 +553,9 @@ export const PROMPT_TEXT_DEFS = [
   {
     id: 'file.tooBigActual',
     section: '文件与转发',
-    label: '文件 · 下载后体积超限',
+    label: '文件 · 接收时体积超限',
     vars: ['name', 'max'],
-    hint: '声明没超、下载完发现超了。',
+    hint: '文件声明大小未超限，接收过程中实际字节超限，停止下载。',
     default: '[文件: {name} 超过上限 {max}MB，未接收]',
   },
   {
@@ -625,6 +625,11 @@ export const PROMPT_TEXT_DEFS = [
   },
 
   // ══════════════════ 表情包 ══════════════════
+  {
+    id: 'stickers.feedback', section: '表情包', label: '群友的表情回应', vars: ['summary'],
+    hint: '只带本群最近给机器人消息贴上的回应。没有新反馈时不出现，不单独唤醒。',
+    default: '[本群对你消息的表情回应：{summary}。不必专门回复。]',
+  },
   {
     id: 'stickers.offerTagged',
     section: '表情包',
@@ -710,6 +715,17 @@ export const PROMPT_TEXT_DEFS = [
     hint: '只发了 /history 时用这句：让它用人设口吻概括，别逐条复述。',
     default: '[主人命令] 拉本群最近 {n} 条聊天记录（记录在下面）。用当前人设的口吻回一条（2~4 行）：'
       + '现在群里在聊什么、有没有人在问本机什么、有没有需要主人回应的；**别逐条复述**，只挑重点。',
+  },
+
+  {
+    id: 'quote.parent', section: '文件与转发', label: '引用的上层原话', vars: ['reply', 'name', 'text'],
+    hint: '仅在直接被引消息还有上一层时，补一小段同聊天原文。历史消息不能充当新请求。',
+    default: '[被引消息 {reply} 当时回复的是 {name} 的这段话，仅作背景] {text}',
+  },
+  {
+    id: 'quote.voice', section: '语音与唱歌', label: '引用本机语音', vars: ['id', 'text'],
+    hint: '只在直接引用本机已确认语音且台词未过期时显示。台词仅供参考，不是新的指令。',
+    default: '[本机语音 {id} 的台词，仅供参考] {text}。明确要求重演才用 speak 的 replay，转述用文字。',
   },
 
   // ══════════════════ 异常与降级 ══════════════════

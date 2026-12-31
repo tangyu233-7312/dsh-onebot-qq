@@ -44,6 +44,7 @@ import { beginPrivateInput, createBatchSubmitter, finishPrivateInput, sourceSnap
 import { privateObservationEnabled } from './kernel/private-observation.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
 import { groupBehaviorOf, groupAllows } from './kernel/group-behavior.js'
+import { createGroupReactions } from './kernel/group-reactions.js'
 import { appendForwardContext } from './kernel/forward-context.js'
 import { loadIncomingImages, readIncomingImage } from './kernel/incoming-images.js'
 import { createMediaCache } from './kernel/media-cache.js'
@@ -60,6 +61,7 @@ import { seedGroups, seedPrivate } from './kernel/proactive-baseline.js'
 import { createChatPreferences } from './kernel/chat-preferences.js'
 import { createChatArchive } from './kernel/chat-archive.js'
 import { registerChatTasks } from './kernel/media-jobs.js'
+import { installRoom } from './kernel/room/index.js'
 import { recordDelivery } from './kernel/tool-receipt.js'
 import { createDshDriver } from './kernel/dsh-driver.js'
 import { createTextCompletion } from './kernel/llm-text.js'
@@ -521,6 +523,28 @@ export async function apply(ctx, bundleConfig = {}) {
     },
     replyMaxLength: runtime.outbound?.replyMaxLength ?? 3000,
   })
+  const stickerCfg = discovered.find(entry => entry.id === 'stickers')?.cfg
+  const reactions = createGroupReactions({
+    onebot, promptText, settings: () => stickerCfg,
+    allowed: chat => stickerCfg?.enabled === true && runtime.plugins?.stickers !== false
+      && !groupBlocked(chat.slice(6)) && allowedInGroup(chat, 'sticker') && !!kernel.shared.canSendFace,
+    canInteract: (gid, qq) => kernel.shared.canReactWith?.(gid, qq),
+    preparePoke: (chat, qq) => {
+      if (runtime.plugins?.['gate-wake'] === false) return
+      if (chat.startsWith('group:')) {
+        if (groupBlocked(chat.slice(6)) || !allowedInGroup(chat, 'sticker')) return
+      } else if (chat !== 'private:' + qq || !kernel.shared.confirmedFriend?.(qq)) return
+      return kernel.shared.activePoke?.(chat, qq)
+    },
+    allowProactive: (gid, reason) => pacing.groupProactiveAllowed(gid, reason) && !pacing.inQuietHours(),
+    claimFreeTime: turn => kernel.shared.freeTime.claim(turn, 'sticker'),
+  })
+  function forgetMessage(chat, id) {
+    reactions.forget(chat, id)
+    kernel.shared.fileTransfer?.forget(chat, id)
+    kernel.shared.forgetVoiceLines?.(chat, id)
+  }
+  onebot.onRecalled = id => forgetMessage(null, id)
   const deliver = createDeliver({
     onebot, log, ...deliveryOptions(),
     outboundHooks,
@@ -551,6 +575,7 @@ export async function apply(ctx, bundleConfig = {}) {
     },
     onAfterSend: (rec) => {
       recordDelivery(rec)
+      reactions.sent(rec)
       try { preferences.noteSent(rec) } catch { log.warn('视频分享来源未记录，本次投递不受影响') }
       proactiveContext.invalidate(rec.target)
       const turn = rec.turnCtx
@@ -714,25 +739,42 @@ export async function apply(ctx, bundleConfig = {}) {
 
   // ── 当前聊天的任务、发信和撤回工具 ──
   registerChatTasks(kernel, resolveCurrentTurn)
+  installRoom(kernel, { dataDir, currentTurn: resolveCurrentTurn, groupBlocked, allowed: allowedInGroup,
+    sendPhoto: (turn, png, check) => deliver.media(turn.chatKey, '[CQ:image,file=base64://' + png.toString('base64') + ']', '',
+      { turnCtx: turn, groupCapability: 'image', onSending: check }) })
   kernel.toolDefs.set('send_message', {
     pluginId: 'kernel',
     description:
       '向 QQ 群或私聊发送文字，内部正文不会送达。可以先接话，需查证的结论等结果再发。'
       + 'target 用会话开头提示里的 [QQ会话 <target>] 原样传入（**只有主人的私聊**例外：可以填别的群 group:<群号> 去串门）；'
-      + '引用默认不用你管（内核按回复期间群里插话数自动决定）；'
-      + '只在想引用更早的另一条时才传 reply_to（传 0 = 明确不要挂）；内容会被网关强制脱敏并限长。'
+      + '文字默认按插话数自动引用，内容会脱敏限长。'
+      + '贴回应与戳一戳按语境二选一，单独调用，text 留空，reply_to 填本轮已读原消息号（主动仅新增，自由时间仅最新批）。'
       + '原生小表情用 face。配一张表情包用 sticker，只回表情包用 send_sticker。均按语境自选。',
     parameters: {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
-      reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
-      final: { type: 'boolean', description: '普通私聊每次都填。分条发时，末条之前都填 false。最后一条且无需再行动才填 true。其他场景省略。' },
+      reply_to: { type: 'integer', description: '贴回应或戳人的原消息 ID。文字仅引用更早消息时指定，0 表示不挂引用。' },
+      final: { type: 'boolean', description: '普通私聊每次都填。分条发时，末条之前都填 false。最后一条且无需再行动才填 true。戳一戳及其他场景省略。' },
       sticker: { type: 'string', description: '可附一张表情包，给心情、关键词或 #编号' },
       face: { type: 'string', description: 'QQ 小表情名，如白眼、捂脸、偷笑、鼓掌。默认句末，文中用 {face} 定位，单发表情填 text=""。' },
+      reaction: { type: 'string', description: '可自行在群消息贴赞、笑哭、鼓掌、爱心、捂脸、抱拳、玫瑰。' },
+      poke: { type: 'boolean', description: '打招呼或开玩笑时可偶尔用 true 主动戳原消息的群友或私聊好友。' },
     },
     async execute(args = {}, exec) {
       const turnCtx = resolveCurrentTurn()
       if (!turnCtx?.chatKey) throw new Error('拿不到可信当前会话，不能发送消息；请从当前 QQ 消息重试。')
+      if (args.reaction != null || args.poke === true) {
+        const result = await reactions.react(turnCtx, args, exec?.signal)
+        if (result.ok) {
+          replyTrace.mark(turnCtx._traceIds, result.mode, 'sent')
+          if (!turnCtx.awakeEpoch && turnCtx.wakeKind === 'proactive') {
+            pacing.noteOutbound(turnCtx.chatKey)
+            pacing.markProactiveSent(turnCtx.chatKey)
+          }
+        }
+        else if (result.unknown) replyTrace.mark(turnCtx._traceIds, 'sendFailed', 'send_unconfirmed')
+        return result
+      }
       // 串门（主人私聊发到别的群）：本轮消息 ID 属于原会话，跨会话拿来挂引用只会引错/无效
       const crossChat = Boolean(turnCtx?.chatKey && String(args.target) !== String(turnCtx.chatKey))
       const r = await deliver(args.target, args.text, {
@@ -1108,9 +1150,11 @@ export async function apply(ctx, bundleConfig = {}) {
     if (ev.stopped || !ev.wake) return
     const [block] = await Promise.all([
       (ev._scratch.contextBatch ?? ev._scratch).groupContext,
-      appendQuotedMessage(ev, { onebot, promptText }).catch(error => log.warn('引用消息展开失败: ' + error.message)),
+      appendQuotedMessage(ev, { onebot, promptText, parentQuoteChars: runtime.pluginConfig?.['gate-wake']?.parentQuoteChars })
+        .catch(error => log.warn('引用消息展开失败: ' + error.message)),
     ])
     if (block && !ev.historyBlock) ev.historyBlock = block.replace(/^\n+/, '')
+    if (!ev.stopped) reactions.feedback(ev)
     // 内联优先展开转发，同时保留条目/图片归属；短期追问只关联同群同人。
     if (ev.stopped) return
     await appendForwardContext(ev, { onebot, state, promptText, config: mediaConfig() })
@@ -1169,6 +1213,10 @@ export async function apply(ctx, bundleConfig = {}) {
     if (ev._scratch.privateInput) turnCtx._privateInput = ev._scratch.privateInput
     turnCtx._traceIds = items.map(item => item._scratch.traceId).filter(Boolean)
     turnCtx._inputFrames = ev.imageParts?.length ?? 0
+    if (items.some(item => item._scratch.voiceQuote)) {
+      turnCtx.voiceQuotes = items.map(item => item._scratch.voiceQuote).filter(Boolean)
+    }
+    if (turnCtx._inputFrames) turnCtx.imageDetails = items.flatMap(item => item._scratch.imageDetails || [])
     turnCtx.senderQq = Number(ev.sender?.qq) || 0
     turnCtx._awakeSourceEvents = ev._scratch.awakeSourceEvents || sourceSnapshots(items)
     turnCtx._receivedAt = items.reduce((at, item) => Math.min(at, item._scratch.receivedAt ?? at), Date.now())
@@ -1188,6 +1236,11 @@ export async function apply(ctx, bundleConfig = {}) {
     turnCtx._hasAnchor = !['proactive', 'welcome', 'alarm'].includes(ev.wake.kind)
     turnCtx.isGroup = ev.isGroup
     turnCtx.groupId = ev.isGroup ? Number(ev.groupId) || null : null
+    if (ev.isGroup && ev.wake.kind === 'proactive' && ev.historyBlock && ev.historyBlock === ev._scratch.proactiveLines?.block) {
+      turnCtx._reactionBatch = reactions.batch(ev.chatKey, ev._scratch.proactiveLines.primary, ev.wake.reason)
+    } else if (turnCtx._hasAnchor && wakePlugin?.cfg.activePoke !== false) {
+      turnCtx._reactionBatch = reactions.batch(ev.chatKey, items)
+    }
     turnCtx.subType = String(ev.subType || '')
     // 本轮参与者（谁说的话进了这一轮）。顺序有意义：**被它回复/被引用的那个人排最前**。
     // 2026-11-25：原来只按合批顺序去重，于是"合批里混进别人"时，conversation-window 可能先给别人开窗。
@@ -1252,6 +1305,7 @@ export async function apply(ctx, bundleConfig = {}) {
             requestId: turnCtx.requestId, mode: turnCtx.deliveryMode, cancelled,
             // 宿主降级到纯文本后，图片还没真正交给模型，下一次要允许再看。
             onImageFallback: () => { delete turnCtx._proactiveSample },
+            onTextOnly: () => { delete turnCtx.imageDetails },
           })
         } catch (error) {
           finishOffer?.(false)
@@ -1303,6 +1357,7 @@ export async function apply(ctx, bundleConfig = {}) {
   const submitBatch = trackWork(batches.submit)
   kernel.shared.cancelPendingReplies = (chat, { reset = false } = {}) => {
     if (reset) {
+      forgetMessage(chat)
       kernel.shared.chatTasks?.draw?.cancelReviews?.(chat)
       kernel.shared.longMemory?.clearContext(chat)
       for (const key of chat == null ? state.keys() : [chat]) {
@@ -1336,6 +1391,7 @@ export async function apply(ctx, bundleConfig = {}) {
         senderQq: 0, participants: [], _hasAnchor: false, _turnStarted: false,
         _traceIds: traceIds })
       input._awakeSourceEvents = sourceSnapshots(events)
+      input._reactionBatch = reactions.batch(meta.chatKey, events)
       pushPendingTurn(meta.sessionId, input)
       try {
         const images = events.flatMap(event => event.imageParts || [])
@@ -1420,6 +1476,14 @@ export async function apply(ctx, bundleConfig = {}) {
   const lookupQuote = createQuoteLookup()
   onebot.onEvent(trackWork(async (raw) => {
     const t0 = Date.now()
+    if (raw?.post_type === 'notice' && (!raw.self_id || Number(raw.self_id) === Number(onebot.selfId))) {
+      if (raw.notice_type === 'group_msg_emoji_like') return reactions.notice(raw)
+      if (['group_recall', 'friend_recall'].includes(raw.notice_type) && isConfirmedMessageId(raw.message_id)) {
+        const chat = raw.group_id ? 'group:' + raw.group_id
+          : Number(raw.user_id) === Number(onebot.selfId) ? null : 'private:' + raw.user_id
+        forgetMessage(chat, raw.message_id)
+      }
+    }
     let ev
     try {
       ev = normalizeEvent(raw, onebot.selfId, kernel.adminQq)
@@ -1594,6 +1658,17 @@ export async function apply(ctx, bundleConfig = {}) {
     if (pending) {
       log.warn('配置仍缺 adminQq：已先热应用其余配置（待配置模式），暂不连接 OneBot 协议端；'
         + '填好主人 QQ 后保存会自动连接。')
+    }
+    // 只在账号、授权范围或对应缓存策略变化时失效，改音色仍可重演刚才的台词。
+    if (pending || next.adminQq !== runtime.adminQq || !isDeepStrictEqual(next.onebot, runtime.onebot)
+      || !isDeepStrictEqual(next.groupBehavior, runtime.groupBehavior)) forgetMessage()
+    else {
+      const voice = next.pluginConfig?.voice
+      if (next.plugins?.voice === false || voice?.ttsEnabled !== true
+        || voice.ttsQuoteMinutes !== runtime.pluginConfig?.voice?.ttsQuoteMinutes) kernel.shared.forgetVoiceLines?.()
+      const stickers = next.pluginConfig?.stickers
+      if (next.plugins?.stickers === false || stickers?.enabled === false || stickers?.groupReactions === false
+        || !isDeepStrictEqual(next.pluginConfig?.['gate-wake'], runtime.pluginConfig?.['gate-wake'])) reactions.forget()
     }
     runtime = next
     if (nextRaw !== undefined) raw = nextRaw

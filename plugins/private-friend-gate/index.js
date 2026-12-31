@@ -68,20 +68,31 @@ export default {
     /** 只查缓存，**不发请求**（给 fail-closed 的 pre-gate 用）。 */
     function verdict(qq) {
       const slot = cacheOf(bot)
-      if (!slot || !slot.at) return 'unknown'                 // 还没成功拉过 → 不知道
+      if (!slot?.at || (slot.self != null && slot.self !== bot.selfId)) return 'unknown'
       if (Date.now() - slot.at > Math.max(STALE_MS, ttl() * 3)) return 'unknown'   // 太久没刷新
       return slot.ids.has(Number(qq)) ? 'friend' : 'stranger'
     }
+
+    // 主动戳人必须有当前登录账号的好友缓存，不沿用主人、陌生人或查询失败时的放行例外。
+    if (bot.shared) bot.shared.confirmedFriend = qq =>
+      cacheOf(bot)?.self === bot.selfId && verdict(qq) === 'friend'
 
     // 拉取失败时保留上次成功结果，一分钟内不重复请求。
     async function refresh() {
       const slot = cacheOf(bot)
       if (!slot) return
+      const self = bot.selfId
+      if (slot.self != null && slot.self !== self) {
+        slot.at = slot.failedAt = 0
+        slot.ids.clear()
+        slot.self = self
+      }
       const now = Date.now()
       if (slot.at && now - slot.at < ttl()) return
       if (slot.failedAt && now - slot.failedAt < RETRY_MS) return
       try {
         const list = await bot.onebot?.friendList?.()
+        if (self !== bot.selfId) return
         const ids = new Set((Array.isArray(list) ? list : [])
           .map((f) => Number(f?.qq ?? f?.user_id))
           .filter((n) => Number.isInteger(n) && n > 0))
@@ -91,10 +102,12 @@ export default {
           return
         }
         slot.ids = ids
+        slot.self = self
         slot.at = now
         slot.failedAt = 0
         bot.log.debug(`[私聊门禁] 好友列表已刷新：${ids.size} 人`)
       } catch (e) {
+        if (self !== bot.selfId) return
         slot.failedAt = now
         bot.log.warn(`[私聊门禁] 好友列表刷新失败，保留原缓存。 ${e.message}`)
       }

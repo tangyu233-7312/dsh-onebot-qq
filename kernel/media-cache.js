@@ -267,7 +267,13 @@ export function createMediaCache({ dir, config = () => ({}), log = console, now 
     cleanupTimer.unref?.()
   }
   scheduleCleanup()
-  return { load, getFrames, saveFrames, enqueue, recent, stats, idle, sweep, scheduleCleanup,
+  // 只给本轮已加载后被缩小的静图找同一原件。不按路径反查、不续期、不重新下载。
+  function originalFor(source, hash) {
+    if (!enabled() || closed || !validHash(hash)) return null
+    const row = db.records[idOf(source, {})]
+    return live(row) && row.hash === hash && db.objects[hash] ? fileOf(hash + '.bin') : null
+  }
+  return { load, getFrames, saveFrames, enqueue, recent, stats, idle, sweep, scheduleCleanup, originalFor,
     close() {
       closed = true
       queue.length = 0

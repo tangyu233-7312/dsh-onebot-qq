@@ -854,7 +854,7 @@ export function createPacing({ log = console, state, clock = null, dataDir = '',
 
   return {
     apply, start, stop,
-    noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed, pause,
+    noteInbound, noteOutbound, noteGroupActivity, groupProactiveAllowed, inQuietHours, pause,
     markProactiveSent: markSent,
     submit, flush, takePending,
     pendingBatches: () => pending.size,

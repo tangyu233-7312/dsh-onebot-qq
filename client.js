@@ -1,3 +1,4 @@
+// loft-build: 7080e0561096
 window.__ModuleLoader__.load({
 	id: 'dsh-onebot-qq',
 	factory: (require) => {
@@ -647,6 +648,8 @@ window.__ModuleLoader__.load({
 						...rows.map((c) => ctrlRow(c, api)),
 						// 欢迎控件已在上方渲染，附加区只负责图片池、状态和测试。
 						group === '群聊' && name === '入群欢迎' && h(WelcomeBody, { ...api, key: 'welcome' }),
+						group === '表情包' && name === '原创表情包' && h(OriginalStickers, { ...api, key: 'originals',
+							enabled: rows.some(c => c.key === 'stickers.originals' && c.value) && !inactive.has('stickers') }),
 					]) : null,
 				])
 			}
@@ -710,6 +713,104 @@ window.__ModuleLoader__.load({
 							h('td', { key: field, style: cell }, String(usage[key]?.[field] ?? 0)))]))),
 				]),
 				h('div', { key: 'note', style: S.msg }, '本次启动以来的次数。机会按语境、冷却和图库筛选，提示不代表模型已读。主动挑图也计入尝试，发送按确认回执统计。'),
+			])
+		}
+
+		// 只在用户展开分节后读列表。图片按需单张加载，关闭分节即释放，不随状态轮询。
+		function OriginalStickers({ call, setConfirmBox, enabled, busy }) {
+			const [data, setData] = react.useState(null)
+			const [approved, setApproved] = react.useState(false)
+			const [preview, setPreview] = react.useState(null)
+			const [pending, setPending] = react.useState(false)
+			const [error, setError] = react.useState('')
+			const [note, setNote] = react.useState('')
+			const serial = react.useRef(0)
+			const request = react.useCallback(async (op, item = {}, extra = {}) => {
+				const seq = ++serial.current
+				setPending(true); setError(''); setNote('')
+				if (op === 'list' || op === 'preview') setPreview(null)
+				try {
+					const { id, revision } = item
+					const result = await call('originals', { op, id, revision, ...extra })
+					if (seq !== serial.current) return
+					if (!result?.ok) throw new Error(result?.error || '读取原创图库失败')
+					if (op === 'preview') {
+						setPreview({ id, revision, src: result.src, ticket: result.ticket, tags: item.tags.join('，'), weight: item.weight })
+					} else {
+						setData(result); setPreview(null)
+						setNote(({ approve: '已保存，仅在原聊天可用。', revoke: '已撤销，图片回到待审核。', delete: '已删除原创副本。' })[op] || '')
+					}
+				} catch (ex) {
+					if (seq === serial.current) setError(ex.message)
+				} finally { if (seq === serial.current) setPending(false) }
+			}, [call])
+			react.useEffect(() => {
+				if (enabled) request('list')
+				else { setData(null); setPreview(null); setPending(false); setError(''); setNote('') }
+				return () => { serial.current++ }
+			}, [enabled, request])
+			const disabled = busy || pending
+			const all = data?.items || []
+			const rows = all.filter(i => i.approved === approved)
+			const item = rows.find(i => i.id === preview?.id && i.revision === preview?.revision)
+			const remove = row => setConfirmBox({
+				title: '删除原创表情副本？', okLabel: '确认删除',
+				lines: ['#' + row.id + ' · ' + row.scope, '只删除这份副本和标签，保留生图原件与共享图库。删除后无法从这里恢复。'],
+				onOk: () => request('delete', row, { confirm: true }),
+			})
+			return h('section', { 'aria-label': '原创图库审核', style: S.card }, [
+				h('div', { key: 'intro', style: S.msg }, enabled
+					? '只收开启后发回原聊天、未使用参考图的新成品。预览时请确认作品原创、适合复用，且不含隐私。'
+					: '已停用。已有副本仍可查看、撤销或删除。'),
+				h('div', { key: 'head', style: S.row }, [
+					...(data ? [false, true].map(tab => h('button', { key: String(tab), style: tab === approved ? S.tabOn : S.btn,
+						'aria-pressed': tab === approved, disabled, onClick: () => { setApproved(tab); setPreview(null); setError(''); setNote('') } },
+					(tab ? '已批准 ' : '待审核 ') + all.filter(i => i.approved === tab).length)) : []),
+					h('button', { key: 'reload', style: S.btn, disabled, onClick: () => request('list') },
+						pending ? '处理中…' : data ? '刷新' : '查看已有副本'),
+					data && h('span', { key: 'cap', style: S.msg }, '共 ' + all.length + '/' + data.capacity + ' 张 · 每聊天最多 ' + data.perChat + ' 张'),
+				]),
+				error && h('div', { key: 'err', role: 'alert', className: 'qq-notice' }, error),
+				note && h('div', { key: 'note', role: 'status', style: S.badge(true) }, note),
+				data?.notice && h('div', { key: 'notice', style: S.msg }, data.notice),
+				data && !rows.length && h('div', { key: 'empty', style: S.msg }, approved ? '还没有批准的表情包。' : '没有待审核的作品。'),
+				rows.length > 0 && h('div', { key: 'list', style: { maxHeight: 236, overflowY: 'auto' } }, rows.map(row =>
+					h('div', { key: row.id, style: { ...S.row, borderBottom: line, paddingBlock: 7 } }, [
+						h('div', { key: 'meta', style: { flex: '1 1 150px' } }, [
+							h('strong', { key: 'title' }, row.scope), ' · #' + row.id,
+							h('div', { key: 'time', style: S.msg }, new Date(row.at).toLocaleString('zh-CN') +
+								(row.approved ? ' · ' + row.tags.join(' / ') + ' · ' + row.weight + ' 倍' : '') + (!row.allowed ? ' · 暂停使用' : '')),
+						]),
+						h('button', { key: 'view', style: S.btn, disabled, 'aria-pressed': row.id === item?.id,
+							onClick: () => request('preview', row) }, row.id === item?.id ? '重新预览' : '预览'),
+						row.approved && h('button', { key: 'undo', style: S.btn, disabled,
+							onClick: () => request('revoke', row, { confirm: true }) }, '撤销批准'),
+						h('button', { key: 'delete', style: S.btn, disabled, onClick: () => remove(row) }, '删除'),
+					]))),
+				item && h('div', { key: 'edit', style: { ...S.row, gap: 16, paddingTop: 12 } }, [
+					h('img', { key: preview.ticket, src: preview.src, alt: '原创表情预览 #' + item.id,
+						style: { width: 210, maxWidth: '100%', height: 210, objectFit: 'contain', background: 'var(--qq-hover)', borderRadius: 8 },
+						onLoad: () => setPreview(p => p?.ticket === preview.ticket ? { ...p, ready: true } : p),
+						onError: () => setError('预览加载失败，无法批准这张图片。') }),
+					h('div', { key: 'options', style: { flex: '1 1 222px' } }, [
+						h('strong', { key: 'scope' }, item.scope + ' · #' + item.id),
+						h('div', { key: 'tags', style: S.row }, [
+							h('input', { key: 'in', 'aria-label': '表情标签', placeholder: '例如 困了，晚安', maxLength: 64, disabled: disabled || !item.allowed,
+								style: { ...S.input, flex: '1 1 148px' }, value: preview.tags, onChange: e => setPreview({ ...preview, tags: e.target.value }) }),
+							h('select', { key: 'weight', 'aria-label': '同标签抽取权重', value: preview.weight, style: { ...S.input, width: 'auto' },
+								disabled: disabled || !item.allowed, onChange: e => setPreview({ ...preview, weight: Number(e.target.value) }) },
+							[0.5, 1, 2, 4].map(n => h('option', { key: n, value: n }, n + ' 倍权重'))),
+						]),
+						h('div', { key: 'hint', style: S.msg }, '用逗号分隔 1～3 个标签，每个 2～12 个字。仅同标签、同轮换顺序时加权，不参与随机兜底。'),
+						h('div', { key: 'actions', style: S.row }, [
+							h('button', { key: 'approve', style: S.btn, disabled: disabled || !preview.ready || !preview.tags.trim() || !item.allowed,
+								onClick: () => request('approve', item, { confirm: true, ticket: preview.ticket,
+									tags: preview.tags.trim().split(/[，,\s]+/u).filter(Boolean), weight: preview.weight }) },
+							approved ? '保存标签和权重' : '确认原创并批准'),
+							h('button', { key: 'cancel', style: S.btn, disabled, onClick: () => setPreview(null) }, '关闭预览'),
+						]),
+					]),
+				]),
 			])
 		}
 
@@ -1570,6 +1671,7 @@ window.__ModuleLoader__.load({
 				{ id: 'overview', label: '总览' },
 				...groups.map((g) => ({ id: 'group:' + g, label: g, group: g })),
 				{ id: 'qq-context', label: '上下文监控' },
+				{ id: 'room', label: '小房间' },
 				{ id: 'qq-preset', label: 'QQ 专用预设' },
 				{ id: 'profiles', label: '配置方案' },
 				{ id: 'plugins', label: '子插件' },
@@ -1578,7 +1680,7 @@ window.__ModuleLoader__.load({
 
 		const NAV = [
 			{ title: '聊天', groups: ['群聊', '主动接话', '工具使用', '自由时间', '消息设置', '上下文监控', 'QQ 专用预设'] },
-			{ title: '人格', groups: ['人设与语气', '记忆', '提示词'] },
+			{ title: '人格', groups: ['人设与语气', '记忆', '提示词', '小房间'] },
 			{ title: '系统', groups: ['配置方案', '运维', '侧车运维', '其他', '子插件'] },
 			{ title: '能力', groups: [] },
 		]
@@ -2549,6 +2651,7 @@ window.__ModuleLoader__.load({
 				? !loadError && h(ConsoleLoading, { key: 'loading', hasSchema: Boolean(schema), overview })
 				: search || modified ? h(ControlSearch, { key: `search-${search}-${modified}`, query: search, api, modified })
 				: curTab.id === 'qq-context' ? h(ContextMonitor, { key: 'context', ...api })
+				: curTab.id === 'room' ? h(RoomPanel, { key: 'room', ...api })
 				: curTab.id === 'qq-preset' ? h(PresetPanel, { key: 'preset', ...api })
 				: curTab.id === 'profiles' ? h(ConfigProfiles, { key: 'profiles', ...api })
 				: curTab.id === 'plugins' ? h(TabPlugins, { key: 'pl', ...api })
@@ -3051,6 +3154,1148 @@ window.__ModuleLoader__.load({
 	  return h('div', { style: { overflowWrap: 'anywhere' } }, [top, cfgOpen ? cfgBlock : null, recalls, detailBox, lib, previewBox])
 		}
 
+
+		const roomCss = `
+		.qq-console .loft{--sand:#ffda98;--sea:#91e5d3;--rim:#cedff424;--hint:#afbbce;--slate:#172439;--tile:#24354e;background:var(--slate);border-radius:20px;padding:0;overflow:hidden;color:#f9f9f3;font-size:13px;box-shadow:0 12px 32px #10182b26;container:loft / inline-size;color-scheme:dark}
+		.loft *{box-sizing:border-box}
+		.loft :is(button,input,select){font:inherit!important;color:inherit;border:1px solid var(--rim);border-radius:10px;background:var(--tile);min-height:33px;padding:6px 10px;letter-spacing:0;max-width:100%;min-width:0}
+		.loft button{display:inline-flex;justify-content:center;align-items:center;gap:6px;transition:background .14s,border-color .14s}
+		.loft button:hover:not(:disabled){background:#354b6c;border-color:#cedff46b;box-shadow:none}
+		.loft button[aria-pressed=true],.loft button.primary,.loft button.primary:hover:not(:disabled){color:#222f40;background:var(--sand);border-color:transparent;font-weight:650!important}
+		.loft .title{font-weight:700;font-size:19px;letter-spacing:1px;line-height:1.3}
+		.loft .lh,.loft .bar,.loft .line,.loft .cluster,.loft .saves{display:flex;align-items:center;gap:8px;min-width:0}
+		.loft .lh{padding:15px 18px;justify-content:space-between;flex-wrap:wrap;gap:12px}
+		.loft .lh select{max-width:156px}
+		.loft .lh .brand{display:grid;place-items:center;color:var(--sand);width:39px;height:39px;border-radius:12px;background:#fff2cc15}
+		.loft small,.loft .desc{font-size:12px;line-height:1.6;color:var(--hint)}
+		.loft .space{display:grid;grid-template-columns:minmax(0,1fr) 280px;border-top:1px solid var(--rim)}
+		.loft .world{position:relative;isolation:isolate;min-width:0;overflow:hidden;background:#263651;min-height:clamp(480px,64cqw,765px);display:grid;place-items:center}
+		.loft canvas,.loft .postcard{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;object-fit:contain}
+		.loft canvas:active{cursor:grabbing}
+		.loft .glass{border:1px solid #fff3;border-radius:14px;background:#14253ad4;box-shadow:0 3px 14px #18204321;color:#fff}
+		.loft .glance{pointer-events:none;position:absolute;top:14px;left:14px;display:flex;gap:8px;align-items:center;padding:7px 11px;border-radius:20px;font-size:12px}
+		.loft .feedback{pointer-events:none;position:absolute;bottom:65px;left:50%;transform:translateX(-50%);width:max-content;max-width:92%;text-align:center;padding:8px 14px;line-height:1.6;font-size:13px}
+		.loft .places{position:absolute;bottom:68px;left:50%;transform:translateX(-50%);display:flex;align-items:center;flex-wrap:wrap;justify-content:center;max-width:94%;width:max-content;gap:6px;padding:7px 9px;font-size:12px}
+		.loft .places strong{padding-inline:5px;color:var(--sand)}
+		.loft .places button{min-height:29px;padding:4px 8px}
+		.loft .glance i{width:7px;height:7px;background:#9de5bf;border-radius:50%;box-shadow:0 0 0 3px #91e5d329}
+		.loft .bar{position:absolute;bottom:13px;left:50%;transform:translateX(-50%);padding:4px;gap:1px;white-space:nowrap}
+		.loft .bar button{padding:5px 8px;min-height:30px;background:transparent;border:0;border-radius:9px}
+		.loft .bar button:hover{background:#ffffff24}
+		.loft .bar button[aria-pressed=true]{background:var(--sand)}
+		.loft .bar .rule{width:1px;height:16px;background:#fff4;margin-inline:4px}
+		.loft .panel{padding:14px 14px 18px;min-width:0;display:flex;flex-direction:column;gap:15px;max-height:clamp(480px,64cqw,765px);overflow:auto;scrollbar-width:thin;scrollbar-color:#5c7088 transparent}
+		.loft .tabs{display:grid;grid-template-columns:repeat(4,1fr);background:#0d192a;gap:4px;padding:4px;border-radius:12px}
+		.loft .tabs button{padding:5px 0;border:0;min-height:29px;color:var(--hint);background:none}
+		.loft .tabs button[aria-pressed=true]{background:#344861;color:#fff}
+		.loft .line,.loft .saves{justify-content:space-between}
+		.loft .line select{max-width:62%}
+		.loft .ctrls{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+		.loft .mood{padding:0;border:0;display:grid;justify-items:stretch;gap:3px;background:none;font-size:12px!important;color:var(--hint)}
+		.loft .mood[aria-pressed=true]{color:var(--sand);background:none}
+		.loft .mood span{display:grid;place-items:center;border-radius:10px;min-width:38px;min-height:43px;margin:2px;color:#fff5cb;box-shadow:inset 0 0 0 1px #ffffff2b}
+		.loft .mood[aria-pressed=true] span{outline:2px solid var(--sand);outline-offset:1px}
+		.loft .swatches{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+		.loft .swatches button{padding:7px 0;font-size:12px!important;gap:5px}
+		.loft .swatches i,.loft .paint{display:inline-block;flex:none;border-radius:50%;height:15px;width:15px;box-shadow:inset 0 0 0 1px #fff3}
+		.loft .subtle{background:none;border:0;min-height:22px;font-size:12px!important;color:var(--sea);padding:0 4px}
+		.loft .block{background:#25364c88;border:1px solid var(--rim);border-radius:13px;padding:12px;display:grid;gap:10px;min-width:0}
+		.loft .switch{justify-content:space-between;text-align:left;padding:3px 1px;width:100%;background:transparent;border:0!important}
+		.loft .switch i{border-radius:24px;width:33px;height:19px;background:#506077;padding:3px;flex:none}
+		.loft .switch i::before{content:'';display:block;width:13px;height:13px;border-radius:50%;background:#fff;transition:transform .2s}
+		.loft .switch[aria-checked=true] i{background:#55bda9}
+		.loft .switch[aria-checked=true] i::before{transform:translateX(14px)}
+		.loft .stack{display:grid;align-content:start;gap:10px;min-width:0}
+		.loft .stack>button{width:100%}
+		.loft .grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+		.loft .cluster{flex-wrap:wrap}
+		.loft .expand{flex:1}
+		.loft .note{padding:12px;border-radius:12px;background:#f4cb8d14;color:#ffddaa;font-size:12px}
+		.loft .hist{border-bottom:1px solid var(--rim);padding-bottom:10px}
+		.loft .saves{padding:9px 16px;border-top:1px solid var(--rim);font-size:12px;color:var(--hint);flex-wrap:wrap}
+		.loft .saves [role=alert]{color:#ffbc98}
+		.loft .blank{display:grid;place-items:center;gap:14px;padding:50px 16px;text-align:center}
+		.loft .danger{color:#ffb8ad}
+		.loft :focus-visible{outline:2px solid var(--sand)!important}
+		.loft:fullscreen{width:100%;height:100%;border-radius:0;overflow:auto;display:flex;flex-direction:column}
+		.loft:fullscreen .space{flex:1}
+		.loft:fullscreen :is(.world,.panel){min-height:0;max-height:none}
+		.loft:fullscreen .panel{height:calc(100vh - 120px)}
+		@container loft (max-width:780px){
+		 .loft .space{grid-template-columns:minmax(0,1fr)}
+		 .loft .world{min-height:clamp(306px,86cqw,590px)}
+		 .loft .panel{max-height:none}
+		 .loft .lh{padding:12px}
+		 .loft .glance{top:9px;left:9px;font-size:11px;padding:4px 9px}
+		 .loft .bar{bottom:7px;padding:3px}
+		 .loft .bar button{padding:4px 6px;min-height:27px}
+		 .loft .saves{padding:10px}
+		 .loft:fullscreen .world{min-height:72vh}
+		 .loft:fullscreen .panel{height:auto}
+		}
+		@container loft (max-width:400px){
+		 .loft .lh>.cluster{width:100%;justify-content:space-between}
+		 .loft .lh select{flex:1;max-width:120px}
+		}
+		`
+		function loftIcon(name,size=17) {
+		 const marks = {
+		   house:'M2 11 12 3l10 8M5 9v12h14V9M9 20v-6h6v6M15 4V2h3v5',
+		   shot:'M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+		   full:'M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5',
+		   left:'M9 4 5 8l4 4M5 8h9a6 6 0 0 1 0 12h-4',
+		   right:'m15 4 4 4-4 4m4-4h-9a6 6 0 0 0 0 12h4',
+		   plus:'M5 12h14m-7-7v14', minus:'M5 12h14',
+		   reset:'M4 11v-6m0 6h6M4 11a8 8 0 1 1 2 7',
+		   drag:'M12 2v20m-3-17 3-3 3 3m-6 14 3 3 3-3M2 12h20M5 9l-3 3 3 3m14-6 3 3-3 3',
+		   day:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',
+		   dawn:'M2 17h20M7 17a5 5 0 0 1 10 0M5 21h14M12 2v6m-3-3 3-3 3 3M3 9l2 2m16-2-2 2',
+		   sunset:'M2 17h20M7 17a5 5 0 0 1 10 0M5 21h14M12 2v6m-3-3 3 3 3-3M3 9l2 2m16-2-2 2',
+		   night:'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10ZM18 2v5m-2-2h4',
+		   bulb:'M9 18c0-4-4-4-4-9a7 7 0 1 1 14 0c0 5-4 5-4 9zM10 22h4',
+		   screen:'M3 4h18v13H3zm9 13v4m-4 0h8',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+		 }
+		 return h('svg',{viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:marks[name]}))
+		}
+		// 房间只在打开时创建 GPU 资源。WebGL 2 实例绘制，离开时释放全部缓冲与监听。
+		function roomCanvas(canvas, art, hooks) {
+		 const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: false, alpha: false })
+		 if (!gl) throw new Error('浏览器未开启 WebGL 2。可以在右侧管理小屋或保存静态照片。')
+		 const release = []
+		 function own(obj, fn) { release.push(() => fn.call(gl,obj)); return obj }
+		 function program(vs,fs) {
+		   const p=own(gl.createProgram(),gl.deleteProgram)
+		   for(const [kind,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]) {
+		     const s=gl.createShader(kind)
+		     gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source)
+		     gl.compileShader(s)
+		     if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+		     gl.attachShader(p,s);gl.deleteShader(s)
+		   }
+		   gl.linkProgram(p)
+		   if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p))
+		   return p
+		 }
+		 const objects = program(`
+		 layout(location=0) in vec3 point;
+		 layout(location=1) in vec3 normal;
+		 layout(location=2) in vec3 center;
+		 layout(location=3) in vec3 size;
+		 layout(location=4) in vec4 rotation;
+		 layout(location=5) in vec4 paint;
+		 layout(location=6) in vec2 extra;
+		 uniform vec3 right, up, towards, focus;
+		 uniform vec2 scale;
+		 out vec3 N,P;
+		 out vec4 albedo;
+		 out vec2 effect;
+		 mat2 turn(float a){float s=sin(a), c=cos(a);return mat2(c,s,-s,c);}
+		 vec3 spin(vec3 p){
+		   p.xy=turn(rotation.x)*p.xy;
+		   p.yz=turn(rotation.z)*p.yz;
+		   p.zx=turn(rotation.y)*p.zx;
+		   p.zx=turn(rotation.w)*p.zx;
+		   return p;
+		 }
+		 void main(){
+		   vec3 p=center+spin(point*size*.005);
+		   P=p; N=normalize(spin(normal/size)); albedo=paint; effect=extra;
+		   if(extra.y>1.) albedo.rgb=mix(albedo.rgb,vec3(.34,.63,.994),.72*max(0.,-point.y*.01));
+		   vec3 v=p-focus;
+		   gl_Position=vec4(vec2(dot(v,right),dot(v,up))*scale,-dot(towards,v)/68.,1.);
+		 }`,`
+		 in vec3 N,P;
+		 in vec4 albedo;
+		 in vec2 effect;
+		 uniform vec3 lamp, towards, sun, focus;
+		 uniform float closeup;
+		 uniform float night, lamps, clockTime, pass;
+		 uniform highp sampler2DShadow sunMap;
+		 out vec4 result;
+		 void main(){
+		   if(pass>.5){result=vec4(1.);return;}
+		   // 人物特写剖去镜头与住客之间的远端围栏或墙体，保留坐垫、近处道具和整块地面。
+		   if(closeup>.5&&P.y>.045&&dot(towards.xz,P.xz-focus.xz)>1.26*length(towards.xz))discard;
+		   vec3 n=normalize(N);
+		   vec3 ray=normalize(vec3(.48,1.,.44));
+		   vec3 eastward=normalize(vec3(.44,0.,-.48));
+		   vec3 north=cross(ray,eastward);
+		   vec3 pos=P-vec3(1.8,1.55,1.2)+n*.013;
+		   vec2 hit=vec2(dot(eastward,pos),dot(north,pos))/21.+.5;
+		   float z=.5-dot(ray,pos)/136.-.00019;
+		   float visible=0.;
+		   vec2 r=vec2(.00183,.00105);
+		   for(int i=0;i<9;i++){
+		     r=mat2(-.73737,.67549,-.67549,-.73737)*r;
+		     visible+=texture(sunMap,vec3(hit+r*(.5+.138*float(i)),z));
+		   }
+		   visible/=9.;
+		   if(effect.y>3.5){
+		     vec2 block=vec2(abs(n.x)>.55?P.z:P.x,P.y);
+		     vec2 cell=block*vec2(2.06,1.62);
+		     float noise=fract(sin(dot(floor(cell)+floor(P.xz),vec2(13.1,43.7)))*595.6);
+		     vec3 stone=albedo.rgb*(.81+n.y*.09+n.z*.15);
+		     vec2 tile=fract(cell);
+		     if(abs(n.y)<.4 && tile.x>.12 && tile.x<.87 && tile.y>.27 && tile.y<.89){
+		       stone*=vec3(.44,.53,.62)+noise*.21;
+		       if(noise>.76)stone=mix(stone,vec3(1.,.74,.42),night*.85);
+		     }
+		     vec3 atmosphere=mix(vec3(.66,.742,.811),vec3(.112,.166,.263),night);
+		     stone=mix(stone*(1.-night*.67),atmosphere,.48+.275*smoothstep(11.,35.,length(P.xz)));
+		     if(noise>.739 && tile.x>.12&&tile.x<.87&&tile.y>.27&&tile.y<.89&&abs(n.y)<.42) stone+=night*vec3(.63,.474,.234)*(.54+.46*noise);
+		     result=vec4(stone,albedo.a);return;
+		   }
+		   float top=.5+.5*n.y;
+		   vec3 c=albedo.rgb;
+		   if(effect.y< -2.5){
+		     float waves=sin(P.x*9.+3.*sin(P.z*9.47+clockTime))*.39+.47*sin(P.z*31.+P.x*11.+clockTime);
+		     c+=vec3(.052,.093,.098)*waves+.126*smoothstep(.65,.94,waves);
+		   }
+		   if(effect.y>2.5){
+		     float strip=floor(P.z*4.6);
+		     float board=P.x*.42+strip*.372;
+		     float k=fract(sin(dot(vec2(floor(board),strip),vec2(15.3722,4.3923)))*245.32);
+		     float w=sin(P.x*1.26+strip*21.14)*3.5;
+		     float grain=sin(P.z*223.+w+sin(P.z*63.+P.x*2.1)*1.981);
+		     float seam=smoothstep(.965,1.,fract(board))+.7*smoothstep(.952,1.,fract(P.z*4.6));
+		     c*=.79+.24*k+.025*grain-.14*seam;
+		   }
+		   if(effect.y< -1.5){
+		     c*=.96+.048*sin(P.y*361.)*cos(P.x*301.+P.z*213.);
+		   }
+		   float dir=max(0.,dot(n,normalize(vec3(-.63,1.,.56))));
+		   float edge=pow(max(0.,1.-abs(dot(n,towards))),3.);
+		   vec3 direct=vec3(.99,.92,.82)*dir*.175;
+		   vec3 ambient=mix(vec3(.55,.514,.503),vec3(.926,.946,.987),top);
+		   float east=exp(-.73*length(vec3((P.x+3.1)*.64,P.y-2.,P.z)));
+		   vec3 bounce=vec3(.9,.67,.57)*max(0.,n.z)*.13+vec3(.72,.82,1.)*max(n.x,0.)*.14;
+		   vec3 lit=c*(ambient+bounce+direct+sun*east*.133);
+		   lit*=mix(vec3(1.),vec3(.62,.625,.84),night);
+		   vec3 lampDir=lamp-P;
+		   float shine=lamps*(.92+.56*night)/(1.+dot(lampDir,lampDir)*.95);
+		   lit+=shine*(.38+.62*max(dot(normalize(lampDir),n),0.))*vec3(1.,.62,.225)*(.44+c);
+		   float glow=max(0.,1.-abs(P.z+2.56)*.86)*smoothstep(2.,3.7,P.y)*lamps;
+		   if(P.z<3.&&P.y<3.7){
+		     vec2 p=P.xz;
+		     float inside=exp(-.44*length(p-vec2(.27,-.34)))+exp(-.54*length(p-vec2(5.445,-1.36)))+exp(-.66*length(p-vec2(-2.,-1.664)));
+		     lit+=lamps*night*inside*vec3(.27,.169,.059)*(.22+c);
+		   }
+		   lit+=glow*vec3(.24,.115,.042);
+		   lit*=1.-(1.-visible)*vec3(.24,.223,.192);
+		   if(P.y<1.9 && top>.7 && P.z<3.1 && P.x<3.2) {
+		      vec2 uv=P.xz+vec2(.58,.84)*P.y;
+		      float rim=smoothstep(-.035,.025,abs(fract((uv.x-.58*uv.y)*.557)-.5)-.019);
+		      float exitLine=smoothstep(-1.95,-1.78,uv.y);
+		      lit+=vec3(1.,.86,.62)*(.56+c)*.195*visible*rim*exitLine*(1.-night);
+		   }
+		   lit+=.024*edge+.017*max(0.,n.y);
+		   if(effect.x>0.) lit=mix(lit,c*(1.08+.28*effect.x),min(1.,effect.x));
+		   if(effect.y>.5&&effect.y<1.5) lit=mix(c, sun, clamp((3.32-P.y)*.57,0.,.89));
+		   if(effect.y<-.5 && effect.y> -1.5) lit=mix(lit,c,.6);
+		   result=vec4(lit,albedo.a);
+		 }`)
+		 const finish = program(`
+		 out vec2 uv;
+		 void main(){
+		  uv=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
+		  gl_Position=vec4(uv*2.-1.,0.,1.);
+		 }`,`
+		 in vec2 uv;
+		 uniform sampler2D picture;
+		 uniform highp sampler2D depth;
+		 uniform vec2 pixel;
+		 uniform float span, selected, night, warm;
+		 out vec4 result;
+		 vec3 backdrop(){
+		   vec2 d=(uv-.5)*vec2(pixel.y/pixel.x,1.);
+		   vec3 top=mix(vec3(.478,.576,.649),vec3(.107,.147,.283),night);
+		   vec3 bottom=mix(vec3(.68,.721,.778),vec3(.107,.154,.215),night);
+		   top=mix(top,vec3(.43,.4,.65),warm*.61);
+		   bottom=mix(bottom,vec3(1.,.693,.494),warm*.74);
+		   vec3 c=mix(bottom,top,smoothstep(-.15,1.18,uv.y));
+		   c+=vec3(.135,.129,.104)*exp(-3.8*dot(d+vec2(.22,-.06),d+vec2(.22,-.06)));
+		   vec2 q=d-vec2(0.,-.323);
+		   c*=1.-.38*exp(-dot(q*q,vec2(10.,73.)));
+		   vec2 g=d*28.;
+		   vec2 f=fract(g)-.5;
+		   float rng=fract(sin(dot(floor(g),vec2(12.9898,78.233)))*4667.);
+		   float radius=.018+.046*rng;
+		   c+=smoothstep(.895,.99,rng)*(1.-smoothstep(.005,radius,length(f)))*(.012+night*.075);
+		   return c;
+		 }
+		 void main(){
+		   float d=texture(depth,uv).r;
+		   vec4 raw=texture(picture,uv);
+		   bool self=abs(raw.a-selected)<.001;
+		   float hl=0., shade=0., halo=0.;
+		   vec3 c=d>=.9999 ? backdrop() : raw.rgb;
+		   if(d<.9999 || selected>0.){
+		     vec2 r=vec2(.985,.173);
+		     for(int i=0;i<16;i++) {
+		       float amount=(float(i)+.7)/16.;
+		       r=mat2(-.73737,.67549,-.67549,-.73737)*r;
+		       vec2 offset=pixel*r;
+		       vec2 u=uv+offset*(1.65+amount*amount*span);
+		       float delta=(d-texture(depth,u).r)*136.;
+		       float reach=.033+.402*amount;
+		       shade+=smoothstep(.011,reach*.61,delta)*(1.-smoothstep(reach,.73,delta));
+		       vec3 near=texture(picture,u).rgb;
+		       halo+=smoothstep(.842,1.,near.r)*smoothstep(.78,1.,near.g)*max(0.,near.r-near.b);
+		       if(selected>0. && abs(texture(picture,uv+offset*3.5).a-selected)<.001) hl+=1.;
+		     }
+		   }
+		   if(d<.9999) {
+		     c*=1.-min(.42,shade*.042)*vec3(.83,.915,1.);
+		     c+=vec3(.082,.045,.012)*halo*.21;
+		     c=clamp((c-.45)*1.055+.461,0.,1.);
+		     if(selected>0. && self) c+=vec3(.058,.049,.014);
+		   }
+		   if(!self && hl>0.) c=mix(c,vec3(1.,.919,.56),smoothstep(0.,3.,hl));
+		   result=vec4(c,1.);
+		 }`)
+		 const uniforms = (p,s) => gl.getUniformLocation(p,s)
+		 // 花园/街区采用原画的单帧，写入场景深度和拾取编号。切换地点无需引入 Three。
+		 const card=program(`
+		 out vec2 uv;
+		 uniform vec3 anchor;
+		 uniform float rise;
+		 uniform vec2 extent;
+		 void main(){
+		   vec2 p=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));
+		   uv=vec2(p.x,1.-p.y);
+		   gl_Position=vec4(anchor.xy+(p-vec2(.5,0.))*extent,anchor.z-p.y*rise,1.);
+		 }`,`
+		 in vec2 uv;
+		 uniform sampler2D sheet;
+		 uniform float number,submerged,phase;
+		 out vec4 result;
+		 void main(){
+		   vec4 rgba=texture(sheet,uv);
+		   if(rgba.a<.28)discard;
+		   if(submerged>0.){
+		     float line=1.-uv.y-submerged+.009*sin(uv.x*23.+phase)+.006*sin(uv.x*41.-phase);
+		     if(line<0.)discard;
+		     rgba.rgb=mix(vec3(.66,.93,1.),rgba.rgb,smoothstep(0.,.025,line));
+		   }
+		   result=vec4(rgba.rgb,number);
+		 }`)
+		 const portrait=own(gl.createTexture(),gl.deleteTexture)
+		 let portraitKey='',portraitReady=false,ratio=1
+		 async function setPortrait(id,mode){
+		   const key=id?id+'/'+mode:''
+		   if(key===portraitKey)return
+		   portraitKey=key
+		   if(!id){portraitReady=false;return}
+		   try{
+		     const data=await hooks.loadStill(id)
+		     if(stopped||portraitKey!==key)return
+		     const {width:w,height:h,rgba}=data
+		     const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(rgba):Uint8Array.from(atob(rgba),c=>c.charCodeAt(0))
+		     if(w>512||h>512||bytes.length!==w*h*4)throw new Error('图像不完整')
+		     const frame=document.createElement('canvas');frame.width=w;frame.height=h
+		     const c=frame.getContext('2d')
+		     c.putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer,bytes.byteOffset,bytes.byteLength),w,h),0,0)
+		     if(mode==='read'||mode==='chat'){
+		       c.translate(w*.5,h*.635)
+		       c.fillStyle='#294976';c.strokeStyle='#efc97d';c.lineWidth=2
+		       if(mode==='read'){for(const sign of [-1,1]){
+		         c.save();c.scale(sign,1);c.beginPath();c.moveTo(0,-8);c.lineTo(49,-17);c.lineTo(45,20);c.lineTo(0,30);c.closePath();c.fill();c.stroke();c.restore()
+		       }}else{c.fillRect(-13,-22,26,46);c.strokeRect(-13,-22,26,46)}
+		     }
+		     gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,portrait)
+		     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
+		     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
+		     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,frame)
+		     frame.width=0;ratio=w/h;portraitReady=true;wake()
+		   }catch{if(!stopped&&portraitKey===key){portraitReady=false;portraitKey='';hooks.hint('未能载入住客，点刷新重试。')}}
+		 }
+		 const groups = []
+		 for(const [key,vertices] of Object.entries(art.shapes)){
+		   const vao=own(gl.createVertexArray(),gl.deleteVertexArray)
+		   gl.bindVertexArray(vao)
+		   const data=own(gl.createBuffer(),gl.deleteBuffer)
+		   gl.bindBuffer(gl.ARRAY_BUFFER,data)
+		   gl.bufferData(gl.ARRAY_BUFFER,new Int8Array(vertices),gl.STATIC_DRAW)
+		   for(let i=0;i<2;i++){
+		     gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.BYTE,false,6,i*3)
+		   }
+		   const stream=own(gl.createBuffer(),gl.deleteBuffer)
+		   gl.bindBuffer(gl.ARRAY_BUFFER,stream)
+		   let cursor=0
+		   for(const [i,n] of [3,3,4,4,2].entries()){
+		     gl.enableVertexAttribArray(i+2);gl.vertexAttribPointer(i+2,n,gl.FLOAT,false,64,cursor)
+		     gl.vertexAttribDivisor(i+2,1);cursor+=n*4
+		   }
+		   const group = { key,vao,stream,count:vertices.length/6 }
+		   groups.push(group)
+		 }
+		 const shadow=own(gl.createFramebuffer(),gl.deleteFramebuffer)
+		 const sunMap=own(gl.createTexture(),gl.deleteTexture)
+		 gl.bindTexture(gl.TEXTURE_2D,sunMap)
+		 gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,1024,1024,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null)
+		 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE)
+		 for(const k of [gl.TEXTURE_MAG_FILTER,gl.TEXTURE_MIN_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR)
+		 gl.bindFramebuffer(gl.FRAMEBUFFER,shadow)
+		 gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,sunMap,0)
+		 gl.drawBuffers([gl.NONE])
+		 gl.readBuffer(gl.NONE)
+		 gl.bindFramebuffer(gl.FRAMEBUFFER,null)
+		 const framebuffer=own(gl.createFramebuffer(),gl.deleteFramebuffer)
+		 const color=own(gl.createTexture(),gl.deleteTexture),depth=own(gl.createTexture(),gl.deleteTexture)
+		 function resize(w,h){
+		   canvas.width=w;canvas.height=h
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer)
+		   for (const [tex,isDepth] of [[color,false],[depth,true]]) {
+		     gl.bindTexture(gl.TEXTURE_2D,tex)
+		     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST)
+		     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST)
+		     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE)
+		     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE)
+		     if(isDepth) gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,w,h,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null)
+		     else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+		     gl.framebufferTexture2D(gl.FRAMEBUFFER,isDepth?gl.DEPTH_ATTACHMENT:gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0)
+		   }
+		   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw new Error('无法创建房间画布')
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,null)
+		 }
+
+		const byKey=new Map(groups.map(g=>[g.key,g]))
+		 let current=null, items=[], dynamic=[], frame=0, then=0, visible=true, stopped=false, dirty=true, low=false
+		 let choice='', edit=false, motion=true, yaw=.695, pitch=.501, zoom=1, focus=[0,1.809,0], drag=null
+		 let viewScale=1, hostPoint, px=1, follow=false, viewKey=""
+
+		 function compile(){
+		   if(!current) return
+		   dirty=true
+		   const {scene,world,paint}=current
+		   items=world.objects
+		   if(current.model&&world.portrait?.templatePos)items.at(-1).pos=world.portrait.templatePos
+		   for(const g of groups){ g.rows=[]; g.moving=[] }
+		   dynamic=[]
+		   for(const [i,item] of items.entries()){
+		     if(item.id==='cat'&&current.still==='cat')continue
+		     for(const p of item.id==='host' && current.model ? current.model : art.models[item.model]){
+		       const [shape,x,y,z,w,h,d,material,rz=0,ry=0,rx=0,tag='']=p
+		       if (tag==='display' && !scene.screen) continue
+		       if (tag==='phone' && world.mode!=='chat' || tag==='mic' && world.mode!=='sing' ||
+		           tag==='book' && world.mode!=='read' || tag==='brush' && world.mode!=='paint') continue
+		       const rgb=material==='tint'? item.tint : (paint[material] ?? material)
+		       const glow=(['fairy','lamp'].includes(material)&&scene.light)?1.3
+		         : ['sun','stars'].includes(material) || (material==='screen'&&scene.screen) ? .95 : 0
+		       const g=byKey.get(shape)
+		       const row={item,x,y,z,w,h,d,rz,ry,rx,tag}
+		       const animated=item.id==='host'||tag&&tag!=='display'
+		       const data=animated ? g.moving : g.rows
+		       if(animated) dynamic.push(row)
+		       row.data=data;row.start=data.length
+		       data.push(0,0,0,w,h,d,rz,ry,rx,0,(rgb>>16)/255,((rgb>>8)&255)/255,(rgb&255)/255,
+		         (i+1)/255,glow,material==='sky'?1:tag==='display'?-1:tag==='hair'?2:item.id==='skyline'?4:material==='water'?-3:material==='wood'||material==='deck'?3:['sofa','quilt','rug','peach'].includes(material)?-2:0)
+		       if(!animated) transform(row,0)
+		     }
+		   }
+		   for(const g of groups){
+		     gl.bindBuffer(gl.ARRAY_BUFFER,g.stream)
+		     g.fixed=g.rows.length
+		     g.buffer=new Float32Array(g.moving.length)
+		     gl.bufferData(gl.ARRAY_BUFFER,4*(g.fixed+g.buffer.length),gl.DYNAMIC_DRAW)
+		     if(g.fixed) gl.bufferSubData(gl.ARRAY_BUFFER,0,new Float32Array(g.rows))
+		     g.rows=null
+		   }
+		 }
+		 function walk(t) {
+		   const {path}=current.world
+		   const p=items.at(-1).pos
+		   if(path.length<2) return p
+		   const n=path.length-1, leg=(t*.67)%(2*n+6)
+		   if(leg<3) return path[0]
+		   if(leg>=3+n && leg<n+6) return path[n]
+		   const forward=leg<3+n
+		   const k=forward?leg-3:2*n+6-leg
+		   const j=Math.min(n-1,Math.floor(k)),a=path[j],b=path[j+1], u=k-j
+		   const sign=forward?1:-1, dx=b[0]-a[0],dz=b[2]-a[2]
+		   return [a[0]+dx*u,.031*Math.sin(t*6)**2,a[2]+dz*u,Math.atan2(sign*dx,sign*dz)]
+		 }
+		 let clock=new Date()
+		 function transform(row,t) {
+		   const {data:a,start:i,item,tag}=row
+		   let [cx,cy,cz,yaw]=item.id==='host'?hostPoint:item.pos
+		   let {x,y,z,rz,ry,rx}=row
+		   if(tag==='hour'||tag==='minute'){
+		     const k=tag==='minute'?clock.getUTCMinutes()/60:((clock.getUTCHours()+8)+clock.getUTCMinutes()/60)/12
+		     rz=-k*Math.PI*2
+		     x-=Math.sin(rz)*row.h*.44;y+=Math.cos(rz)*row.h*.44
+		   }
+		   if(tag==='tail'){z+=.187*Math.sin(t*3)*Math.max(0,y-.185);rx+=.236*Math.sin(t*3)}
+		   if(tag==='drape') x+=.032*Math.sin(t*1.58+z)
+		   if(tag==='cloud') z+=.091*Math.sin(t*.21)
+		   if(tag.startsWith('steam')){
+		     const v=(t*.45+Number(tag.at(-1))*.333)%1
+		     y=.327+v*.36;x=.066*Math.cos(t*2+y*10)
+		     a[i+3]=.04*Math.sin(v*Math.PI)+.002
+		   }
+		   if(item.id==='host'){
+		     const mode=current.world.mode
+		     const seated=['read','desk','paint'].includes(mode)
+		     const moving=mode==='walk'&&cy>0
+		     const upper=y>.924, swing=moving?.47*Math.sin(t*6):0
+		     const limb=(v,theta)=>{
+		       const fy=y-v
+		       y=v+fy*Math.cos(theta)-z*Math.sin(theta)
+		       z=fy*Math.sin(theta)+z*Math.cos(theta)
+		       rx+=theta
+		     }
+		     if(tag.startsWith('leg')) limb(.452,seated?-1.26:tag==='legL'?swing:-swing)
+		     else if(tag.startsWith('arm')) {
+		       const arm=tag==='armL'
+		       const work=seated||mode==='chat'||mode==='sing'&&!arm
+		       limb(.85,work?-1.2+.145*Math.sin(t*2+(arm?1:0)):arm?-swing:swing)
+		       if(work) x*=.84
+		     } else {
+		       y+=.015*Math.sin(t*2)*Math.max(0,y-.56)
+		       if(upper||tag==='hair'){
+		         const head=.125*Math.sin(t*.82)
+		         const xx=x
+		         x=x*Math.cos(head)+z*Math.sin(head);z=z*Math.cos(head)-xx*Math.sin(head)
+		         ry+=head
+		         if(tag==='eyes'){
+		           const closed=t%4.7>4.52||mode==='rest'
+		           if(closed && row.w>.198) { y=1.18; z+=.04 }
+		           a[i+4]=closed?(row.w>.198?.021:.0001):row.h
+		         }
+		       }
+		     }
+		     if(seated)y-=.399
+		     if(mode==='rest'){
+		       limb(0,-1.43)
+		       y+=.408;z+=.634
+		     }
+		   }
+		   if(item.id==='host'&&current.world.mode==='swim') {
+		     cx+=1.12*Math.sin(t*.8);cy+=.07*Math.sin(t*3);yaw+=.81*Math.cos(t*.8)
+		   }
+		   const c=Math.cos(yaw),s=Math.sin(yaw)
+		   a[i]=cx+c*x+s*z; a[i+1]=cy+y; a[i+2]=cz-s*x+c*z
+		   a[i+6]=rz;a[i+7]=ry;a[i+8]=rx;a[i+9]=yaw
+		 }
+		 function draw(t) {
+		   if(stopped || !current || gl.isContextLost()) return
+		   const w=canvas.clientWidth,h=canvas.clientHeight
+		   if(w<2||h<2) return
+		   px=Math.min(low?1:Math.max(1.35,Math.min(2,window.devicePixelRatio||1)),Math.sqrt((low?620000:1740000)/(w*h)))
+		   const width=Math.round(w*px),height=Math.round(h*px)
+		   if(canvas.width!==width||canvas.height!==height) resize(width,height)
+		   gl.viewport(0,0,width,height)
+		   const cs=Math.cos(yaw),sn=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch)
+		   viewScale=zoom*Math.min(w/10.69,h/8.94)
+		   const {world,scene}=current
+		   const night=world.period==='night'?1:world.period==='sunset'?.42:0
+		   const sun={dawn:[1,.68,.47],day:[.95,1,.93],sunset:[1,.453,.22],night:[.471,.553,1]}[world.period]
+		   clock=new Date()
+		   hostPoint=walk(t)
+		   if(follow){
+		     const [x,y,z]=hostPoint
+		     const portrait=current.still&&world.portrait
+		     focus=[x,y+(portrait?portrait.height*(portrait.waterline!=null?.70:.52):world.mode==='rest'?.38:['read','paint','desk'].includes(world.mode)?.608:1.024),z]
+		   }
+		   for(const row of dynamic)transform(row,t)
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer)
+		   gl.enable(gl.DEPTH_TEST)
+		   gl.clearColor(0,0,0,0)
+		   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
+		   gl.useProgram(objects)
+		   const u=k=>uniforms(objects,k)
+		   gl.activeTexture(gl.TEXTURE2)
+		   gl.uniform1i(u('sunMap'),2)
+		   gl.bindTexture(gl.TEXTURE_2D,null)
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,shadow)
+		   gl.viewport(0,0,1024,1024)
+		   gl.clear(gl.DEPTH_BUFFER_BIT)
+		   gl.uniform1f(u('pass'),1)
+		   const a=.48,b=.44, len=Math.hypot(a,1,b),k=Math.hypot(a,b)
+		   gl.uniform3f(u('right'),b/k,0,-a/k)
+		   gl.uniform3f(u('up'),-a/(len*k),k/len,-b/(len*k))
+		   gl.uniform3f(u('towards'),a/len,1/len,b/len)
+		   gl.uniform3f(u('focus'),1.8,1.55,1.2)
+		   gl.uniform2f(u('scale'),2/21,2/21)
+		   function meshes(upload){
+		     for(const g of groups) {
+		       const n=g.fixed+g.buffer.length
+		       if(!n)continue
+		       gl.bindVertexArray(g.vao)
+		       if(upload&&g.buffer.length) {
+		         g.buffer.set(g.moving)
+		         gl.bindBuffer(gl.ARRAY_BUFFER,g.stream)
+		         gl.bufferSubData(gl.ARRAY_BUFFER,g.fixed*4,g.buffer)
+		       }
+		       gl.drawArraysInstanced(gl.TRIANGLES,0,g.count,n/16)
+		     }
+		   }
+		   meshes(true)
+		   gl.viewport(0,0,width,height)
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer)
+		   gl.bindTexture(gl.TEXTURE_2D,sunMap)
+		   gl.uniform1f(u('pass'),0)
+		   gl.uniform1f(u('closeup'),follow?1:0)
+		   gl.uniform1f(u('clockTime'),t)
+		   gl.uniform3f(u('right'),cs,0,-sn)
+		   gl.uniform3f(u('up'),-sn*sp,cp,-cs*sp)
+		   gl.uniform3f(u('towards'),sn*cp,sp,cs*cp)
+		   gl.uniform3fv(u('focus'),focus)
+		   gl.uniform3fv(u('sun'),sun)
+		   gl.uniform2f(u('scale'),2*viewScale/w,2*viewScale/h)
+		   gl.uniform1f(u('night'),night)
+		   gl.uniform1f(u('lamps'),scene.light?1:0)
+		   const lamp=items.find(a=>a.id==='light')?.pos||[2,0,-2]
+		   gl.uniform3f(u('lamp'),lamp[0],1.917,lamp[2])
+		   meshes(false)
+		   if(portraitReady&&current.still&&!current.model){
+		     const [x,y,z]=hostPoint,dx=x-focus[0],dy=y-focus[1],dz=z-focus[2]
+		     const forward=sn*dx+cs*dz
+		     const size=world.portrait?.height||1.75,waterline=world.portrait?.waterline
+		     const height=Math.min(size*(waterline!=null?cp:Math.max(cp,.69)),2.05/ratio)
+		     gl.bindVertexArray(null);gl.useProgram(card)
+		     const p=k=>uniforms(card,k)
+		     gl.uniform3f(p('anchor'),(cs*dx-sn*dz)*2*viewScale/w,(dy*cp-forward*sp)*2*viewScale/h,-(forward*cp+dy*sp+.03)/68)
+		     gl.uniform2f(p('extent'),height*ratio*viewScale*2/w,height*viewScale*2/h)
+		     gl.uniform1f(p('number'),items.length/255)
+		     gl.uniform1f(p('rise'),size*sp/68)
+		     gl.uniform1f(p('phase'),t*2.1)
+		     gl.uniform1f(p('submerged'),waterline==null?0:limit((waterline-y)/size,0,1))
+		     gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,portrait);gl.uniform1i(p('sheet'),3)
+		     gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
+		   }
+		   gl.disable(gl.DEPTH_TEST)
+		   gl.bindVertexArray(null)
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,null)
+		   gl.useProgram(finish)
+		   const f=k=>uniforms(finish,k)
+		   gl.uniform1i(f('picture'),0)
+		   gl.uniform1i(f('depth'),1)
+		   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,color)
+		   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,depth)
+		   gl.uniform2f(f('pixel'),1/width,1/height)
+		   gl.uniform1f(f('span'),viewScale*px*.43)
+		   gl.uniform1f(f('night'),night)
+		   gl.uniform1f(f('warm'),world.period==='sunset'?1:world.period==='dawn'?.56:0)
+		   const index=items.findIndex(a=>a.id===choice)
+		   gl.uniform1f(f('selected'),index<0?-1:(index+1)/255)
+		   gl.drawArrays(gl.TRIANGLES,0,3)
+		   dirty=false
+		 }
+		 function pick(e) {
+		   const r=canvas.getBoundingClientRect()
+		   const result=new Uint8Array(4)
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer)
+		   gl.readPixels(Math.floor((e.clientX-r.left)*canvas.width/r.width),canvas.height-1-Math.floor((e.clientY-r.top)*canvas.height/r.height),1,1,gl.RGBA,gl.UNSIGNED_BYTE,result)
+		   gl.bindFramebuffer(gl.FRAMEBUFFER,null)
+		   return items[result[3]-1]
+		 }
+		 const limit=(n,min,max)=>Math.min(max,Math.max(min,n))
+		 function command(op){
+		   if (['home','all','desk','garden','kitchen','pool','map','portrait','focus'].includes(op))follow=false
+		   if(op==='all'){yaw=.218;pitch=.722;focus=[2.3,1.688,1.75];zoom=.671}
+		   if(op==='map'){yaw=.48;pitch=.68;focus=[0,1.2,0];zoom=.594}
+		   if(op==='desk'){yaw=1.06;pitch=.373;focus=[-2.031,1.09,1.376];zoom=1.59}
+		   if(op==='cat'){yaw=.22;pitch=.347;focus=[.36,.4,2.78];zoom=3.128}
+		   if(op==='garden'){yaw=.14;pitch=.85;focus=[-.361,.61,4.62];zoom=1.31}
+		   if(op==='kitchen'){yaw=.48;pitch=.53;focus=[5.71,1.37,.083];zoom=1.21}
+		   if(op==='pool'){yaw=.37;pitch=.53;focus=[5.25,.56,4.967];zoom=1.49}
+		   if(op==='portrait'){
+		     follow=true
+		     const [x,y,z,a]=hostPoint || items.at(-1).pos
+		     zoom=3.33; yaw=limit(a+.12,-.16,1.675); pitch=.19
+		     if(current.still&&['rest','read','desk'].includes(current.world.mode)){
+		       const {sofa,light}=current.scene.layout
+		       const [sx,,sz]=items.at(-1).pos
+		       const a=sofa.angle*Math.PI/180,dx=light.x-sx,dz=light.z-sz
+		       // 沙发可旋转。近处正好立着落地灯时，从另一边看过去。
+		       const forward=dx*Math.sin(a)+dz*Math.cos(a)
+		       const side=dx*Math.cos(a)-dz*Math.sin(a)
+		       yaw=a+(forward>0&&forward<1.8&&side>=0?-.46:.39)
+		       pitch=.4
+		     }
+		     if(current.world.mode==='swim')pitch=.39
+		     if(current.still&&current.world.mode==='paint'){yaw=-.15;pitch=.44}
+		     focus=[x,y+(current.world.mode==='rest'?.35:['read','paint','desk'].includes(current.world.mode)?.635:1.06),z]
+		   }
+		   if(op==='home'){yaw=.695;pitch=.501;zoom=1;focus=[0,1.809,0]}
+		   if(op==='in'||op==='out') zoom=limit(zoom*(op==='in'?1.18:.85),.72,3.8)
+		   if(op==='left'||op==='right'){
+		     yaw+=op==='left'?-.25:.25
+		     if(!follow)yaw=limit(yaw,-.24,1.82)
+		   }
+		   if(op==='focus'){
+		     const item=items.find(a=>a.id===choice)
+		     if(item){
+		       const [x,y,z]=item.pos
+		       focus=[x,y+(current.scene.layout[item.id]?.angle!=null?.65:.35),z]
+		       zoom=2.28
+		     }
+		   }
+		   dirty=true
+		 }
+		 let elapsed=0
+		 function tick(now) {
+		   if(stopped)return
+		   frame=0
+		   if(!visible || document.hidden) return
+		   if(dirty||motion&&now-then>=1000/(low?12:24)){
+		     if(motion) elapsed+=Math.min(.12,(now-then)/1000)
+		     then=now
+		     draw(elapsed)
+		   }
+		   if (motion || drag) frame=requestAnimationFrame(tick)
+		 }
+		 function wake() {dirty=true;if(!frame&&!stopped) frame=requestAnimationFrame(tick)}
+		 function on(el,name,fn,opts) { el.addEventListener(name,fn,opts);release.push(()=>el.removeEventListener(name,fn,opts)) }
+		 on(canvas,'contextmenu',e=>e.preventDefault())
+		 on(canvas,'pointerdown',e=>{
+		   if (!current || drag || ![0,2].includes(e.button)) return
+		   const item=pick(e)
+		   const layout=current.scene.layout[item?.id]
+		   drag={ id:e.pointerId, x:e.clientX, y:e.clientY, item, angle:yaw,pitch, focus, pan:e.shiftKey || e.button===2,
+		     origin:edit&&layout&&e.button===0?item.pos.slice():null }
+		   canvas.setPointerCapture(e.pointerId)
+		 })
+		 on(canvas,'pointermove',e=>{
+		   if (!drag || e.pointerId!==drag.id) return
+		   const dx=e.clientX-drag.x,dy=e.clientY-drag.y
+		   if(!drag.changed&&Math.hypot(dx,dy)<4)return
+		   drag.changed=true
+		   const sn=Math.sin(yaw),cs=Math.cos(yaw)
+		   const x=(cs*dx+sn*dy/Math.sin(pitch))/viewScale,z=(-sn*dx+cs*dy/Math.sin(pitch))/viewScale
+		   if (drag.origin) {
+		     drag.item.pos=[limit(drag.origin[0]+x,-3.3,3.3),0,limit(drag.origin[2]+z,-2.9,2.9),drag.origin[3]]
+		     compile()
+		   } else if (drag.pan) {follow=false;focus=[drag.focus[0]-x,drag.focus[1],drag.focus[2]-z]}
+		   else { yaw=follow?drag.angle-dx*.006:limit(drag.angle-dx*.006,-.24,1.82);pitch=limit(drag.pitch+dy*.004,.18,1.29) }
+		   wake()
+		 })
+		 function end(e) {
+		   if(!drag||drag.id!==e.pointerId)return
+		   const d=drag;drag=null
+		   if(e.type==='pointerup' && d.origin && d.changed) {
+		     const [x,,z]=d.item.pos
+		     hooks.move(d.item.id,x,z)
+		   } else if (e.type==='pointerup'&&!d.changed) {
+		     choice=d.item&&['shell','wing','skyline','town','park','cafe'].includes(d.item.id)?'':d.item?.id||''
+		     if(!choice)hooks.hint(current.scene.location==='map'?'点亮起的建筑选择目的地。':'这里可拖动镜头，点地面行走请切到城市复式。')
+		     hooks.select(choice)
+		   }
+		   if(d.origin){d.item.pos=d.origin;compile()}
+		   wake()
+		 }
+		 for(const name of ['pointerup','pointercancel','lostpointercapture'])on(canvas,name,end)
+		 on(canvas,'dblclick',()=>{command(choice?'focus':'home');wake()})
+		 on(canvas,'wheel',e=>{e.preventDefault();command(e.deltaY>0?'out':'in');wake()},{passive:false})
+		 on(document,'visibilitychange',wake)
+		 on(canvas,'webglcontextlost',()=>hooks.error('图形上下文已释放，请重新打开房间'))
+		 const observer=new ResizeObserver(wake)
+		 observer.observe(canvas)
+		 const inside=new IntersectionObserver(entries=>{visible=entries[0]?.isIntersecting;if(visible)wake()})
+		 inside.observe(canvas)
+		 return {
+		   update(view){
+		     const loc=view.scene.location, changed=loc!==viewKey
+		     const refocus=follow&&(current?.world.mode!==view.world.mode||current?.scene.layout.sofa.angle!==view.scene.layout.sofa.angle)
+		     setPortrait(view.still,view.world.mode)
+		     current=structuredClone(view);drag=null;compile()
+		     if(changed){
+		       hostPoint=items.at(-1).pos
+		       command(loc==='map'?'map':loc==='home'?'all':'home')
+		       viewKey=loc
+		     }else if(refocus)command('portrait')
+		     wake()
+		   },
+		   options(a){choice=a.choice;edit=a.edit;low=a.low;motion=a.motion;wake()},
+		   command(op){command(op);wake()},
+		   photo(){
+		     if(current?.still&&!portraitReady)return ''
+		     const old=choice
+		     choice='';draw(elapsed)
+		     const image=canvas.toDataURL('image/png')
+		     choice=old;wake()
+		     return image
+		   },
+		   destroy(){stopped=true;cancelAnimationFrame(frame);observer.disconnect();inside.disconnect();for(const fn of release.reverse())fn()}
+		 }
+		}
+
+		function RoomPanel({call,status}) {
+		 const {useState,useRef,useEffect}=react
+		 const [group,pickGroup]=useState('')
+		 const [kit,setKit]=useState(null)
+		 const [issue,showIssue]=useState('')
+		 const [attempt,retry]=useState(0)
+		 const root=useRef(null)
+		 useEffect(()=>{
+		   let open=true
+		   timedRead(call('room',{op:'art'})).then(r=>{
+		     if(!r?.ok)throw new Error(r?.error||'房间加载失败')
+		     if(open)setKit(r)
+		   }).catch(e=>{if(open)showIssue(e.message)})
+		   return ()=>{open=false}
+		 },[attempt,call])
+		 return h('section',{ref:root,className:'loft','aria-label':'三维小房间'},
+		   h('style',null,roomCss),
+		   kit ? h(Studio,{ key:group||'home',kit,call,root,group,pickGroup,groups:status.groupList||[] }) :
+		   h('div',{className:'blank'},issue||'正在准备房间…',issue&&h('button',{onClick:()=>{showIssue('');retry(attempt+1)}},'重新载入')))
+		}
+		function Studio({kit,call,group,pickGroup,root,groups}) {
+		 const {useState,useEffect,useRef}=react
+		 const {furniture,periods,modes,places,presets,keepsakes,colors,gardens,venues}=kit.catalogue
+		 const [preference,preferLoft]=useState(true),[rich,setRich]=useState(null),[camera,setCamera]=useState('all')
+		 const [ready,markReady]=useState(false)
+		 const [retry,bump]=useState(0),[motionState,showMotion]=useState('off')
+		 const [expression,express]=useState('auto'),[modelState,showModel]=useState('off')
+		 const [view,setView]=useState(null), [panel,tab]=useState('房间'), [choice,choose]=useState('')
+		 const [error,fail]=useState(''), [busy,saving]=useState(false), [edit,moveMode]=useState(false)
+		 const [trial,tryOn]=useState(null), [map,showMap]=useState(false)
+		 const [paused,pause]=useState(()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+		 const [low,lowPower]=useState(()=>!!window.matchMedia?.('(max-width:720px)').matches)
+		 const [fallback,setFallback]=useState(''), [image,setImage]=useState('')
+		 const [draft,setDraft]=useState(null), [extra,toggleMore]=useState(false)
+		 const [full,setFull]=useState(false)
+		 const [tip,setTip]=useState(''),tipTimer=useRef(null)
+		 const [fixture,offer]=useState('')
+		 function hint(message){clearTimeout(tipTimer.current);setTip(message);tipTimer.current=setTimeout(()=>setTip(''),3100)}
+		 useEffect(()=>()=>clearTimeout(tipTimer.current),[])
+		 // 缓存分块的压缩数据，重复进入活动时不必重新下载，退出面板即释放。
+		 const pool=useRef(new Map())
+		 function cached(key,op,payload) {
+		   const bytes=pool.current
+		   if(bytes.has(key)){const p=bytes.get(key);bytes.delete(key);bytes.set(key,p);return p}
+		   const request=action(op,payload).catch(e=>{if(bytes.get(key)===request)bytes.delete(key);throw e})
+		   bytes.set(key,request)
+		   if(bytes.size>18)bytes.delete(bytes.keys().next().value)
+		   return request
+		 }
+		 const canvas=useRef(null), engine=useRef(null), upload=useRef(null), latest=useRef(null), sequence=useRef(0)
+		 const state=view?.scene, home=state?.location==='home', world=view?.world, opts=view?.settings, on=!!opts?.enabled
+		 const gift=state?.gifts.find(g=>g.id===choice)
+		 const pose=state?.layout[choice]
+		 const action=(op,data={})=>timedRead(call('room',{op,group,...data})).then(r=>{
+		   if(!r?.ok) throw new Error(r?.error||'读取小屋失败')
+		   return r
+		 })
+		 const receive=r=>{
+		   setView(r)
+		   if(!r.settings.enabled){showMap(false);tryOn(null);choose('');setDraft(null);tab('房间')}
+		 }
+		 async function load(manual=false) {
+		   const stamp=++sequence.current
+		   try {
+		     const r=await action('read',manual?{}:{stamp:latest.current.stamp})
+		     if(stamp!==sequence.current||r.unchanged)return
+		     if(manual)fail('')
+		     receive(r)
+		   }catch(e){if(stamp===sequence.current)fail(e.message)}
+		 }
+		 useEffect(()=>{
+		   load(true)
+		   const timer=setInterval(()=>{if(!document.hidden && !latest.current.busy && !latest.current.edit)load()},6000)
+		   const sync=()=>setFull(document.fullscreenElement===root.current)
+		   document.addEventListener('fullscreenchange',sync)
+		   return ()=>{sequence.current++;clearInterval(timer);document.removeEventListener('fullscreenchange',sync)}
+		 },[])
+		 const msg=(e)=>fail(e.message||String(e))
+		 async function doSave(op,data={}) {
+		   if(busy||!view)return
+		   saving(true); fail(''); const stamp=++sequence.current
+		   try {
+		     const r=await action(op,{...data,revision:view.revision})
+		     if(stamp!==sequence.current)return
+		     if(op==='postcard'){setImage(r.image);return r}
+		     if(op==='visit'||op==='restore'){showMap(false);moveMode(false);choose('');setDraft(null);tryOn(null);tab('房间')}
+		     if(op==='avatar')tryOn(null)
+		     setImage('');receive(r)
+		     return r
+		   }catch(e){msg(e);return null}
+		   finally{saving(false)}
+		 }
+		 const apply=async(op,data)=>{const r=await doSave(op,data);if(r){setDraft(null);if(op==='add')choose(r.scene.gifts.at(-1).id)}}
+		 const command=op=>engine.current?.command(op)
+		 function changeChoice(id) {
+		   offer('')
+		   if(['toHome','toPark','toCafe'].includes(id)){doSave('visit',{to:id.slice(2).toLowerCase()});return}
+		   if(map)return
+		   choose(id)
+		   setDraft(null)
+		   if(id==='cat'||id.startsWith('plot')||id==='basket')tab('生活')
+		   else if(id==='host')tab('住客')
+		   else if(id && state.layout[id])tab('房间')
+		   else if(id)tab('物品')
+		 }
+		 latest.current={busy,edit:edit||trial||draft,stamp:view?.stamp,select:changeChoice,
+		   fixture:id=>{if(!busy&&!draft){setTip('');offer(id)}},
+		   requestWalk:async()=>{
+		     if(busy||!home||draft)return false
+		     if(!['walk','loft'].includes(world.mode)&&!await doSave('activity',{to:'walk'}))return false
+		     pause(false);setCamera('all');return true
+		   },move:(id,x,z)=>{
+		   choose(id);tab('房间')
+		   doSave('arrange',{item:id,x,z,angle:state.layout[id].angle})
+		 }}
+		 const wantsLoft=on&&home&&preference&&!map&&!fallback
+		 const loft=!!(wantsLoft&&rich)
+		 const original=loft&&!state?.avatar&&!trial
+		 const styles={...(kit.motions&&{art:'原画动画'}),...(kit.bluebell&&{model:'3D 模型'})}
+		 const preferred=opts?.resident||'art'
+		 const style=original?(Object.hasOwn(styles,preferred)?preferred:Object.keys(styles)[0]||''):''
+		 const detailed=style==='model'
+
+		 const expressions={auto:'跟随活动',Smile:'微笑',Happy:'开心',Laugh:'大笑',Surprise:'惊讶',Sad:'难过',Angry:'生气','Wink.L':'左眼眨眼','Wink.R':'右眼眨眼',HeadPat:'摸头',Peek:'偷看',EyesClosed:'闭眼'}
+
+		 const motion=style==='art'?view.track:''
+		 const preparing=motion&&!['ready','error'].includes(motionState)||detailed&&!['ready','error'].includes(modelState)
+		 const failed=motion&&motionState==='error'||detailed&&modelState==='error'
+		 const hasGL=on&&!fallback
+		 useEffect(()=>{
+		   if(!wantsLoft||rich)return
+		   let alive=true
+		   Promise.resolve().then(()=>{
+		     if(!require.async)throw new Error('宿主暂不支持扩展镜头')
+		     return require.async('./client.loft.js')
+		   }).then(mod=>{if(alive){if(typeof mod.createLoft!=='function')throw new Error();setRich(mod)}})
+		     .catch(()=>{if(alive){preferLoft(false);fail('复式场景未能加载，已切换到花园公寓。请检查宿主和客户端文件。')}})
+		   return ()=>{alive=false}
+		 },[wantsLoft,rich])
+		 const loading=wantsLoft&&!rich
+		 useEffect(()=>{
+		   if(!hasGL||!canvas.current||loading) return
+		   try{
+		     markReady(!loft)
+		     const node=canvas.current
+		     const r=(loft?rich.createLoft:roomCanvas)(node,kit.art,{select:id=>latest.current.select(id),move:(...a)=>latest.current.move(...a),
+		       hint:s=>{offer('');hint(s)},requestWalk:()=>latest.current.requestWalk(),fixture:id=>latest.current.fixture(id),
+		       loadMotion:(item,index)=>cached(item+'/'+index,'motion',{item,index}),motionState:showMotion,
+		       loadStill:item=>cached('still/'+item,'still',{item}),
+		       loadPart:index=>cached('3d/'+index,'model',{index}),modelState:showModel,
+		       ready:()=>markReady(true),error:reason=>{if(loft){preferLoft(false);fail('复式渲染中断，已切到花园公寓。')}else setFallback(reason)}})
+		     engine.current=r
+		     return ()=>{r.destroy();engine.current=null
+		       if(!node.isConnected)node.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()}
+		   }catch(e){if(loft){preferLoft(false);fail('复式场景无法启用，已切到花园公寓。')}else setFallback('无法启用三维画布，可使用静态照片预览。');console.warn('小屋渲染不可用',e.message)}
+		 },[hasGL,kit,loft,loading])
+		 useEffect(()=>{
+		   if(!state||!hasGL)return
+		   const data=trial?{...view,model:trial.model}:loft?{...view,motion,bluebell:detailed?kit.bluebell:null,expression,retry}:
+		     {...view,still:!map&&!state.avatar&&kit.motions?view.track:''}
+		   const city=map?{...data,scene:{...state,location:'map'},world:{...world,mode:'walk',path:[],
+		       objects:['town','toHome','toPark','toCafe'].map(id=>({id,model:id,pos:[0,0,0,0]}))}}:data
+		   engine.current?.update(city)
+		   if(trial&&!map)command('portrait')
+		 },[view,trial,map,hasGL,loft,loading,motion,detailed,expression,kit,retry])
+		 useEffect(()=>engine.current?.options({choice,edit:edit&&!map&&home,low,motion:!paused}),[choice,edit,map,home,low,paused,hasGL,loft,loading])
+		 function download(url,name){const link=document.createElement('a');link.href=url;link.download=name;link.click()}
+		 async function saveTemplate(){
+		   try{
+		     const r=await action('template')
+		     const url=URL.createObjectURL(new Blob([JSON.stringify(r.avatar,null,2)],{type:'application/json'}))
+		     download(url,'room-avatar.json');setTimeout(()=>URL.revokeObjectURL(url),5000)
+		   }catch(e){msg(e)}
+		 }
+		 async function tryAvatar(e){
+		   const file=e.target.files?.[0]; e.target.value=''
+		   if(!file)return
+		   try{
+		     if(file.size>128*1024)throw new Error('模板文件超出 128 KiB')
+		     const avatar=JSON.parse(await file.text())
+		     const result=await action('try',{avatar})
+		     tryOn(result);fail('');showMap(false);choose('')
+		   }catch{fail('模板无效，请核对文件格式、颜色和关节，最多 140 个零件。')}
+		 }
+		 const btn=(name,click,args={})=>h('button',{type:'button',disabled:busy,onClick:click,...args},name)
+		 const aim=(k,label,click,pressed)=>btn(loftIcon(k),click,{title:label,'aria-label':label,'aria-pressed':pressed})
+		 const select=(label,values,value,fn,extra={})=>h('select',{'aria-label':label,value,disabled:busy,onChange:e=>fn(e.target.value),...extra},
+		    Object.entries(values).map(([id,key])=>h('option',{key:id,value:id},Array.isArray(key)?key[0]:key)))
+		 const sw=(text,value,fn,symbol)=>btn(h(react.Fragment,null,symbol&&loftIcon(symbol),h('span',{className:'expand'},text),h('i')),fn,{role:'switch','aria-checked':value,className:'switch'})
+		 const config=(name,key)=>sw(name,opts[key],()=>doSave('settings',{item:key,to:!opts[key]}))
+		 const line=(...parts)=>h('div',{className:'line'},...parts)
+		 const text=s=>h('div',{className:'desc'},s)
+		 const block=(...rows)=>h('div',{className:'block'},...rows)
+		 const section=(title,...rows)=>h('div',{className:'stack'},h('strong',null,title),...rows)
+		 const split=(...rows)=>h('div',{className:'grid'},...rows)
+		 const actionBtn=(title,onClick,attrs={})=>btn(title,onClick,{className:'primary',...attrs})
+		 const field=(placeholder,key,limit)=>h('input',{value:draft[key]||'',placeholder,'aria-label':placeholder,maxLength:limit,onChange:e=>setDraft({...draft,[key]:e.target.value})})
+		 const form=(op,content,send)=>h('form',{className:'stack',onSubmit:e=>{e.preventDefault();apply(op,send)}},...content,
+		   split(btn('取消',()=>setDraft(null)),actionBtn('保存',undefined,{type:'submit'})))
+		 const confirm=(question,op,data)=>{if(window.confirm(question))doSave(op,data)}
+		 function changeTab(name){offer('');tab(name);setDraft(null);choose('');moveMode(false);showMap(false)}
+		 function photo(){
+		   if(!engine.current)return
+		   try{const url=engine.current.photo();if(url)download(url,'小屋快照.png');else fail('画面还没准备好，请稍后拍照。')}catch(e){msg(e)}
+		 }
+		 const header=h('div',{className:'lh'},
+		   h('div',{className:'cluster'},h('span',{className:'brand'},loftIcon('house',23)),
+		     h('div',null,h('div',{className:'title'},state?.title||'小房间'),h('small',null,
+		       map?'街区漫游':on?venues[state.location]+'  /  '+ (trial?.avatar.name||state.avatar?.name||'大肥鱼'):'选择房间'))),
+		   h('div',{className:'cluster'},select('房间范围',Object.fromEntries([['','私人小屋'],...groups.map(g=>[String(g.id),'群 · '+(g.name||g.group_name||g.id)])]),group,pickGroup),
+		    hasGL&&btn(h(react.Fragment,null,loftIcon('shot'),'拍照'),photo,{'aria-label':'保存当前画面',disabled:busy||loading||!ready||preparing}),
+		    aim('full',full?'退出全屏':'全屏',()=>{if(full)document.exitFullscreen().catch(msg);else if(root.current.requestFullscreen)root.current.requestFullscreen().catch(msg);else fail('当前浏览器不支持全屏')})))
+		 useEffect(()=>{setCamera(map?'map':home?'all':'home')},[loft,home,map])
+		 if(!on)return h(react.Fragment,null,header,h('div',{className:'blank'},
+		   !view?(error||'正在读取布置…'):group?'本群小屋已关闭，只有开启后才会加载独立布置。':'小屋已关闭，原有布置仍保留。',
+		   view&&actionBtn(group?'开启本群小屋':'开启小屋',()=>doSave('settings',{item:'enabled',to:true})),
+		   view&&error&&text(error),btn('重新读取',()=>load(true))))
+
+		const currentCamera=map?'map':loft?'all':home?'all':'home'
+		 const actionName=map?'街区地图':world.mode==='walk'&&!home?'闲逛':modes[world.mode]
+		 const changeWorld=()=>{showMap(!map);moveMode(false);choose('');tryOn(null)}
+		 const activity=async(name)=>{offer('');showMap(false);choose('');if(await doSave('activity',{to:name})){
+		   if(paused)pause(false)
+		   if(name!=='auto'&&hasGL){const lens=name==='garden'?'garden':'portrait';setCamera(lens);command(lens)}
+		   hint(name==='auto'?'已恢复按时间和活动自动切换':modes[name]+' · 选择「跟随活动」恢复自动切换')
+		 }}
+		 const camBtns=map?[['map','俯瞰']]:home?[
+		   ['all','全景'],['home','客厅'],['desk','书桌'],['kitchen','餐厨'],['pool','泳池'],
+		   ['garden','菜园'],['portrait','跟随']]:[['home','全景'],['portrait','跟随']]
+		 const switchSpace=(flag)=>{preferLoft(flag);moveMode(false);choose('');showMap(false);setFallback('');setImage('')}
+		 const toggles=()=>h('div',{className:'stack'},
+		    section('时间与光影',
+		      h('div',{className:'ctrls'},Object.keys(periods).slice(1).map((key,i)=>
+		        btn(h(react.Fragment,null,h('span',{style:{background:['linear-gradient(#8893b1,#ffa787)','linear-gradient(#549ad0,#a8cfd0)','linear-gradient(#906185,#ec9965)','linear-gradient(#1b2a59,#54558a)'][i]}},loftIcon(key,21)),periods[key]),
+		          ()=>doSave('style',{item:'period',to:key}),{key,className:'mood','aria-pressed':state.period===key}))),
+		      sw('跟随北京时间',state.period==='auto',()=>doSave('style',{item:'period',to:state.period==='auto'?world.period:'auto'}),'clock')),
+		    home&&block(...[['light','室内灯光','bulb'],['screen','显示屏','screen']].map(([id,name,icon])=>
+		      sw(name,state[id],()=>doSave('switch',{item:id,to:state[id]?'off':'on'}),icon))),
+		    home&&!loft&&section('织物和墙色',h('div',{className:'swatches'},Object.entries(presets).map(([key,label],i)=>
+		      btn(h(react.Fragment,null,h('i',{style:{background:['#96a09e','#eb9753','#9c8cbb'][i]}}),label),()=>doSave('style',{item:'palette',to:key}),{key,'aria-pressed':state.palette===key})))),
+		    home&&line('住客活动',select('住客活动',modes,state.mode,activity)),
+		    home&&loft&&text('点沙发、床、书桌、灶台或泳池选动作，点种植箱照料作物。点空地走过去，双击看近景。'),
+		    home&&!loft&&btn(edit?'完成布置':'布置家具',()=>moveMode(!edit),{'aria-pressed':edit}),
+		    !home&&actionBtn('回家',()=>doSave('visit',{to:'home'})))
+		 function furnishings(){
+		   const nudge=(x,z,angle=0)=>doSave('arrange',{item:choice,x:pose.x+x,z:pose.z+z,angle:(pose.angle+angle)%360})
+		   return section('布置花园公寓',
+		     select('家具',{'':'选择一件家具',...Object.fromEntries(Object.entries(furniture).map(([k,v])=>[k,v[0]]))},pose?choice:'',choose),
+		     pose&&block(text('拖动家具，松手保存。遇到重叠会回到原位。'),
+		       line('旋转 '+pose.angle+'°',btn('转 90°',()=>nudge(0,0,90))),
+		       split(...[[0,-.15,'往里'],[0,.15,'往外'],[-.15,0,'往左'],[.15,0,'往右']].map(([x,z,n])=>btn(n,()=>nudge(x,z)))),
+		       btn('拉近看看',()=>command('focus'))),
+		     btn(edit?'完成布置':'启用拖放',()=>moveMode(!edit),{'aria-pressed':edit}),
+		     btn('取消选择',()=>{choose('');moveMode(false)}))
+		 }
+		 function giftPage(){
+		   const opts=Object.fromEntries(Object.entries(places).map(([key,[title]])=>[key,title+(state.gifts.some(g=>g.place===key&&g.id!==choice)&&key!=='box'?'（已占用）':'')]))
+		   const picker=()=>select('物品颜色',{lake:'湖蓝',honey:'蜂蜜黄',berry:'莓果粉',iris:'鸢尾紫',snow:'奶油白',leaf:'嫩芽绿'},draft.color,v=>setDraft({...draft,color:v}))
+		   if(draft?.type==='gift') return section(draft.id?'物品详情':'添置新物品',
+		      form(draft.id?'detail':'add',[
+		       !draft.id&&select('选择物品',keepsakes,draft.kind,k=>setDraft({...draft,kind:k,name:keepsakes[k]})),
+		       field('物品名称','name',18),picker(), field('来历或故事（可选）','note',60),
+		       !draft.id&&select('放置地点',opts,draft.place,k=>setDraft({...draft,place:k})),
+		       text('在控制台选择已占用的位置，原物品会收入储物箱。')
+		      ],{item:draft.id||draft.kind,name:draft.name,color:draft.color,note:draft.note,to:draft.place}))
+		   if(gift)return section(gift.name,
+		      text(gift.from+' · '+(gift.at?new Date(gift.at).toLocaleDateString('zh-CN'):'入住时')),
+		      gift.note&&block(gift.note),line('当前位置',select('放置地点',opts,gift.place,to=>doSave('move',{item:choice,to}))),
+		      gift.last&&text('上次放在'+places[gift.last][0]),text('选中已占用的位置会将原物品收入储物箱。'),
+		      split(btn('编辑',()=>setDraft({...gift,type:'gift'})),btn('返回物品',()=>choose(''))),
+		      btn('移除物品',()=>confirm('要从此房间移除这件物品吗？','remove',{item:choice}),{className:'danger'}))
+		   return section('我的物品 · '+state.gifts.length+' / 36',
+		     actionBtn('＋ 添置物品',()=>setDraft({type:'gift',kind:'whale',name:'小鲸鱼',place:'box',color:'lake'})),
+		     ...state.gifts.map(g=>btn(h(react.Fragment,null,h('i',{className:'paint',style:{background:'#'+colors[g.color].toString(16).padStart(6,'0')}}),
+		        h('span',{className:'expand',style:{textAlign:'left'}},g.name),h('small',null,places[g.place][0]+' ›')),()=>choose(g.id),{key:g.id})))
+		 }
+		 function lifePage(){
+		   const selected=Number(choice.slice(4))-1
+		   const plant=view.sprouts[selected]
+		   return h('div',{className:'stack'},
+		     section('街区漫游',line(venues[state.location],btn('打开地图',changeWorld)),
+		       split(...Object.entries(venues).filter(([k])=>k!==state.location).map(([k,v])=>btn(v,()=>doSave('visit',{to:k}))))),
+		     home&&block(line('小猫 · '+state.cat.name,btn('改名',()=>setDraft({type:'cat',name:state.cat.name}),{className:'subtle'})),
+		       draft?.type==='cat'&&form('cat',[field('小猫名字','name',12)],{item:'name',name:draft.name}),
+		       sw('让小猫入住',state.cat.visible,()=>doSave('cat',{item:'visible',to:!state.cat.visible})),
+		       state.cat.visible&&btn('摸摸头 · '+state.cat.pets,async()=>{if(await doSave('cat',{item:'pet'}))command('cat')})),
+		     home&&section('露台菜园 · 已收获 '+state.harvest,
+		       btn('看菜园',()=>{setCamera('garden');command('garden')}),
+		       h('div',{className:'grid'},view.sprouts.map((v,i)=>btn((i+1)+' · '+(v?(v.stage===2?'可收获':v.name):'空地'),
+		         ()=>{choose('plot'+(i+1));setCamera('garden');command('garden')},{key:i,'aria-pressed':i===selected}))),
+		       choice.startsWith('plot')?block(plant?text(plant.name+(plant.stage===2?' 已成熟':' 约 '+plant.minutes+' 分钟后成熟')):'选择一粒种子',
+		         ...(plant?[plant.stage===2&&actionBtn('收获',()=>doSave('harvest',{item:String(selected+1)}))]:
+		           Object.entries(gardens).map(([to,[name,minutes]])=>btn(name+' · '+minutes+' 分钟',()=>doSave('sow',{item:String(selected+1),to}))))):
+		         text('选一块地开始种植。离开页面后仍会生长。')))
+		 }
+		 function residentPage(){
+		   return h('div',{className:'stack'},
+		     section('住客 · '+(trial?.avatar.name||state.avatar?.name||'大肥鱼'),
+		       btn('人物近景',()=>command('portrait')),
+		       home&&line('住客活动',select('选择活动',modes,state.mode,activity)),
+		       home&&!group&&config('自动状态联动', 'follow'),
+		       home&&text(state.mode==='auto'?'活动随时间变化。点击空地可让她走过去，双击画面看近景。':'当前活动已固定。点击空地改为散步，选「跟随活动」恢复自动切换。')),
+		     original&&style&&section('显示方式',
+		       select('显示方式',styles,style,to=>{express('auto');doSave('settings',{item:'resident',to})}),
+		       failed&&btn('重试加载',()=>{pool.current.clear();bump(i=>i+1)}),
+		       detailed&&line('表情',select('表情',expressions,expression,express)),
+		       style==='art'&&config('原画正对镜头','faceCamera'),
+		       text(style==='art'?(opts.faceCamera?'转动镜头时原画保持正面。游泳时水线保持水平。':'原画是双面平面，朝向由活动决定。侧看会变薄，背面是镜像。想看真实侧面和背面可切到 3D 模型。'):'拖动镜头看侧面和鲸尾，表情可随活动变化。'),
+		       style==='art'&&text('原作 PC2005-cloud/dsh-pet · hunmer/aboutme-pets 转制 · 仅限非商用'),
+		       detailed&&text('蓝鲸女仆 Bluebell · 模之屋《大肥鱼3D模型》· 仅限非商用'),
+		       style!==preferred&&text('所选素材包缺失，已显示可用形象。')),
+		     original&&!style&&text('此实例未安装住客素材，可导入自定义模板。'),
+		     !loft&&text('在城市复式切换原画或 3D 模型。花园、外出和明信片仅使用原画单帧或自定义住客。'),
+		     section('自定义形象',
+		       h('input',{ref:upload,type:'file',accept:'.json,application/json',hidden:true,onChange:tryAvatar}),
+		       split(btn('下载模板',saveTemplate),btn('导入试穿',()=>upload.current?.click())),
+		       text('下载小满的 JSON 模板，修改配色或零件后导入。只影响当前房间。'),
+		       trial&&block('正在试穿 · '+trial.avatar.name,actionBtn('使用形象',()=>doSave('avatar',{avatar:trial.avatar})),
+		         btn('退出试穿',()=>tryOn(null))),
+		       state.avatar&&btn('恢复默认',()=>confirm('移除自定义形象，恢复当前房间的默认显示？','avatar',{avatar:null}))),
+		     text('更换形象不会修改 QQ 头像、人设或声音。'))
+		 }
+		 function preferences(){
+		   return h('div',{className:'stack'},
+		     line(state.title,btn('改名',()=>setDraft({type:'room',name:state.title}),{className:'subtle'})),
+		     draft?.type==='room'&&form('title',[field('小屋名称','name',16)],{name:draft.name}),
+		     block(group&&config('允许本群成员共建','members'),
+		       group&&text('关闭共建时仅主人可在 QQ 操作本群房间。开启后成员可查看、添置和移动自己的物品。'),
+		       config('允许 QQ 明信片','photos'),
+		       text('QQ 收到花园公寓或外出地的明信片。顶部拍照保存当前镜头，只下载到浏览器。'),
+		       line('拍照间隔（秒）',h('input',{type:'number',key:opts.cooldown,min:5,max:3600,defaultValue:opts.cooldown,style:{width:78},'aria-label':'拍照间隔',
+		         onBlur:e=>{if(+e.target.value!==opts.cooldown)doSave('settings',{item:'cooldown',to:+e.target.value})}}))),
+		     block(sw('低功耗画质',low,()=>lowPower(!low)),sw('播放动画',!paused,()=>pause(!paused))),
+		     btn('最近布置 · '+view.history.length,()=>toggleMore(!extra),{'aria-expanded':extra}),
+		     extra&&text('可恢复修改前的布置和形象，保留最近 8 步。'),
+		     extra&&view.history.map(row=>h('div',{key:row.at,className:'hist'},line(row.summary,btn('恢复',()=>confirm('将整间小屋恢复到这一步之前？','restore',{at:row.at}),{className:'subtle'})),
+		       text(new Date(row.at).toLocaleString('zh-CN')))),
+		     btn('关闭此房间',()=>confirm('关闭后保留存档，QQ 将不能继续查看或修改。','settings',{item:'enabled',to:false}),{className:'danger'}))
+		 }
+		 const body=map?section('街区地图',text('点建筑或选择目的地。'),...Object.entries(venues).map(([to,name])=>btn(name+(to===state.location?' · 当前':''),()=>doSave('visit',{to}))),
+		     btn('返回',changeWorld)):panel==='设置'?preferences():panel==='物品'?giftPage():panel==='住客'?residentPage():panel==='生活'?lifePage():
+		     !loft&&home&&(edit||pose)?furnishings():toggles()
+		 const seats={
+		   sofa:style==='art'?['沙发','read','desk','rest']:['沙发','read'],
+		   bed:style==='art'?['床边','rest']:['床','rest'],
+		   desk:style==='art'?['工作区','desk','paint']:['书桌','desk','paint'],
+		   stove:['灶台','kitchen'],pool:['泳池','swim'],
+		 }
+		 const actions=seats[fixture]
+		 const sceneView=h('div',{className:'world'},
+		   loading?h('div',{className:'blank'},'正在搭建城市复式…'):!fallback?h('canvas',{key:loft?'loft':'studio',ref:canvas,'aria-label':map?'街区地图':'三维小屋',tabIndex:0,
+		     onKeyDown:e=>{if(e.key==='Escape')offer('');const op={ArrowRight:'right',ArrowLeft:'left','+':'in','-':'out',Home:currentCamera}[e.key];if(op){e.preventDefault();command(op)}}}):
+		     image?h('img',{className:'postcard',alt:'花园公寓快照',src:image}):h('div',{className:'blank'},fallback,btn('渲染静态预览',()=>doSave('postcard'))),
+		   h('div',{className:'glance glass',role:'status'},h('i'),loft&&!ready?'正在准备窗光与材质…':
+		     failed?'载入失败':preparing?'正在切换到'+actionName:actionName+' · '+periods[world.period],
+		     trial?' · 试穿':!failed&&style?' · '+styles[style]:'',paused?' · 已暂停':''),
+		   loft&&actions?h('div',{className:'places glass',role:'group','aria-label':'家具互动'},
+		     h('strong',null,actions[0]),...actions.slice(1).map(id=>btn(style==='art'&&id==='desk'?'去沙发用笔记本':style==='art'&&id==='rest'?'在沙发小憩':style==='art'&&id==='paint'?'去地毯画画':modes[id],()=>activity(id),{key:id})),
+		     btn('×',()=>offer(''),{'aria-label':'关闭家具互动'})):
+		   (tip||failed)&&h('div',{className:'feedback glass',role:'status'},tip||'加载失败，已保留原画面。请在住客页重试。'),
+		   hasGL&&!loading&&h('div',{className:'bar glass'},
+		     aim('minus','缩小',()=>command('out')),aim('plus','放大',()=>command('in')),
+		     h('span',{className:'rule'}),aim('left','左转',()=>command('left')),aim('right','右转',()=>command('right')),
+		     aim('reset','复位',()=>command(currentCamera)),
+		     home&&!map&&!loft&&aim('drag','拖动家具',()=>{tab('房间');choose('');moveMode(!edit)},edit)))
+		 return h(react.Fragment,null,header,
+		   h('div',{className:'space'},sceneView,
+		    h('div',{className:'panel'},h('div',{className:'tabs'},...['房间','物品','住客','生活'].map(k=>btn(k,()=>changeTab(k),{'aria-pressed':panel===k&&!map}))),
+		     error&&h('div',{className:'note',role:'alert'},error),
+		     home&&!map&&panel==='房间'&&split(btn('城市复式',()=>switchSpace(true),{'aria-pressed':loft}),btn('花园公寓',()=>switchSpace(false),{'aria-pressed':!loft})),
+		     !map&&panel==='房间'&&hasGL&&line('镜头',select('镜头',Object.fromEntries(camBtns),camera,k=>{setCamera(k);command(k)})),
+		     body,btn(panel==='设置'?'返回房间':'小屋设置与历史',()=>changeTab(panel==='设置'?'房间':'设置'),{className:'subtle'}))),
+		   h('div',{className:'saves'},h('span',null,busy?'正在保存…':edit?'拖动家具修改摆放位置':loft?'单击空地走过去 · 双击近景 · 拖动旋转 · 滚轮缩放':map?'点建筑选择地点':'拖动旋转 · 滚轮缩放 · 右键平移'),
+		     h('div',{className:'cluster'},btn('街区地图',changeWorld,{className:'subtle'}),btn('刷新',()=>load(true),{className:'subtle'}),h('span',null,view.revision?'已保存 · '+view.revision:'默认布置'))))
+		}
 
 		function SidebarIcon({ size }) {
 			return icon('MessageCircle', Number(size) > 0 ? Number(size) : 18)

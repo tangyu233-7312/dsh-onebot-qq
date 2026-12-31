@@ -45,6 +45,25 @@ test('tracked guard covers Python and unusual extensions without printing creden
   assert.ok(!result.output.includes(sentinel))
 })
 
+test('只允许复式分块中的已知位运算，同行的其他号码和其他文件照常检查', t => {
+  const script = 'check-no-secrets.mjs'
+  const root = fixture(t, script)
+  execFileSync('git', ['init', '--quiet'], { cwd: root })
+  const math = 'mask[32]=' + (2 ** 31) + ';'
+  const file = path.join(root, 'client.loft.js')
+  fs.writeFileSync(file, math)
+  execFileSync('git', ['add', '--', 'client.loft.js'], { cwd: root })
+  assert.equal(run(root, script, ['--tracked']).status, 0)
+  const number = String(2 ** 31 + 97)
+  fs.writeFileSync(file, math + 'let other=' + number)
+  fs.writeFileSync(path.join(root, 'other.js'), math)
+  execFileSync('git', ['add', '--', 'client.loft.js', 'other.js'], { cwd: root })
+  const result = run(root, script, ['--tracked'])
+  assert.equal(result.status, 1)
+  assert.equal(result.output.match(/qq:bare-10-11/g)?.length, 2)
+  assert.ok(!result.output.includes(number))
+})
+
 test('tracked guard accepts documented placeholders and npm check:secrets script names', (t) => {
   const script = 'check-no-secrets.mjs'
   const root = fixture(t, script)

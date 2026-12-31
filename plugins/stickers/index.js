@@ -22,6 +22,8 @@ import { cqImage } from '../../platform/cq-file.js'
 import { pickVariant } from '../../kernel/prompt-texts.js'
 import { createShelf, readIndex } from './shelf.js'
 import { reserveSticker, stickerCandidate, stickerExists } from './rotation.js'
+import { createOriginals } from './originals.js'
+import { reservedOriginal } from '../file-transfer/sources.js'
 
 /** 是不是 GIF（GIF87a / GIF89a）。**按内容魔数判，不看扩展名** —— 扩展名改成 .jpg 也拦得住。 */
 function isGif(buf) {
@@ -78,8 +80,13 @@ export default {
       hint: '关闭后不发 QQ 原生小表情和图库图片，也不采集。仍能看懂对方发来的表情。' },
     nativeFaces: { type: 'bool', default: true, ...sending, label: '允许发送 QQ 原生小表情',
       hint: '每条消息可以带一个小表情，也可单发。无需图片库，遵循本群的表情包发送许可。' },
+    groupReactions: { type: 'bool', default: true, ...sending, label: '在群消息上贴表情回应',
+      hint: '仅可贴在本轮已读的群友消息上。群友给机器人消息贴回应时，下次交谈才带上反馈，不单独唤醒。遵守本群表情包权限。' },
+    reactionCooldownSec: { type: 'int', default: 60, min: 10, max: 600, step: 1, unit: '秒',
+      section: '发送与轮换', parentKey: ['stickers.enabled', 'stickers.groupReactions'], label: '同群贴回应间隔',
+      hint: '普通群聊与主动接话每轮一次，自由时间每批一次。协议返回不确定也会冷却，不自动补发。' },
     maxPerTurn: { type: 'int', default: 1, min: 1, max: 5, step: 1, ...sending, label: '每轮最多发几张图片表情包',
-      hint: '只限制普通回话中的图库图片。自由时间按共享额度限制图片和原生表情。' },
+      hint: '只限制普通回话中的图库图片。自由时间图片表情包、原生表情和贴回应共用额度。' },
     favoriteIds: { type: 'str', default: '', ...sending, label: '常用表情包编号',
       hint: '如 3,12,18，最多 10 个。相同轮换顺序下有双倍随机权重，不影响按标签或编号指定图片。' },
 
@@ -106,6 +113,8 @@ export default {
       hint: '只影响新图采集。按文件内容识别 GIF，即使文件名是 JPG 也能跳过。' },
     collectGroupsOnly: { type: 'bool', default: true, ...collection, label: '只在群里收',
       hint: '关闭后也会收集私聊图片表情包。图库为各聊天共享。' },
+    originals: { type: 'bool', default: false, section: '原创表情包', parentKey: 'stickers.enabled', label: '启用原创专属表情包',
+      hint: '只收新发到原聊天的纯文生图副本，逐张预览批准后才可在原聊天按标签或编号使用。独立于共享图库，关闭停止收图和使用，保留已有副本。' },
   },
 
   setup(bot) {
@@ -118,6 +127,12 @@ export default {
     // 「收表情（会写索引）」：默认关 → 库只读。关着时**任何**写索引的路径都不跑
     //（采集 / 打标 / 清理手删条目 / 挑图时记 uses），只保留读：挑图、清单、统计。
     const collectOn = () => cfg.enabled !== false && cfg.collect === true
+    const originals = createOriginals(bot, cfg, dir)
+    bot.shared.captureStickerOriginal = originals.capture
+    bot.shared.manageStickerOriginals = originals.manage
+    function withOriginals(items, key, turn) {
+      return cfg.originals === true ? items.concat(originals.available(key, turn)) : items
+    }
 
     // 单写者队列。挂到 bot.state 上只是让内核/自检能看见并 await 它；队列本身进程内唯一。
     const queue = new AsyncQueue()
@@ -150,12 +165,14 @@ export default {
       const tried = []
       const local = String(file || '')
       if (local && fs.existsSync(local)) {
+        if (reservedOriginal(local, bot.core?.dataDir)) return null
         try { if (fs.statSync(local).isFile()) return fs.readFileSync(local) } catch (e) { tried.push(`本地读取失败 ${e.message}`) }
       }
       if (local && !/^https?:\/\//.test(local) && typeof bot.onebot?.getFile === 'function') {
         try {
           const info = await bot.onebot.getFile(local)
-          if (info?.file && fs.existsSync(info.file) && fs.statSync(info.file).isFile()) return fs.readFileSync(info.file)
+          if (info?.file && fs.existsSync(info.file) && fs.statSync(info.file).isFile())
+            return reservedOriginal(info.file, bot.core?.dataDir) ? null : fs.readFileSync(info.file)
           if (info?.url && /^https?:\/\//.test(info.url)) {
             const r = await fetch(info.url, { signal: AbortSignal.timeout(15000) })
             if (r.ok) return Buffer.from(await r.arrayBuffer())
@@ -254,14 +271,14 @@ export default {
       return [...hit].sort((a, b) => b.length - a.length || a.localeCompare(b))[0]
     }
 
-    async function pick(target, query) {
+    async function pick(target, query, turn) {
       if (cfg.enabled === false) return { ok: false, reason: '表情库没开' }
       return queue.push(async () => {
         try {
           pruneLocked()
           const favorites = new Set(String(cfg.favoriteIds || '').split(/[，,\s]+/).map(x => x.replace(/^#/, ''))
             .map(Number).filter(x => Number.isSafeInteger(x) && x > 0).slice(0, 10))
-          return reserveSticker(bot.state.get(target), dir, readIndex(dir).items, query, favorites)
+          return reserveSticker(bot.state.get(target), dir, withOriginals(readIndex(dir).items, target, turn), query, favorites)
         } catch (e) {
           log.warn(`[表情] 挑图失败: ${e.message}`)
           return { ok: false, reason: '挑图出错' }
@@ -295,7 +312,7 @@ export default {
       const state = bot.state.get(ev.chatKey)
       if (cd > 0 && now - (offerAt.get(state) ?? -Infinity) < cd) return
       const items = readIndex(dir).items
-      const tag = matchContextTag(ev, items)
+      const tag = matchContextTag(ev, withOriginals(items, ev.chatKey, ev))
       const needsTag = ev.isGroup ? cfg.contextualOffers !== false : cfg.privateContextualOffers !== false
       if (needsTag && !tag && (ev.isGroup || !ev.rawSegments?.some(s => s?.type === 'image' && isStickerSeg(s)))) return
       if (!tag && !items.some(item => stickerExists(dir, item))) return
@@ -337,8 +354,9 @@ export default {
       let hit, sent = false
       try {
         counts(target).selected++
-        hit = await pick(target, query)
+        hit = await pick(target, query, turn)
         if (!hit.ok) return hit
+        if (!hit.originalRevision && reservedOriginal(hit.path, bot.core?.dataDir)) return { ok: false, reason: '没合适的' }
         if (cfg.enabled === false || bot.allowedInGroup?.(target, 'sticker') === false || signal?.aborted || turn?._finished || (turn?.awakeEpoch && bot.shared?.freeTime?.active(turn) !== true)) {
           return { ok: false, cancelled: true, reason: '本次表情发送已取消' }
         }
@@ -346,7 +364,8 @@ export default {
           const budget = bot.shared.freeTime.claim(turn, 'sticker')
           if (!budget.ok) return budget
         }
-        await bot.sendMedia(target, cqImage(hit.path), '', { groupCapability: 'sticker', turnCtx: turn })
+        await bot.sendMedia(target, cqImage(hit.path), '', { groupCapability: 'sticker', turnCtx: turn,
+          ...(hit.originalRevision && { onSending: () => originals.checkSend(target, turn, hit) }) })
         sent = true
         counts(target).sent++
         if (turn) turn.stickersSent = (turn.stickersSent || 0) + 1
@@ -354,7 +373,7 @@ export default {
         hit?.finish?.(sent)
         if (turn && !free) pendingTurns.set(turn, pendingTurns.get(turn) - 1)
       }
-      if (collectOn()) await queue.push(() => {
+      if (!hit.originalRevision && collectOn()) await queue.push(() => {
         if (collectOn()) shelf.recordUse(hit.id)
       }).catch(e => log.warn(`[表情] 已发送但记使用失败: ${e.message}`))
       log.info('[表情] 图库图片已确认发送')
@@ -387,11 +406,12 @@ export default {
       },
       execute: (args) => queue.push(() => {
         try {
-          const target = bot.currentTurn()?.chatKey
+          const turn = bot.currentTurn()
+          const target = turn?.chatKey
           if (!target || cfg.enabled === false || bot.allowedInGroup?.(target, 'sticker') === false) {
             return { ok: false, reason: '本聊天未启用表情包' }
           }
-          const items = shelf.usableItems()
+          const items = shelf.usableItems(withOriginals(readIndex(dir).items, target, turn))
           return {
             ok: true,
             catalog: shelf.catalog(args?.limit, items),

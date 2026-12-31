@@ -28,7 +28,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { imagePixelSize, pickImageSizeByRatio } from '../../kernel/format.js'
 import { isInsidePath } from '../../platform/paths.js'
-import { createSourceAccess } from '../file-transfer/sources.js'
+import { createSourceAccess, reservedOriginal } from '../file-transfer/sources.js'
 import { cqImage } from '../../platform/cq-file.js'
 import { atomicWriteFileSync } from '../../platform/atomic.js'
 import { DEFAULT_OPTIMIZE_PROMPT, refinePrompt } from './prompt-refine.js'
@@ -97,7 +97,7 @@ function resolveAllowedImage(file, cfg, bot, sources, turn) {
     throw new Error(`图片路径必须在白名单目录下（当前白名单：${roots.join(' / ')}）: ${file}`)
   }
   if (!fs.statSync(real).isFile()) throw new Error(`不是文件: ${file}`)
-  if (!isSharedReference(real, cfg.refDir) && !sources.allows(real, turn)) {
+  if (!sources.allows(real, turn, isSharedReference(real, cfg.refDir))) {
     throw new Error('当前会话没有这张图片的来源权限；请在本会话发图，或使用共享角色参考图。')
   }
   return real
@@ -598,7 +598,10 @@ export default {
       try {
         return fs.readdirSync(refDirNow())
           .filter((n) => REF_EXT_RE.test(n))
-          .filter((n) => { try { return fs.lstatSync(path.join(refDirNow(), n)).isFile() } catch { return false } })
+          .filter((n) => {
+            const file = path.join(refDirNow(), n)
+            try { return fs.lstatSync(file).isFile() && !reservedOriginal(file, dataDirNow()) } catch { return false }
+          })
           .sort((a, b) => a.localeCompare(b, 'zh'))
           .slice(0, 20)
       } catch { return [] }
@@ -634,7 +637,7 @@ export default {
         const scanned = { n: 0 }
         const items = []
         const turn = bot.currentTurn?.()
-        const allowed = file => isSharedReference(file, refDirNow()) || sources.allows(file, turn)
+        const allowed = file => sources.allows(file, turn, isSharedReference(file, refDirNow()))
         for (const r of roots) {
           if (items.length >= limit) break
           for (const it of scanImages(r.dir, { limit: limit - items.length, scanned, allowed })) {
@@ -974,6 +977,11 @@ export default {
           rememberGen(genTarget, file, messageId)
           try { bot.shared?.rememberGeneratedImage?.(caller, genTarget, messageId) }
           catch { log.warn('[生图] 成品已发，未能登记追问来源') }
+          // 只将本次确认投递的纯文生图交给独立候选库，跨聊、改图和可能改写输入的扩展字段一律跳过。
+          if (genTarget === caller?.chatKey && !refs.length && !caller.imagePaths?.length && isConfirmedMessageId(messageId)
+            && (source === 'local' || Object.keys(extras).every(k => ['quality', 'style', 'watermark', 'background', 'output_format', 'output_compression', 'response_format'].includes(k)))) {
+            void bot.shared?.captureStickerOriginal?.(caller, genTarget, buf)
+          }
           const result = { ...out, target: genTarget, message_id: messageId }
           if (review && !background) return withPreview(bot, caller, buf, result, signal)
           if (review && cfg.reviewEnabled !== false && isConfirmedMessageId(messageId)) {

@@ -298,7 +298,7 @@ export default {
       }
       const sharedRefs = bot.shared?.imagegen?.isSharedReference
       const inRefs = typeof sharedRefs === 'function' ? sharedRefs(real) : isWithinRealDirectory(real, path.join(dataDir, 'qq-refs'))
-      if (!inStickers && !inRefs && !sources.allows(real, turn)) return { ok: false, msg: '当前会话没有这张配图的来源权限；请使用本会话图片或明确共享的参考图。' }
+      if (!sources.allows(real, turn, inStickers || inRefs)) return { ok: false, msg: '当前会话没有这张配图的来源权限；请使用本会话图片或明确共享的参考图。' }
       return { ok: true, path: real }
     }
 

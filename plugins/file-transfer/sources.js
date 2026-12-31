@@ -9,6 +9,26 @@ export function isWithinRealDirectory(file, dir) {
   try { return isInsidePath(fs.realpathSync(dir), fs.realpathSync(file)) } catch { return false }
 }
 
+export const originalsDir = dataDir => dataDir && path.join(String(dataDir), 'qq-original-stickers')
+
+// 独立库只走逐图审批、原会话和投递前校验。普通工具、共享目录和主人身份均不授予其使用权。
+export function reservedOriginal(file, dataDir) {
+  const dir = originalsDir(dataDir)
+  if (!dir || !fs.existsSync(dir)) return false
+  try {
+    if (isInsidePath(dir, file)) return true
+    const st = fs.statSync(file)
+    if (st.nlink <= 1) return false
+    // 仅当外部候选是硬链接时核实文件身份，不因图库里其他合法硬链接误伤。
+    const entries = fs.readdirSync(dir)
+    if (entries.length > 128) return true
+    return entries.some(name => {
+      const entry = fs.lstatSync(path.join(dir, name))
+      return entry.dev === st.dev && entry.ino === st.ino
+    })
+  } catch { return true }
+}
+
 const CHAT = /^(group|private):\d{1,12}$/
 const keyOf = file => process.platform === 'win32' ? file.toLowerCase() : file
 const sameFile = (row, st) => row && row.bytes === st.size && row.mtime === st.mtimeMs && row.ctime === st.ctimeMs
@@ -44,8 +64,9 @@ export function createSourceAccess(dataDir) {
       writeJsonFileSync(indexFile, db, { mode: 0o600 })
       cache = null; stamp = ''
     },
-    allows(file, turn) {
-      if (turn?.isMaster === true) return true
+    allows(file, turn, shared = false) {
+      if (reservedOriginal(file, dataDir)) return false
+      if (shared === true || turn?.isMaster === true) return true
       if (!CHAT.test(String(turn?.chatKey || ''))) return false
       try {
         const real = fs.realpathSync(file), st = fs.statSync(real), row = load().records[keyOf(real)]

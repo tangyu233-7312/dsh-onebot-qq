@@ -68,6 +68,19 @@ const SAFE_NUMBERS = new Set([
   '9999999999', '99999999999', '999999999999',
 ])
 
+// Three r174 的 sRGB 系数、Mulberry32、半精度浮点表、位掩码和 GLB 的 JSON 块标志。只认分块中的精确数学表达式。
+const THREE_MATH = new RegExp([
+  String.raw`(?<=\.)${9_478_672_986}(?=\s*\+)`,
+  String.raw`(?<=\+)${1_831_565_813}(?=\|0)`,
+  String.raw`(?<=\+=)${1_831_565_813}(?=;)`,
+  String.raw`(?<=\[31\]=)${1_199_570_944}(?=,)`,
+  String.raw`(?<=\[32\]=)${2_147_483_648}(?=;)`,
+  String.raw`(?<=\]=)${2_147_483_648}(?=\+\()`,
+  String.raw`(?<=\[63\]=)${3_347_054_592}(?=;)`,
+  String.raw`(?<=\)&)${1_431_655_765}(?=,)`,
+  String.raw`(?<=JSON:)${1_313_821_514}(?=,BIN:5130562})`,
+].join('|'), 'g')
+
 /** 占位符判定：文档里写 `YOUR_TOKEN` / `<token>` / `REPLACE_ME` 这类不算泄露。 */
 const PLACEHOLDER_RE =
   /^(?:<[^>]*>|YOUR[_A-Z-]*|EXAMPLE|PLACEHOLDER|CHANGE[_-]?ME|REPLACE[_-]?ME|REDACTED|TODO|xxx+|\*+|\.{3}|…)/i
@@ -278,7 +291,9 @@ for (const { rel, buf } of files) {
     for (const rule of LINE_RULES) {
       rule.re.lastIndex = 0
       let m
-      while ((m = rule.re.exec(line)) !== null) {
+      const source = rule.name === 'qq:bare-10-11' && /^(?:[\da-f]{12}:)?client\.loft\.js$/.test(rel)
+        ? line.replace(THREE_MATH, '0') : line
+      while ((m = rule.re.exec(source)) !== null) {
         const captured = m[1] ?? m[0]
         // 测试夹具里的合成值（只在 --with-tests 时生效之外也放过：
         // 这些值出现在文档/示例里同样不该报警）

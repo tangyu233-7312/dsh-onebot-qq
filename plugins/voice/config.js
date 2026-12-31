@@ -20,6 +20,11 @@ export const configSchema = {
     hint: '开：模型可以调 speak 工具把话念成语音。关：说话只能用文字。'
       + '和「唱歌」是两个独立开关，互不影响。',
   },
+  ttsQuoteMinutes: {
+    type: 'int', default: 5, min: 0, max: 30, unit: '分钟', group: '语音与唱歌',
+    section: '语音输出', label: '引用本机语音时可重演多久', parentKey: 'voice.ttsEnabled',
+    hint: '只在内存暂存已确认发出的语音台词。收到原生引用后可转述或换语气重演。0 关闭，不留音频。',
+  },
   ttsInstruct: {
     type: 'text', default: DEFAULT_INSTRUCT, group: '语音与唱歌',
     section: '语音输出',

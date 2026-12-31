@@ -71,7 +71,7 @@ const TOOL_GROUPS = {
   ],
   'QQ 消息': [
     ['qq:send_message', '向获准的 QQ 群或私聊发送文字'],
-    ['qq:send_image', '把有来源权限的本地图片发送到 QQ'],
+    ['qq:send_image', '获准图片可发出、用 zoom 局部查看或用 mark 圈出位置发回'],
     ['qq:sticker_catalog', '查看表情包编号、标签和库中现有素材'],
     ['qq:send_sticker', '从可用表情包库中选图发送'],
     ['qq:recall', '撤回本账号权限和时限内的一条消息'],
@@ -87,6 +87,7 @@ const TOOL_GROUPS = {
   ],
   '人设': [
     ['qq:read_persona', '读取当前人设正文、固定句池或唤醒词'],
+    ['qq:room', '查看、布置本聊天的小屋或拍照'],
     ['qq:persona_history', '查看人设版本并标出当前生效版本'],
     ['qq:persona_revise', '另存一版人设修订，不覆盖旧版'],
     ['qq:persona_write', '写入指定人设版本的完整正文'],

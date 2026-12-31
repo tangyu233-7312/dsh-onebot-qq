@@ -67,6 +67,81 @@ test('开启后一直收当前会话，在工具收尾通过steer交付，身份
   assert.equal(h.kernel.awake.isActive(h.req.sessionId), true)
 })
 
+test('自由时间贴回应只认最近已消费的一批群友消息，沿用冷却和共享表情预算，未知结果不返还', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await boot(t, { config: { pluginConfig: {
+    'free-time': { stickerPerMinute: 1 }, stickers: { reactionCooldownSec: 10 },
+  } } })
+  const delivered = []
+  h.kernel.onebot.react = async id => {
+    delivered.push(id)
+    return id === 902 ? { ok: false, unknown: true } : { ok: true }
+  }
+  const call = (reply_to, request_id) => h.call('send_message',
+    { target: 'group:' + GROUP_ID, reaction: '抱拳', text: '', reply_to, ...(request_id && { request_id }) })
+  const say = messageId => emitRaw(h.kernel, groupAtEvent({ messageId, at: false, userId: MEMBER_QQ, text: '环境消息 ' + messageId }))
+  const use = () => h.kernel.shared.freeTime.snapshot().resources.find(r => r.kind === 'sticker').limits[0].remaining
+  assert.ok((await h.call('start_awake')).ok)
+  step(h, 1)
+  await say(902)
+  await say(903)
+  assert.equal((await call(902)).blocked, true)
+  await post(h)
+  assert.equal((await call(902)).blocked, true)
+  consume(h, h.ctx._prompts.at(-1))
+  assert.equal((await call(902, '903')).blocked, true)
+  assert.equal((await call(999)).blocked, true)
+  assert.equal(use(), 1)
+  const result = await call(902)
+  assert.equal(result.unknown, true)
+  assert.equal(use(), 0)
+  step(h, 2)
+  await say(904)
+  await post(h)
+  consume(h, h.ctx._prompts.at(-1))
+  assert.match((await call(904)).reason, /冷却/)
+  now += 11000
+  assert.match((await call(904)).reason, /额度/)
+  now += 50000
+  assert.equal((await call(903)).blocked, true)
+  assert.equal((await call(904, '904')).ok, true)
+  step(h, 3)
+  await say(905)
+  await post(h)
+  consume(h, h.ctx._prompts.at(-1))
+  now += 31 * 60000
+  assert.equal((await call(905)).blocked, true)
+  assert.deepEqual(delivered, [902,904])
+  assert.equal(h.sent.length, 0)
+  assert.equal(h.ctx._prompts.length, 4)
+  await h.call('end_awake')
+})
+
+test('自由时间主动戳只认最近已读的一批消息，不认排队、已替换或过期的消息', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await boot(t)
+  const delivered = []
+  h.kernel.onebot.poke = async (chat, user) => { delivered.push([chat, Number(user)]); return true }
+  const poke = reply_to => h.call('send_message', { target: 'group:' + GROUP_ID, text: '', poke: true, reply_to })
+  assert.ok((await h.call('start_awake')).ok)
+  for (const id of [902, 903, 904]) {
+    step(h, id - 901)
+    await emitRaw(h.kernel, groupAtEvent({ at: false, messageId: id, userId: MEMBER_QQ, text: '环境消息 ' + id }))
+    await post(h)
+    assert.equal((await poke(id)).blocked, true)
+    consume(h, h.ctx._prompts.at(-1))
+    assert.equal((await poke(id - 1)).blocked, true)
+    if (id === 903) assert.equal((await poke(id)).mode, 'poke')
+  }
+  now += 31 * 60000
+  assert.equal((await poke(904)).blocked, true)
+  assert.deepEqual(delivered, [['group:' + GROUP_ID, MEMBER_QQ]])
+  assert.equal(h.sent.length, 0)
+  await h.call('end_awake')
+})
+
 test('主人明确叫它打断自主观看，普通聊天和人类指定任务不受影响', async t => {
   const h = await boot(t, { config: { pluginConfig: { 'video-wander': { enabled: true, autoEnabled: false } } } })
   await h.call('start_awake')

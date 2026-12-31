@@ -11,6 +11,7 @@
  *   mem     长期记忆 long-memory：status / list / get / forget / restore / boost / purge / export / import / organize / preview / testLlm
  *   persona 人设：list / switch（platform/persona-ref.js，跨平台软链→复制降级）
  *   preset  QQ 专用预设：读绑定与原文，经宿主配置编辑器调整压缩参数
+ *   originals  独立原创图库：列表 / 预览 / 确认批准 / 撤销 / 删除
  *   action  动作：reply-preset / reset-session / welcome-images / welcome-test / clear-qq-sessions
  *           + 新手引导（onebot-check / onebot-reconnect / imagegen-check）
  *           + 生图提示词优化试跑（imagegen-optimize-preview：只调一次文本模型、不画图、不占冷却）
@@ -48,7 +49,7 @@ import { GROUP_BEHAVIOR, groupBehaviorOf, parseGroupMap, toNumList, enabledIds, 
 import { parseKeywordLines } from '../kernel/format.js'
 
 /** 端点名（host 的未知端点报错信息也用它）。 */
-export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'profiles', 'context', 'action']
+export const ENDPOINTS = ['schema', 'status', 'set', 'module', 'group', 'memory', 'mem', 'persona', 'preset', 'profiles', 'context', 'originals', 'room', 'action']
 
 /** 包版本兜底（优先 kernel.version；内核没给时读自身 package.json）。 */
 const requirePkg = createRequire(import.meta.url)
@@ -1481,6 +1482,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
   const HANDLERS = {
     schema, status, memory, mem,
     context: monitor.read,
+    room: payload => kernel.shared?.room?.(payload) ?? { ok: false, error: '小屋未加载' },
+    originals: payload => kernel?.shared?.manageStickerOriginals?.(payload) ?? { ok: false, error: '未加载表情包插件。' },
     set: configMutation(set), module: configMutation(module), group: configMutation(group),
     persona: configMutation(persona),
     preset: configMutation(payload => qqPreset(getConfigEditor?.(), payload, getPresetPolicy?.(), store)),

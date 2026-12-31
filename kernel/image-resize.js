@@ -6,7 +6,7 @@ const require = createRequire(new URL('../index.js', import.meta.url))
 
 /** 优先使用当前宿主提供的 sharp。 */
 let sharpMod
-function getSharp() {
+export function getSharp() {
   if (sharpMod !== undefined) return sharpMod
   const candidates = []
   const configured = String(process.env.DSH_QQ_SHARP || '').trim()
@@ -18,7 +18,11 @@ function getSharp() {
     const argv1 = process.argv[1] ? path.resolve(process.argv[1]) : ''
     const marker = `${path.sep}@deepseek-ai${path.sep}dsh${path.sep}`
     const at = argv1.indexOf(marker)
-    if (at >= 0) candidates.push(path.join(argv1.slice(0, at + marker.length - 1), 'node_modules', 'sharp'))
+    if (at >= 0) {
+      candidates.push(path.join(argv1.slice(0, at + marker.length - 1), 'node_modules', 'sharp'))
+      // npm 扁平安装时 sharp 也可能在宿主的同级 node_modules 下。
+      candidates.push(createRequire(argv1).resolve('sharp'))
+    }
   } catch { /* 推不出来就只试包名 */ }
   for (const cand of candidates) {
     try { sharpMod = require(cand); break } catch { /* 试下一个 */ }
