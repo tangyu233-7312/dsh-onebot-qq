@@ -165,6 +165,13 @@ export const CORE_CONTROLS = [
     key: 'toolPolicy.diagnostics', group: '工具使用', type: 'bool', label: '工具使用诊断', default: TOOL_POLICY_DEFAULTS.diagnostics,
     hint: '「总览 → 最近回复诊断」显示近期工具明细，按轮分别统计私聊首发与后续发送的收尾情况。仅存内存，重启清零，不记录正文或参数。关闭不影响收尾和原有回复统计。',
   },
+  {
+    key: 'toolPolicy.privateObserve', group: '工具使用', type: 'bool', label: '查询后连续收尾',
+    parentKey: ['toolPolicy.privateFinal', 'toolPolicy.privateSeries', 'toolPolicy.diagnostics'],
+    default: TOOL_POLICY_DEFAULTS.privateObserve,
+    options: [{ value: false, label: '关闭' }, { value: true, label: '仅观察' }],
+    hint: '同时开启私聊提前收尾、连续文字发送和工具使用诊断时，统计多发、插话和回看视频后拟结束的情况。只观察，不请求结束，不影响后续回复。关闭后暂停统计，重启清零。',
+  },
 
   // ── 主动接话：没人叫也偶尔接一句（高级项默认折叠）─────────────
   // 频率口径只有一种：实际间隔 = max(最小间隔, 60 分钟 ÷ 每小时次数)。

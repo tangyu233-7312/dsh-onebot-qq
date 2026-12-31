@@ -933,9 +933,10 @@ export default {
           items: [item],
           // 内核将字节存为宿主附件，路径仅用于定位原始留帧。
           images,
-          ...(item.subtitle?.truncated ? { subtitleNote: '字幕已截断，仅能核对返回的片段。' } : {}),
+          ...(item.subtitle?.truncated ? { subtitleNote: '字幕已截断，仅能核对返回的片段。' }
+            : item.subtitleStatus === 'unavailable' ? { subtitleNote: '本次未取得字幕，无法据此判断片源有无字幕或登录是否有效。' } : {}),
           ...(!withFrames ? { visualStatus: 'not_requested',
-            note: '本次只取文字。留帧记录未经核验，需要画面可省略 frames 回看。' }
+            note: '仅取文字，未核验留帧。需看图用本条 record_id，省略 frames。' }
             : images.length ? {} : { visualStatus: 'unavailable' }),
         }
       },

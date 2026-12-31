@@ -1,3 +1,5 @@
+import { PrivateObservation, observationCounters, privateObservationEnabled } from './private-observation.js'
+
 // 只观察已绑定 QQ 会话的 DSH 事件。每批、每条已消费插话共享所在回合的诊断。
 // 不读历史、不解析消息正文。事件配对只在步骤内用调用 ID，列表不存参数、原始回执或推理。
 const MAX_STEPS = 12
@@ -75,12 +77,14 @@ function applyHeader(state, header) {
 }
 
 function settle(state) {
+  if (state.pending.size) state.observation?.missingReceipt()
   for (const { call } of state.pending.values()) call.status = 'unknown'
   state.pending.clear()
 }
 
 function newStep(state, n) {
   settle(state)
+  state.observation?.step(n)
   const { view } = state
   view.steps++
   if (view.recent.length === MAX_STEPS) view.recent.shift()
@@ -102,15 +106,21 @@ function recordCall(state, data, at) {
   if (declared === false && identifier(name)) call.undeclared = true
   // 限制列表明细，所有在途调用仍配对到本步结束，避免漏掉超出列表的失败回执。
   if (step.calls.length < MAX_CALLS_PER_STEP) step.calls.push(call)
-  if (!data.callId || state.pending.has(data.callId)) { call.status = 'unknown'; return }
-  state.pending.set(data.callId, { call, at })
+  if (!data.callId || state.pending.has(data.callId)) {
+    call.status = 'unknown'
+    state.observation?.call(data)
+    return
+  }
+  const entry = { call, at }
+  state.pending.set(data.callId, entry)
+  state.observation?.call(data, entry)
 }
 
 function recordResult(state, data, at) {
   const msg = data.message
   const id = msg?.toolCallId ?? msg?.source?.callId ?? data.callId
   const entry = state.pending.get(id)
-  if (!entry) return
+  if (!entry) return state.observation?.missingReceipt()
   state.pending.delete(id)
   const { call } = entry
   call.ms = Math.max(0, at - entry.at)
@@ -123,6 +133,7 @@ function recordResult(state, data, at) {
   if (call.name?.startsWith(state.prefix) && VIDEO.has(call.name.slice(state.prefix.length)) && Array.isArray(msg?.content)) {
     call.images = msg.content.filter(part => part?.type === 'image').length
   }
+  state.observation?.receipt(entry, msg)
   if (!entry.reply || call.status !== 'ok') return
   const confirmed = entry.requested === true && entry.concludes === true
   if (confirmed) state.view.concludedAt = state.step.n
@@ -161,20 +172,57 @@ export function createToolTrace(recent, getRuntime) {
   const active = new Map()
   const totals = new Float64Array(FIELDS.length)
   const seriesTotals = new Float64Array(SERIES_FIELDS.length)
+  const observations = observationCounters()
   const linked = new WeakMap()
-  const enabled = () => getRuntime?.()?.toolPolicy?.diagnostics !== false
+  const policy = () => getRuntime?.()?.toolPolicy
+  const enabled = () => policy()?.diagnostics !== false
+  function interrupt(state) {
+    state.observation?.finish(observations, 'interrupted')
+    state.observation = undefined
+    state.mayObserve = false
+  }
+  function pauseObservation() {
+    for (const state of active.values()) interrupt(state)
+  }
   const current = key => {
-    if (!active.has(key)) return
-    if (enabled()) return active.get(key)
+    const state = active.get(key)
+    if (!state) return
+    const config = policy()
+    if ((state.mayObserve || state.observation) && !privateObservationEnabled(config)) interrupt(state)
+    if (config?.diagnostics !== false) return state
     active.delete(key)
   }
   function start(key, turn, prefix) {
+    if (active.has(key)) interrupt(active.get(key))
     if (!enabled()) return
-    active.set(key, { turn, prefix, pending: new Map(), view: { steps: 0, calls: 0, extra: 0, failed: 0, retries: 0, recent: [] } })
+    active.set(key, { turn, prefix, mayObserve: privateObservationEnabled(policy()), pending: new Map(),
+      view: { steps: 0, calls: 0, extra: 0, failed: 0, retries: 0, recent: [] } })
   }
-  function consumed(key, ids) {
+  function arrived(key) {
+    const state = current(key)
+    if (state?.mayObserve) state.arrived = true
+    else state?.observation?.input(false)
+  }
+  function additionalContext(key) {
+    const state = current(key)
+    if (state?.mayObserve) state.extraContext = true
+    else state?.observation?.context()
+  }
+  function consumed(key, ids, input) {
     const state = current(key)
     if (!state) return
+    // 仅本轮第一份用户输入可创建观察。网页输入、主动轮或关闭后重开均不补建。
+    if (state.mayObserve) {
+      state.mayObserve = false
+      if (input?.wakeKind === 'private' && !input.isGroup && !input.alarmId && !input.awakeEpoch
+        && input.chatKey?.startsWith('private:') && state.view.steps <= 1 && !state.view.calls) {
+        state.observation = new PrivateObservation(input, state.prefix)
+        if (state.step) state.observation.step(state.step.n)
+        if (state.arrived) state.observation.input(false)
+        if (state.extraContext || state.view.retries || !Number.isSafeInteger(state.turn) || String(input.sessionId) !== key)
+          state.observation.context()
+      }
+    } else state.observation?.input(true)
     if (state.view.privateEnd) state.input = true
     if (state.series) state.series.input = true
     for (const id of ids || []) {
@@ -201,17 +249,20 @@ export function createToolTrace(recent, getRuntime) {
       }
       newStep(state, data.step)
     }
-    if (data.step != null && data.step !== state.step.n) return
+    if (data.step != null && data.step !== state.step.n) return state.observation?.missingReceipt()
     const at = Number.isSafeInteger(event.time) ? event.time : Date.now()
     if (type === 'assistant/message') {
       state.step.model = modelOf(data.message?.source) ?? state.step.model
       const parts = data.message?.content
+      state.observation?.assistant(Array.isArray(parts) ? parts : undefined)
       if (state.view.privateEnd && Array.isArray(parts) && parts.some(p => p?.type === 'text' && p.text?.length)) {
         state.text = true
         if (state.series) state.series.text = true
       }
-    } else if (type === 'llm/retry') state.view.retries++
-    else if (type === 'tool/call') recordCall(state, data, at)
+    } else if (type === 'llm/retry') {
+      state.view.retries++
+      state.observation?.context()
+    } else if (type === 'tool/call') recordCall(state, data, at)
     else if (type === 'tool/result') recordResult(state, data, at)
     else if (type === 'step/end') settle(state)
   }
@@ -220,7 +271,7 @@ export function createToolTrace(recent, getRuntime) {
     const state = current(String(exec.agent?.session?.id || ''))
     const entry = state?.pending.get(exec.callId)
     const name = entry?.call.name
-    if (!name || name !== exec.name) return
+    if (!name || name !== exec.name) return state?.observation?.missingReceipt()
     try {
       // 0.4 的 session 工具事件没有 concludesTurn。记录宿主执行层确认，和模型声明、QQ 请求分开。
       if (name === state.prefix + 'send_message') {
@@ -228,13 +279,15 @@ export function createToolTrace(recent, getRuntime) {
         entry.concludes = result.concludesTurn === true
       }
       annotate(entry, name.startsWith(state.prefix) ? name.slice(state.prefix.length) : name, result)
+      state.observation?.execution(entry, exec, result)
     }
-    catch { /* 外部工具的非标准回执不影响执行 */ }
+    catch { state.observation?.missingReceipt() }
   }
-  function privateReply(key, callId, final, gate, series) {
+  function privateReply(key, callId, final, gate, series, check) {
     const state = current(key)
     const entry = state?.pending.get(callId)
-    if (!entry || entry.reply) return
+    if (!entry || entry.reply) return state?.observation?.missingReceipt()
+    state.observation?.delivered(entry, final, gate, check)
     if (series) {
       // 关闭原因只供明细展示。轮中关掉子项，不能覆盖之前已确认的合规候选。
       const showDisabled = gate === 'series_off' && !state.view.seriesEnd
@@ -256,6 +309,8 @@ export function createToolTrace(recent, getRuntime) {
     settle(state)
     state.view.end = END_REASONS.has(reason) ? reason : 'unknown'
     finishPrivate(state, totals, seriesTotals, time)
+    const row = state.observation?.finish(observations, state.view.end, state.view.retries)
+    if (row) state.view.privateObservation = row
     active.delete(key)
   }
   function summary() {
@@ -264,14 +319,19 @@ export function createToolTrace(recent, getRuntime) {
   function seriesSummary() {
     if (enabled()) return Object.fromEntries(SERIES_FIELDS.map((key, i) => [key, seriesTotals[i]]))
   }
+  function observationSummary() {
+    if (privateObservationEnabled(policy())) return { ...observations }
+  }
   function snapshot(row) {
     const link = linked.get(row)
     if (!link || !enabled()) return
-    const { view, fromStep } = link
+    const { view: { privateObservation, ...view }, fromStep } = link
     return { toolUse: { ...view, fromStep, ...(view.requestedAt && { requestedEnd: true }),
+      ...(privateObservation && privateObservationEnabled(policy()) && { privateObservation: { ...privateObservation } }),
       ...(view.privateEnd && { privateEnd: { ...view.privateEnd } }),
       ...(view.seriesEnd && { seriesEnd: { ...view.seriesEnd } }),
       recent: view.recent.map(step => ({ ...step, calls: step.calls.map(call => ({ ...call })) })) } }
   }
-  return { start, consumed, catalog, observe, toolResult, privateReply, requestedEnd, finish, summary, seriesSummary, snapshot, clear: () => active.clear() }
+  return { start, consumed, catalog, observe, toolResult, privateReply, requestedEnd, finish, summary, seriesSummary, snapshot,
+    arrived, additionalContext, observationSummary, pauseObservation, clear() { pauseObservation(); active.clear() } }
 }

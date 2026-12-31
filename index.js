@@ -40,7 +40,8 @@ import {
 } from './kernel/format.js'
 import { appendQuotedMessage, createQuoteLookup, loadQuotedMessage } from './kernel/quoted-message.js'
 import { buildBatchPrompt } from './kernel/turn-batch.js'
-import { createBatchSubmitter, sourceSnapshots } from './kernel/inbound-batch.js'
+import { beginPrivateInput, createBatchSubmitter, finishPrivateInput, sourceSnapshots } from './kernel/inbound-batch.js'
+import { privateObservationEnabled } from './kernel/private-observation.js'
 import { createReplyTrace } from './kernel/reply-trace.js'
 import { groupBehaviorOf, groupAllows } from './kernel/group-behavior.js'
 import { appendForwardContext } from './kernel/forward-context.js'
@@ -720,7 +721,7 @@ export async function apply(ctx, bundleConfig = {}) {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
       reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
-      final: { type: 'boolean', description: '普通私聊每条都填。答完或问完等回复用 true，还要查资料、办事或补发用 false。其他场景省略。' },
+      final: { type: 'boolean', description: '普通私聊每次都填。分条发时，末条之前都填 false。最后一条且无需再行动才填 true。其他场景省略。' },
       sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
     },
     async execute(args = {}, exec) {
@@ -756,7 +757,7 @@ export async function apply(ctx, bundleConfig = {}) {
       }
       if (!crossChat && turnCtx.wakeKind === 'private' && r.deliveryOutcome === 'acknowledged') {
         const blocked = wantSticker || out.stickerNote ? 'sticker' : r.messageIds || r.mode !== 'plain' ? 'format' : null
-        turns.concludePrivateReply(turnCtx, exec, args.final, blocked)
+        turns.concludePrivateReply(turnCtx, exec, args.final, blocked, r)
       }
       return out
     },
@@ -1148,6 +1149,7 @@ export async function apply(ctx, bundleConfig = {}) {
     }
     // 合批材料准备完成后已创建 ev.turnCtx；工具入口才绑定 turnStore。
     const turnCtx = ev.turnCtx
+    if (ev._scratch.privateInput) turnCtx._privateInput = ev._scratch.privateInput
     turnCtx._traceIds = items.map(item => item._scratch.traceId).filter(Boolean)
     turnCtx._inputFrames = ev.imageParts?.length ?? 0
     turnCtx.senderQq = Number(ev.sender?.qq) || 0
@@ -1227,6 +1229,8 @@ export async function apply(ctx, bundleConfig = {}) {
           if (ev.wake.kind === 'proactive') log.info('[主动接话] 候选入站 → 交模型判断接不接')
           onSubmitting?.()
           pushPendingTurn(sid, turnCtx)
+          // 先挂到 pending 再交接，宿主可能在 prompt 返回前就消费输入。
+          for (const item of items) finishPrivateInput(item)
           await dsh.prompt(sid, turnCtx.promptText, ev.imageParts, {
             requestId: turnCtx.requestId, mode: turnCtx.deliveryMode, cancelled,
             // 宿主降级到纯文本后，图片还没真正交给模型，下一次要允许再看。
@@ -1435,6 +1439,11 @@ export async function apply(ctx, bundleConfig = {}) {
 
     const line = isNoticeEvent ? null : state.get(ev.chatKey)
     const epoch = line?.replyEpoch
+    if (line && !ev.isGroup && privateObservationEnabled(runtime.toolPolicy)) {
+      beginPrivateInput(ev, line)
+      const sid = kernel.activeTurns.get(ev.chatKey)?.sessionId
+      if (sid != null) replyTrace.toolTrace.arrived(String(sid))
+    }
     try {
       await pipeline.run(ev, (wokenEv) => {
         // 同步登记合批和接话资格后，下一条消息即可继续。这里不等模型消费。
@@ -1458,6 +1467,8 @@ export async function apply(ctx, bundleConfig = {}) {
         // 同一个人先补充再明确叫我时，补充不能被后来的呼叫抢先。
         const earlier = wokenEv.isGroup && conversation.pendingBatches() ? conversation.flush(chatKey, sender.qq) : null
         const sent = pacing.submit(wokenEv, e => submitBatch(e._scratch.batchEvents || [e]))
+        // 定时合批会在当前回调返回之后提交，由批次负责释放。
+        if (wokenEv._scratch.privateInput) wokenEv._scratch.privateInput.batched = true
         // 先按原有窗口算本条合批时间，再立即开窗。无需等候模型回复。
         conversation.noteWake(wokenEv)
         return earlier ? Promise.all([earlier, sent]) : sent
@@ -1468,6 +1479,7 @@ export async function apply(ctx, bundleConfig = {}) {
       replyTrace.mark([replyTrace.trackInbound(ev, t0)], 'ingressFailed', 'ingress_failed')
       log.error(`入站处理异常 (${ev.chatKey}): ${e.stack || e.message}`)
     } finally {
+      if (!ev._scratch.privateInput?.batched) finishPrivateInput(ev)
       ev._scratch.finishWake?.()
       replyTrace.finishInbound(ev, t0, runtime.pluginConfig?.['gate-wake']?.countUnwokenGroups === true)
       if (ev._scratch.traceId) log.debug(`入站 ${ev.chatKey} 用时 ${Date.now() - t0}ms wake=${ev.wake?.kind ?? 'none'} stopped=${ev.stopped}`)
@@ -1546,6 +1558,9 @@ export async function apply(ctx, bundleConfig = {}) {
     const pending = errs.length > 0 && allowPending && errs.length === 1 && /adminQq/.test(String(errs[0]))
     if (errs.length && !pending) throw new Error('QQ 机器人配置校验失败：' + errs.join('；'))
     const wasReady = configReady
+    if (privateObservationEnabled(runtime.toolPolicy) && !privateObservationEnabled(next.toolPolicy)) {
+      replyTrace.toolTrace.pauseObservation()
+    }
     // 策略和本轮文案由装配点现读。仅调整这些值时不清窗口、已排队的补充或记忆去重。
     const liveEdit = wasReady && !pending
       && (!isDeepStrictEqual(runtime.toolPolicy, next.toolPolicy) || !isDeepStrictEqual(runtime.promptTexts, next.promptTexts))

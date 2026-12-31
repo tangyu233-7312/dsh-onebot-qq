@@ -8,9 +8,10 @@ const watch = 'mcp__qq__watch_read'
 const names = [send, watch, 'web_search', 'mcp__qq__report_watched']
 const secret = '不应回显的内容'
 
-async function start(t, toolPolicy = {}, hasProjection = true, earlyUser = false) {
-  const { kernel, ctx, dispose } = await bootKernel({ config: { toolPolicy, pacing: { merge: { enabled: false }, reply: { enabled: false } } } })
+async function start(t, toolPolicy = {}, hasProjection = true, earlyUser = false, beforeInput) {
+  const { kernel, ctx, dispose, sent } = await bootKernel({ config: { toolPolicy, pacing: { merge: { enabled: false }, reply: { enabled: false } } } })
   t.after(dispose)
+  if (beforeInput) await beforeInput(kernel)
   await emitRaw(kernel, privateEvent({ text: secret }))
   const request = ctx._prompts[0]
   const header = { config: { provider: 'test', model: 'combo:兜底' }, tools: names.map(name => ({ name, description: secret })) }
@@ -30,7 +31,7 @@ async function start(t, toolPolicy = {}, hasProjection = true, earlyUser = false
   await hook({}, { agent, scope: agent, toolStep: { agent, declarations: header.tools } }, async () => ({ sections: [] }))
   emit('step/start', { turn: 1, step: 1 })
   read(request)
-  return { kernel, ctx, emit, read, call, result, agent, session, snapshot: () => kernel.replyTrace.snapshot()[0].toolUse }
+  return { kernel, ctx, emit, read, call, result, agent, session, sent, snapshot: () => kernel.replyTrace.snapshot()[0].toolUse }
 }
 
 function replyDetails(status) {
@@ -51,18 +52,203 @@ async function sendStep(h, step, final, opts = {}) {
   const calls = [{ type: 'tool-call', name: send, id }]
   if (opts.parallel) calls.push({ type: 'tool-call', name: watch, id: 'parallel' })
   h.emit('assistant/message', { step, message: { content: calls } })
-  h.call(send, id, 100 * step)
+  h.emit('tool/call', { step, name: send, callId: id, arguments: JSON.stringify(opts.raw ?? args) }, 100 * step)
   let requested = 0
   const exec = { agent: h.agent, callId: id, name: send, arguments: args,
     concludeTurn() { requested++ }, ...opts.exec }
   const reply = await h.ctx.dispatchTool(send, args, exec)
   assert.equal(reply.ok, true)
+  if (opts.beforeReceipt) await opts.beforeReceipt()
   h.ctx.emit('tools/result', exec, { isError: false, value: reply, concludesTurn: opts.confirm ?? !!requested })
   if (!opts.noReceipt) h.emit('tool/result', { step, message: {
     toolCallId: id, isError: false, ...opts.message,
   } }, 100 * step + 10)
   h.emit('step/end', { step })
   return requested
+}
+
+// 模型先选择自主观看档案。只注入已脱敏的工具结果，不下载视频或读取个人留档。
+function watchStep(h, opts = {}) {
+  const args = { frames: '0', query: secret, ...opts.args }
+  const callId = 'watch-private'
+  const item = { record_id: 'abc0def123456789', subtitleStatus: 'available', subtitle: { text: secret, truncated: false }, ...opts.item }
+  const value = { ok: true, count: 1, items: [item], visualStatus: 'not_requested', ...opts.value }
+  const call = { type: 'tool-call', id: callId, name: watch }
+  if (opts.retry) h.emit('llm/retry', { step: 1 })
+  h.emit('assistant/message', { step: 1, message: { content: [call] } })
+  h.emit('tool/call', { step: 1, name: watch, callId, arguments: JSON.stringify(args) })
+  if (!opts.noExecution) h.ctx.emit('tools/result', { agent: h.agent, callId, name: watch, arguments: args, ...opts.exec }, { isError: false, value })
+  h.emit('tool/result', { step: 1, message: { toolCallId: callId, isError: false } })
+  h.emit('step/end', { step: 1 })
+}
+
+for (const [mode, choices, counts] of [
+  ['答完后只写正文', [false, true], { more: 1, candidate: 1, text: 1 }],
+  ['前两条明确继续', [false, false, true], { more: 1, candidate: 1, text: 1 }],
+  ['首条早报完成再补发', [true, undefined], { done: 1, early: 1 }],
+  ['两次省略', [undefined, undefined], { missing: 1 }],
+  ['第二条早报完成还有第三条', [false, true, true], { more: 1, candidate: 1, action: 1, early: 1 }],
+]) test('查询后多发只观察 · ' + mode, async t => {
+  const h = await start(t)
+  watchStep(h)
+  for (const [i, choice] of choices.entries()) assert.equal(await sendStep(h, 2 + i, choice), 0)
+  h.emit('step/start', { step: choices.length + 2 })
+  h.emit('assistant/message', { message: { content: [{ type: 'text', text: secret }] } })
+  h.emit('turn/end', { reason: { kind: 'completed' } })
+  const { privateObservationStats: stats, privateSeriesStats, privateEndStats } = await h.kernel.handleAdminRpc('status')
+  assert.deepEqual(Object.fromEntries(Object.entries(stats).filter(([, n]) => n)), { multi: 1, watch: 1, ...counts })
+  assert.equal(privateEndStats.requested, 0)
+  assert.equal(privateSeriesStats.sent, 0)
+  const row = h.snapshot().privateObservation
+  assert.equal(row.sends, choices.length)
+  assert.equal(row.step, counts.candidate ? choices.indexOf(true) + 2 : undefined)
+  assert.doesNotMatch(JSON.stringify([stats, row]), /watch-private|private-send-|private:|abc0def|不应回显的内容/)
+})
+
+for (const [mode, opts, sendOpts, field] of [
+  ['重试', { retry: true }, {}, 'retry'],
+  ['仅有感想', { item: { subtitleStatus: 'unavailable', subtitle: null } }, {}, 'noSubtitle'],
+  ['截断', { item: { subtitle: { text: secret, truncated: true } } }],
+  ['档案有警告', { value: { historyWarning: 'partial' } }],
+  ['返回索引', { value: { count: 2 } }],
+  ['聊天视频', { args: { message_id: '23' } }],
+  ['嵌套', { exec: { parent: {} } }],
+  ['缺失执行层回执', { noExecution: true }, {}, 'incomplete'],
+  ['首发未填', {}, {}, 'missing'],
+  ['发送参数被纠正', {}, { raw: { target: 'group:20001', final: false } }],
+  ['并行发送', {}, { parallel: true }],
+  ['发送回执缺失', {}, { noReceipt: true }, 'incomplete'],
+]) test('查询或发送条件不足时不列候选 · ' + mode, async t => {
+  const h = await start(t)
+  watchStep(h, opts)
+  assert.equal(await sendStep(h, 2, field === 'missing' ? undefined : false, sendOpts), 0)
+  assert.equal(await sendStep(h, 3, true), 0)
+  h.emit('turn/end', { reason: { kind: 'completed' } })
+  const stats = h.kernel.replyTrace.toolTrace.observationSummary()
+  assert.equal(stats.candidate, 0)
+  assert.equal(stats.multi, Number(field !== 'incomplete'))
+  if (field) assert.equal(stats[field], 1)
+})
+
+test('自动拆条按调用计数，拆条或实时插话都不能生成查询候选', async t => {
+  const h = await start(t, {}, true, false, async kernel => {
+    for (const [key, value] of [['splitEnabled', true], ['splitProbability', 100], ['splitMinLen', 6], ['splitDelayMs', 0]]) {
+      assert.equal((await kernel.handleAdminRpc('set', { key: 'pacing.reply.style.' + key, value })).ok, true)
+    }
+  })
+  watchStep(h)
+  assert.equal(await sendStep(h, 2, false, { args: { text: '这句话先发。然后再发第二句。' } }), 0)
+  assert.equal(h.sent.length, 2)
+  assert.equal(await sendStep(h, 3, true), 0)
+  await emitRaw(h.kernel, privateEvent({ messageId: 7703 }))
+  h.read(h.ctx._prompts[1])
+  assert.equal(await sendStep(h, 4, true), 0)
+  h.emit('turn/end', { reason: { kind: 'completed' } })
+  const stats = h.kernel.replyTrace.toolTrace.observationSummary()
+  assert.equal(h.sent.length, 4)
+  assert.equal(h.snapshot().privateObservation.sends, 3)
+  assert.deepEqual([stats.multi, stats.split, stats.steered, stats.candidate, stats.earlyAfterInput], [1, 1, 1, 0, 1])
+})
+
+for (const earlier of [false, true]) {
+  test('拟结束后按实际读到新输入的时刻区分动作 · ' + (earlier ? '先补发再插话' : '回执落账前插话'), async t => {
+    const h = await start(t)
+    watchStep(h)
+    await sendStep(h, 2, false)
+    const arrive = () => emitRaw(h.kernel, privateEvent({ messageId: 7701 }))
+    assert.equal(await sendStep(h, 3, true, { beforeReceipt: earlier ? undefined : arrive }), 0)
+    let step = 4
+    if (earlier) {
+      assert.equal(await sendStep(h, step++, true), 0)
+      await arrive()
+    }
+    const input = h.ctx._prompts[1]
+    assert.equal(input.mode, 'steer')
+    h.emit('step/start', { step })
+    h.read(input)
+    h.call('web_search', 'query', 600)
+    h.result('web_search', 'query', 610, { sources: [] })
+    h.emit('step/end', { step })
+    assert.equal(await sendStep(h, step + 1, true), 0)
+    h.emit('turn/end', { reason: { kind: 'completed' } })
+    const stats = h.kernel.replyTrace.toolTrace.observationSummary()
+    assert.deepEqual([stats.multi, stats.steered, stats.candidate, stats.input, stats.action, stats.afterInput], [1, 1, 1, 1, Number(earlier), 1])
+    assert.deepEqual([stats.early, stats.earlyAfterInput], [1, Number(!earlier)])
+    assert.equal(h.snapshot().privateObservation.step, 3)
+  })
+}
+
+for (const mode of ['回执后输入尚未消费', '运行时增量', '追加上下文', '取消', '轮中暂停']) {
+  test('查询候选后续证据独立计数 · ' + mode, async t => {
+    const h = await start(t)
+    watchStep(h)
+    await sendStep(h, 2, false)
+    assert.equal(await sendStep(h, 3, true), 0)
+    if (mode === '回执后输入尚未消费') await emitRaw(h.kernel, privateEvent({ messageId: 7702 }))
+    if (mode === '轮中暂停') {
+      for (const value of [false, true]) {
+        const saved = await h.kernel.handleAdminRpc('set', { key: 'toolPolicy.privateObserve', value })
+        assert.equal(saved.ok, true)
+        if (!value) assert.equal(h.kernel.replyTrace.toolTrace.observationSummary(), undefined)
+      }
+    }
+    h.emit('step/start', { step: 4 })
+    if (mode === '运行时增量' || mode === '追加上下文') {
+      h.emit('user/message', { source: { kind: mode === '运行时增量' ? 'runtime-context' : 'tool' } })
+    }
+    h.emit('assistant/message', { message: { content: [{ type: 'text', text: secret }] } })
+    h.emit('turn/end', { reason: { kind: mode === '取消' ? 'aborted' : 'completed' } })
+    const stats = h.kernel.replyTrace.toolTrace.observationSummary()
+    assert.equal(stats.candidate, 1)
+    assert.equal(stats.incomplete, Number(mode === '取消' || mode === '轮中暂停'))
+    assert.equal(stats.input, Number(mode === '回执后输入尚未消费'))
+    assert.equal(stats.text, Number(mode === '运行时增量'))
+    assert.equal(stats.unknown, Number(mode === '追加上下文' || mode === '取消' || mode === '轮中暂停'))
+  })
+}
+
+for (const mode of ['仍在门禁', '合批已取消', '被过滤']) {
+  test('较早的私聊尚未进入宿主，后到消息照常提交并独立判断是否可观察 · ' + mode, async t => {
+    const hold = Promise.withResolvers()
+    let earlier
+    const h = await start(t, {}, true, false, async kernel => {
+      const message = privateEvent({ messageId: 5900 })
+      if (mode === '合批已取消') {
+        for (const [key, value] of [['enabled', true], ['privateWindowMs', 5000]]) {
+          assert.equal((await kernel.handleAdminRpc('set', { key: 'pacing.merge.' + key, value })).ok, true)
+        }
+        await emitRaw(kernel, message)
+        assert.equal(kernel.shared.cancelPendingReplies('private:' + ADMIN_QQ), 1)
+        await kernel.handleAdminRpc('set', { key: 'pacing.merge.enabled', value: false })
+        return
+      }
+      const entered = Promise.withResolvers()
+      kernel.pipeline.use('pre-gate', async ev => {
+        if (ev.messageId !== 5900) return
+        entered.resolve()
+        if (mode === '被过滤') ev.stopped = true
+        else await hold.promise
+      }, { order: -100 })
+      earlier = emitRaw(kernel, message)
+      await entered.promise
+      if (mode === '被过滤') await earlier
+    })
+    assert.equal(h.ctx._prompts.length, 1)
+    watchStep(h)
+    assert.equal(await sendStep(h, 2, false), 0)
+    assert.equal(await sendStep(h, 3, true), 0)
+    hold.resolve()
+    await earlier
+    if (mode === '仍在门禁') {
+      assert.equal(h.ctx._prompts[1].mode, 'steer')
+      h.emit('step/start', { step: 4 })
+      h.read(h.ctx._prompts[1])
+    }
+    h.emit('turn/end', { reason: { kind: 'completed' } })
+    const stats = h.kernel.replyTrace.toolTrace.observationSummary()
+    assert.equal(stats.multi, 1)
+    assert.equal(stats.candidate, Number(mode !== '仍在门禁'))
+  })
 }
 
 test('轮中关闭连续收尾时保留已合规的末次发送，后续不请求收尾', async t => {
@@ -91,6 +277,7 @@ for (const [label, choices, policy, expected] of [
   ['总开关关闭', [false, true], { privateFinal: false }, 0],
   ['子开关关闭', [undefined, true], { privateSeries: false }, 0],
   ['子开关不影响单发', [true], { privateSeries: false }, 1],
+  ['观察关闭保留原收尾', [false, true], { privateObserve: false }, 1],
   ['诊断关闭仍可停轮', [false, true], { diagnostics: false }, 1],
 ]) test('普通私聊连续发送 · ' + label, async t => {
   const h = await start(t, policy)
@@ -110,6 +297,10 @@ for (const [label, choices, policy, expected] of [
   h.emit('turn/end', { reason: { kind: 'completed' } }, 100 * last + 30)
   const status = await h.kernel.handleAdminRpc('status')
   const { privateEndStats: first, privateSeriesStats: series } = status
+  if (Object.values(policy).includes(false)) {
+    assert.equal(status.privateObservationStats, undefined)
+    assert.equal(h.snapshot()?.privateObservation, undefined)
+  } else assert.equal(status.privateObservationStats.multi, Number(last > 1))
   if (policy.diagnostics === false) {
     assert.equal(series, undefined)
     assert.equal(h.snapshot(), undefined)

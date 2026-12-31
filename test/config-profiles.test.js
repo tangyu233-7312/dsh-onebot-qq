@@ -33,7 +33,7 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   const h = await fixture(t, {
     dsh: { agentPreset: 'qq-chat', compaction }, promptTexts: { head: { first: 'PRIVATE_SENTINEL' } },
     groupBehavior: { [GROUP_ID]: { memory: 'off' } },
-    toolPolicy: { initiative: 'curious', privateFinal: false, privateSeries: false },
+    toolPolicy: { initiative: 'curious', privateFinal: false, privateSeries: false, privateObserve: false },
     outbound: { visitPrivateAllowed: true },
     pacing: { reply: { minGapMs: 12 * 60000, style: { splitProbability: 0.15 }, groups: [GROUP_ID], privateQqs: [ADMIN_QQ] } },
     pluginConfig: {
@@ -48,7 +48,7 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   const template = JSON.parse(fs.readFileSync(new URL('../examples/config-profiles/author.json', import.meta.url)))
   assert.ok(isPublicProfile(template))
   for (const values of [{ adminQq: 1 }, { 'pacing.reply.enabled': true }, { 'toolPolicy.privateSeries': true }, { 'long-memory.llmReasoningEffort': '未知' },
-    { 'pacing.reply.hourlyMax': '额外文案' }, { 'pacing.reply.minGapMs': { foo: true } }]) {
+    { 'toolPolicy.privateObserve': true }, { 'pacing.reply.hourlyMax': '额外文案' }, { 'pacing.reply.minGapMs': { foo: true } }]) {
     assert.equal(isPublicProfile({ version: 1, values }), false)
   }
   assert.deepEqual(Object.keys(template).sort(), ['values', 'version'])

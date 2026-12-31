@@ -1,6 +1,27 @@
 import { createTurnContext } from '../contracts.js'
 import { collectBatchImages } from './turn-batch.js'
 
+// 仅供私聊观察。消息在解析引用、定时合批或准备媒体时，还未进入 pendingTurns。
+// 序号跟随到达顺序，不依赖秒级时间戳、消息号或慢引用完成顺序。
+export function beginPrivateInput(ev, line) {
+  const tracker = line.privateIngress ??= { seq: 0, pending: 0 }
+  tracker.pending++
+  ev._scratch.privateInput = { tracker, seq: ++tracker.seq, epoch: line.replyEpoch }
+}
+
+export function finishPrivateInput(ev) {
+  const input = ev._scratch.privateInput
+  if (!input) return
+  delete ev._scratch.privateInput
+  input.tracker.pending--
+}
+
+export function privateInputSettled(turn, line) {
+  const input = turn._privateInput
+  return !!input && input.tracker === line.privateIngress && input.epoch === line.replyEpoch
+    && input.seq === input.tracker.seq && input.tracker.pending === 0
+}
+
 export const sourceSnapshots = events => events.map(event => ({ messageId: event.messageId, sender: { ...event.sender },
   text: event.text, rawText: event.rawText, wake: event._scratch?.awakeNormalWake ?? event.wake,
   _scratch: { awakeNormalWake: event._scratch?.awakeNormalWake,
@@ -26,6 +47,7 @@ export function createBatchSubmitter({ state, getAwake, replyTrace, conversation
     }
     for (const item of waiting) {
       item.stopped = true
+      finishPrivateInput(item)
       skip(item)
     }
     return waiting.length
@@ -33,7 +55,10 @@ export function createBatchSubmitter({ state, getAwake, replyTrace, conversation
 
   function submit(events) {
     preparing.add(events)
-    return state.serialize(events[0].chatKey, () => prepare(events)).finally(() => preparing.delete(events))
+    return state.serialize(events[0].chatKey, () => prepare(events)).finally(() => {
+      preparing.delete(events)
+      for (const item of events) finishPrivateInput(item)
+    })
   }
 
   async function prepare(events) {

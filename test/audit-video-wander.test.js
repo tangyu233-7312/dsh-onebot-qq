@@ -760,9 +760,11 @@ test('多条匹配只列短索引，分页末条仍需选取，重复 BV 可定�
     const byPage = await read({ bvid, offset: '3', frames: '0' })
     assert.equal(byPage.items[0].record_id, record_id)
     assert.equal(byPage.images.length, 0)
+    assert.match(byPage.note, /本条 record_id.*省略 frames/)
     assert.match(byPage.items[0].subtitle.text, /^字幕2/)
     for (const result of [await read({ record_id }), await read({ query: '片段2' })]) {
       assert.equal(result.items[0].thought, '当时感想2')
+      assert.equal(result.note, undefined)
       assert.equal(result.images.length, 1)
       assert.equal(Buffer.from(result.images[0].data, 'base64').at(-1), 2)
     }
@@ -1191,8 +1193,8 @@ test('字幕贯通：当前观看和独立观看都同步设置、提供字幕�
   })
 })
 
-test('字幕降级：统一开关、无轨和下载失败如实返回，旧档案不冒充没有字幕轨', async (t) => {
-  for (const status of ['disabled', 'unavailable', 'login_required', 'download_failed']) await t.test(status, async () => {
+test('字幕降级：只对未取得且原因不明的详情提示证据边界，旧档案不冒充没有字幕轨', async (t) => {
+  for (const status of ['disabled', 'unavailable', 'login_required', 'download_failed', 'parse_failed']) await t.test(status, async () => {
     const settings = { subtitle: status !== 'disabled', subtitleMaxChars: 6000 }
     const s = setup({ turnCtx: ownerChat,
       shared: { videoSubtitleSettings: () => settings },
@@ -1207,6 +1209,8 @@ test('字幕降级：统一开关、无轨和下载失败如实返回，旧档�
       const old = await s.tools.watch_read.execute({ query: '测试视频', frames: '0' })
       assert.equal(old.items[0].subtitleStatus, status)
       assert.equal(old.items[0].subtitle, null)
+      if (status === 'unavailable') assert.match(old.subtitleNote, /无法据此判断片源有无字幕或登录是否有效/)
+      else assert.equal(old.subtitleNote, undefined)
     } finally { s.restore() }
   })
   await t.test('旧档案', async () => {
@@ -1216,6 +1220,7 @@ test('字幕降级：统一开关、无轨和下载失败如实返回，旧档�
       const r = await s.tools.watch_read.execute({ bvid: 'BVold', frames: '0' })
       assert.equal(r.items[0].subtitleStatus, 'not_recorded')
       assert.equal(r.items[0].subtitle, null)
+      assert.equal(r.subtitleNote, undefined)
       assert.equal(s.readBodies.length, 0)
     } finally { s.restore() }
   })

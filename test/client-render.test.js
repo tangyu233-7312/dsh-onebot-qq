@@ -198,6 +198,31 @@ test('总览区分主动候选、自由时间和工具耗时', async t => {
   assert.match(textOfNode(tree), /首回 210 ms.*开始发送 \+100 ms.*QQ 确认 \+30 ms/)
 })
 
+test('私聊多发观察区分实发、拟结束和插话前后动作，缺少统计时不展示', () => {
+  const status = { privateObservationStats: {
+    multi: 8, steered: 3, watch: 5, retry: 1, split: 1, noSubtitle: 1,
+    missing: 1, more: 3, done: 1, early: 2, earlyAfterInput: 1, candidate: 3, action: 1, input: 1, afterInput: 1, text: 1, unknown: 1, incomplete: 2,
+  }, recentReplies: [{
+    id: 1, at: 1, chatType: 'private', outcome: 'sent', stages: { consumed: 1, sent: 50 },
+    toolUse: { steps: 4, fromStep: 1, calls: 4, extra: 1, recent: [], end: 'completed',
+      privateObservation: { sends: 3, step: 3, action: true, input: true, afterInput: true } },
+  }] }
+  const view = renderClientPage({ tab: 'overview', schema: { controls: [] }, status })
+  const expand = label => {
+    findElement(view.tree, n => n.type === 'details' && textOfNode(n.props.children[0]).includes(label))
+      .props.onToggle({ currentTarget: { open: true } })
+    return textOfNode(view.rerender())
+  }
+  const summary = expand('最近回复诊断')
+  assert.match(summary, /仅观察，不触发收尾.*实际多发 8 轮.*有新输入 3 轮.*先回看视频 5 轮.*确认不全 2 轮/)
+  assert.match(summary, /首次填 true 仍调工具 2 轮.*读到新输入后才继续 1 轮.*拟结束 3 轮.*仍有动作.*1 轮.*读到后又调工具 1 轮/)
+  assert.match(expand('#1'), /确认发送 3 次.*第 3 步拟结束.*读到新输入前仍有动作.*读到新输入后又调工具/)
+  delete status.privateObservationStats
+  delete status.recentReplies[0].toolUse.privateObservation
+  assert.doesNotMatch(textOfNode(view.rerender()), /私聊多发|第 3 步拟结束/)
+  assert.deepEqual(view.requests, [])
+})
+
 test('回复诊断按确认、处理失败和来源筛选，未唤醒与门禁不算失败，零毫秒也计为已发送', () => {
   const rows = ['not_woken', 'gated', 'ended_without_confirmed_send', 'send_unconfirmed', 'ingress_failed', 'sent', 'sent']
     .map((outcome, i) => ({ id: i + 1, at: i, outcome, chatType: 'group', stages: i > 4 ? { sent: (i - 5) * 100 } : {},
@@ -343,6 +368,25 @@ test('工具使用页保留私聊收尾的从属设置，可预览并恢复当�
   assert.equal(view.requests.length, 0)
   findElement(editor, n => n.type === 'button' && textOfNode(n).includes('恢复默认提示词')).props.onClick()
   assert.deepEqual(view.requests[0].slice(1), ['set', { key: prompt.key, value: prompt.helperDefault }])
+})
+
+test('查询后连续收尾只可关闭或观察，保留暂停期间的设置且只提交布尔值', async t => {
+  const schema = await bootSchema(t)
+  const settings = key => schema.controls.find(c => c.key === 'toolPolicy.' + key)
+  const view = renderClientPage({ tab: 'group:工具使用', schema })
+  const select = () => findElement(view.tree, n => n.type === 'select' && n.props['aria-label'] === '查询后连续收尾')
+  assert.deepEqual(select().props.children.map(textOfNode), ['关闭', '仅观察'])
+  for (const key of ['privateFinal', 'privateSeries', 'diagnostics']) {
+    settings(key).value = false
+    view.rerender()
+    assert.equal(select().props.disabled, true)
+    assert.equal(select().props.value, 'true')
+    settings(key).value = true
+  }
+  view.rerender()
+  assert.equal(select().props.disabled, false)
+  await select().props.onChange({ target: { value: 'false' } })
+  assert.deepEqual(view.requests[0].slice(1), ['set', { key: 'toolPolicy.privateObserve', value: false }])
 })
 
 test('「提示词」页：每段提示词都是一个可编辑框（默认收起，点开能看到原文）', async t => {

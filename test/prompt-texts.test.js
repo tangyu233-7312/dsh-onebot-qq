@@ -125,6 +125,18 @@ test('改配置真的改 prompt：开头 / 收尾 / 唤醒标记', () => {
   assert.match(followup, /\[提醒:我改过的接上条收尾\]/)
 })
 
+test('新旧模板只兼容完整的旧出厂值，保留自定义和清空', () => {
+  for (const id of ['tail.private', 'tools.followThrough', 'tools.video']) {
+    const [section, key] = id.split('.')
+    const get = value => promptTextValue({ promptTexts: { [section]: { [key]: value } } }, id)
+    const prior = PROMPT_TEXT_DEFS.find(def => def.id === id).previousDefault
+    assert.ok(prior && prior !== PROMPT_TEXT_DEFAULTS[id], id)
+    assert.equal(get(prior), PROMPT_TEXT_DEFAULTS[id], id)
+    assert.equal(get(prior + ' 自定义'), prior + ' 自定义', id)
+    assert.equal(get(''), '', id)
+  }
+})
+
 test('普通私聊只在允许时提示一次答完，兼容旧默认且不覆盖自定义或清空', () => {
   const previous = '[提醒:回话请调用工具send_message，写正文对方收不到，更不要在正文编造对方信息]'
   const render = (tail, toolPolicy = {}, mode = 'queue') => buildPromptText(ev({
@@ -133,11 +145,11 @@ test('普通私聊只在允许时提示一次答完，兼容旧默认且不覆�
     toolPolicy, promptText: (id, vars) => renderText(promptTextValue({ promptTexts: { tail } }, id), vars),
   })
   const normal = render({ default: previous })
-  assert.match(normal, /关键事实缺依据，先查再答.*send_message.*答完或等对方回复填 "final":true.*自己还要行动填 "final":false/)
+  assert.match(normal, /关键事实缺依据，先查再答.*send_message.*补发、查证或办事.*"final":false.*全部完成或只等对方.*"final":true/)
   assert.equal(normal, render({}))
   assert.doesNotMatch(render({}, { enabled: false }), /关键事实缺依据|\{check\}/)
-  assert.doesNotMatch(render({}, { privateFinal: false }), /"final":true/)
-  assert.doesNotMatch(render({}, {}, 'steer'), /"final":true/)
+  assert.doesNotMatch(render({}, { privateFinal: false }), /"final"/)
+  assert.doesNotMatch(render({}, {}, 'steer'), /"final"/)
   assert.match(render({ private: '私聊收尾' }), /私聊收尾/)
   assert.doesNotMatch(render({ default: '' }), /send_message|final/)
   assert.doesNotMatch(render({ private: '' }), /send_message|final/)

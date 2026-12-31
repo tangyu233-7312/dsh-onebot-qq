@@ -1,3 +1,5 @@
+import { privateInputSettled } from './inbound-batch.js'
+
 const PROGRESS_EVENTS = new Set(['step/start', 'step/end', 'llm/retry', 'tool/call', 'tool/result', 'assistant/message'])
 
 // 插话和自由时间的各次请求独立归属，共用本轮的工具额度与人设读取记录。
@@ -115,7 +117,7 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
   }
 
   // 只观察当前私聊已确认的投递。资格与模型声明分开，省略或 false 均正常继续。
-  function concludePrivateReply(turn, exec, final, blocked) {
+  function concludePrivateReply(turn, exec, final, blocked, receipt) {
     if (turn.wakeKind !== 'private' || turn.isGroup || turn.awakeEpoch || turn.alarmId) return
     const sid = String(turn.sessionId)
     const flow = runningSessions.get(sid)
@@ -124,7 +126,11 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
     if (flow && kernel.turnBySession.get(sid) === turn) {
       flow.phase = gate === 'eligible' && (final === undefined || final === false) ? 'receipt' : 'blocked'
     }
-    toolTrace.privateReply(sid, exec?.callId, final, gate, flow?.hasSent)
+    // 查询后的发送在原路径上始终是 sequence。观察结论绝不反写 gate 或恢复 flow。
+    const safe = gate === 'sequence' && !exec?.parent && (!exec?.rootCallId || exec.rootCallId === exec.callId)
+      && typeof exec?.concludeTurn === 'function' && receipt?.messageId != null && receipt.target === turn.chatKey
+      && privateInputSettled(turn, state.get(turn.chatKey))
+    toolTrace.privateReply(sid, exec?.callId, final, gate, flow?.hasSent, { safe, split: !!receipt?.messageIds })
     if (final === true && gate === 'eligible') {
       try {
         exec.concludeTurn()
@@ -258,12 +264,14 @@ export function createTurnLifecycle(kernel, prefix, getRuntime) {
         const flow = runningSessions.get(sessionId)
         if (flow) flow.foreignInput = true
         toolTrace.consumed(sessionId)
+      } else if (kind !== 'runtime-context' && kind !== 'time-context') {
+        toolTrace.additionalContext(sessionId)
       }
       return
     }
     removePendingTurn(sessionId, input)
     input._turnStarted = true
-    toolTrace.consumed(sessionId, input._traceIds)
+    toolTrace.consumed(sessionId, input._traceIds, input)
     replyTrace.mark(input._traceIds, 'consumed', 'consumed')
     const effects = input._onConsumed || []
     delete input._onConsumed

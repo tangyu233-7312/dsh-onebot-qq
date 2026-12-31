@@ -294,7 +294,11 @@ window.__ModuleLoader__.load({
 			])
 		}
 
-		const disabledParent = (c, schema) => c.parentKey && schema?.controls.find(p => p.key === c.parentKey && p.value === false)
+		function disabledParent(c, schema) {
+			if (!c.parentKey) return
+			const parents = Array.isArray(c.parentKey) ? c.parentKey : [c.parentKey]
+			return schema?.controls.find(p => p.value === false && parents.includes(p.key))
+		}
 
 		/** 开关行（支持 bool / enum / str / group / int / float / text；info = 整行说明块） */
 		function ctrlRow(c, api) {
@@ -324,17 +328,17 @@ window.__ModuleLoader__.load({
 			// ⚠️ 2026-11-12：**整行**也挂 title 会让提示框出现在鼠标位置（把开关/输入框整个盖住，看着像"白板"），
 			//    原生提示是系统配色、在这个深色面板里就是一块白底 —— 所以只在 ⓘ 上挂。改之前先想清楚这两点。
 			const renderInput = () => {
-				if (c.type === 'bool') {
+				if (c.type === 'bool' && !c.options?.length) {
 					return h('input', {
 						key: 'v', type: 'checkbox', 'aria-label': c.label, checked: !!c.value, disabled: busy,
 						onChange: (e) => save(e.target.checked, `${c.label}已${e.target.checked ? '开启' : '关闭'}`),
 					})
 				}
-				if (c.type === 'enum') {
+				if (c.type === 'enum' || c.type === 'bool') {
 					const opts = Array.isArray(c.options) ? c.options : []
 					return h('select', {
-						key: 'v', 'aria-label': c.label, style: Object.assign({}, S.input, { width: 150 }), value: c.value ?? '', disabled: busy,
-						onChange: (e) => save(e.target.value, `${c.label}已更新`),
+						key: 'v', 'aria-label': c.label, style: Object.assign({}, S.input, { width: 150 }), value: String(c.value ?? ''), disabled: busy,
+						onChange: (e) => save(c.type === 'bool' ? e.target.value === 'true' : e.target.value, `${c.label}已更新`),
 					}, opts.map((o) => {
 						const val = o && o.value !== undefined ? o.value : o
 						const lbl = o && o.label !== undefined ? o.label : val
@@ -664,7 +668,17 @@ window.__ModuleLoader__.load({
 
 		// 总览与运行记录
 		const choice = (key, label, active, onClick) => h('button', { key, type: 'button', className: 'qq-choice', 'aria-pressed': active, onClick }, label)
-		function RecentReplies({ rows, archive, stats, series }) {
+		function PrivateObservation({ stats: o }) {
+			return h('section', { style: { ...S.msg, marginTop: 8 } }, [
+				h('b', { key: 'title' }, '私聊多发 · 仅观察，不触发收尾'),
+				h('div', { key: 'multi' }, `实际多发 ${o.multi} 轮（同一私聊内至少两次确认发送），其中有新输入 ${o.steered} 轮，先回看视频 ${o.watch} 轮。另有异常、中断或确认不全 ${o.incomplete} 轮。`),
+				o.watch > 0 && h('div', { key: 'watch' }, `回看后多发 · 首次发送 final 未填 ${o.missing}，false ${o.more}，true ${o.done}。模型重试 ${o.retry}，自动拆条 ${o.split}，无可用字幕 ${o.noSubtitle}。`),
+				(o.early > 0 || o.watch > 0) && h('div', { key: 'early' }, `回看后首次填 true 仍调工具 ${o.early} 轮，其中读到新输入后才继续 ${o.earlyAfterInput ?? 0} 轮。含只发一次的回合。`),
+				h('div', { key: 'candidate' }, `拟结束 ${o.candidate} 轮。拟结束后仍有动作（读到新输入前）${o.action} 轮，有新输入 ${o.input} 轮，读到后又调工具 ${o.afterInput} 轮，仅正文 ${o.text} 轮，证据不足 ${o.unknown} 轮。`),
+				h('div', { key: 'scope' }, '本次启动以来仅统计观察期间，各项可重叠。一次调用自动拆条仍算一次发送。'),
+			])
+		}
+		function RecentReplies({ rows, archive, stats, series, observation }) {
 			const [open, setOpen] = react.useState(false)
 			return h('details', { onToggle: e => setOpen(e.currentTarget.open) }, [
 				h('summary', { key: 'title', style: { fontWeight: 600 } }, '最近回复诊断'),
@@ -680,6 +694,7 @@ window.__ModuleLoader__.load({
 						+ ' 轮，明确答完 ' + series.done + '，请求收尾 ' + series.requested + '，宿主确认 ' + series.confirmed
 						+ '，当步结束 ' + series.ended + '，有新输入 ' + series.input + '。每轮只看最后一次合规的连续发送，与首发轮数有重叠。'),
 				]),
+				open && observation && h(PrivateObservation, { key: 'observation', stats: observation }),
 				open && h(ReplyList, { key: 'list', rows, archive }),
 			])
 		}
@@ -722,6 +737,7 @@ window.__ModuleLoader__.load({
 		const turnEnd = { completed: '正常完成', aborted: '已中止', error: '异常结束', 'max-tokens': '达到输出上限', blocked: '宿主拦截', unknown: '结束原因未知' }
 		function ToolUse({ data }) {
 			const steps = data.recent
+			const observation = data.privateObservation
 			const omitted = data.calls - steps.reduce((total, step) => total + step.calls.length, 0)
 			const end = data.end ? turnEnd[data.end] || turnEnd.unknown : '进行中'
 			const final = data.requestedEnd && (data.requestedAt ? '第 ' + data.requestedAt + ' 步' : '')
@@ -742,6 +758,13 @@ window.__ModuleLoader__.load({
 				].filter(Boolean).join(' · ')),
 				outcome('私聊首发', data.privateEnd),
 				outcome('后续发送收尾', data.seriesEnd),
+				observation && h('div', { key: 'observation', style: S.msg }, [
+					'仅观察', '确认发送 ' + observation.sends + ' 次', observation.steered && '期间有新输入',
+					observation.early && (observation.earlyAfterInput ? '回看后首次填 true，读到新输入才继续' : '回看后首次填 true 仍调工具'),
+					observation.step && '第 ' + observation.step + ' 步拟结束',
+					observation.action && '读到新输入前仍有动作', observation.input && '拟结束后有新输入',
+					observation.afterInput && '读到新输入后又调工具', observation.text && '随后仅生成正文', observation.unknown && '证据不足',
+				].filter(Boolean).join(' · ')),
 				h('div', { key: 'scope', style: S.msg }, '第 ' + data.fromStep + ' 步读到本批输入，同轮插话共用以下记录。实际渠道未知。'),
 				...steps.map((step, i) => {
 					const prev = steps[i - 1]
@@ -1016,7 +1039,7 @@ window.__ModuleLoader__.load({
 				h('div', { key: 'runtime', className: 'qq-heading', style: { border: 0, paddingBottom: 0 } }, h('h3', null, '运行记录')),
 				h(ActivitySummary, { key: 'summary', status }),
 				h(RecentReplies, { key: 'reply-trace', rows: status.recentReplies || [], archive: status.chatArchive,
-					stats: status.privateEndStats, series: status.privateSeriesStats }),
+					stats: status.privateEndStats, series: status.privateSeriesStats, observation: status.privateObservationStats }),
 				meta && h('details', { key: 'meta', style: { paddingBottom: 18 } }, [
 					h('summary', { key: 'title' }, `版本与目录信息 · v${meta.version || '?'}`),
 					...Object.entries(svc).map(([name, value]) => h('div', { key: name, style: S.msg }, `${name}  ${value}`)),
@@ -2149,7 +2172,7 @@ window.__ModuleLoader__.load({
 			const presetHit = !modified && words.every(word => 'qq 专用预设 qq-chat 上下文压缩触发比例阈值 近期保留量 近期原文 压缩阈值 主人私聊 普通私聊 普通群聊 高活跃群聊 分类压缩 指定会话 统一设置 token thresholdratio retaintokens'.includes(word))
 			const hits = (api.schema?.controls || []).filter(c => c.type !== 'info' && (!modified || c.modified) && matchesSetting(c, words))
 			const format = (c, v) => {
-				if (c.type === 'bool') return v ? '开' : '关'
+				if (c.type === 'bool') return c.options?.find(o => o.value === v)?.label || (v ? '开' : '关')
 				if (c.type === 'enum') return c.options?.find(o => o.value === v)?.label || String(v || '空')
 				return `${v}${c.unit || ''}`
 			}
