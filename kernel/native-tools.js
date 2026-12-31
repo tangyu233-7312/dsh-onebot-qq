@@ -32,7 +32,7 @@ const REQUEST_TOOLS = new Set([...TASK_TOOLS, 'set_alarm', 'update_alarm', 'canc
 // 只从本轮已消费的消息中选择请求者。不修改其他并发工具的归属，不赋予额外权限。
 function selectRequester(turn, tool, args, adminQq) {
   if (!turn?.isGroup || turn.awakeEpoch || turn.alarmId || !turn._replyAuthors?.size) return turn
-  const bindSender = (tool === 'generate_image' && args?.background === true)
+  const bindSender = (tool === 'generate_image' && (args?.background === true || args?.review))
     || (tool === 'watch_read' && args?.message_id != null)
   if (!bindSender && !REQUEST_TOOLS.has(tool)) return turn
   const requestId = args?.request_id
@@ -93,8 +93,14 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
           output: {
             // DSH JSON Schema 子集要求 object 根必须显式声明 additionalProperties: true/false
             schema: { type: 'object', additionalProperties: true },
-            render: (_args, value) => videoImages ? renderVideoToolOutput(value)
-              : [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+            render: (_args, value) => {
+              if (videoImages) return renderVideoToolOutput(value)
+              if (toolName === 'generate_image' && value?.preview?.attachmentId) {
+                const { preview, ...text } = value
+                return [{ type: 'text', text: JSON.stringify(text) }, { type: 'image', attachment: preview }]
+              }
+              return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }]
+            },
           },
           async execute(args, exec) {
             const sid = String(exec?.agent?.session?.id || '')
@@ -106,9 +112,10 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
               throw new Error('「' + scope.label + '」只允许调用 ' + [...scope.tools].join(' / ') + '（这里不能调用 ' + toolName + '）')
             }
             const turn = resolveToolTurn(exec)
+            const reviewOff = toolName === 'generate_image' && args?.review && getRuntime().pluginConfig?.imagegen?.reviewEnabled === false
             const turnCtx = turn?.awakeEpoch
               ? kernel.awake.toolTurn(turn, args, exec)
-              : selectRequester(turn, toolName, args, kernel.adminQq)
+              : selectRequester(turn, toolName, reviewOff ? { ...args, review: '' } : args, kernel.adminQq)
             if (toolName !== 'read_persona' && kernel.shared.personaRefresh?.required(turnCtx?.sessionId, turnCtx)) {
               if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
               throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
@@ -132,6 +139,8 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
             let callArgs = args
             const wanted = args && typeof args === 'object' && typeof args.target === 'string' ? args.target : ''
             if (turnCtx?.chatKey && wanted && wanted !== turnCtx.chatKey) {
+              if (toolName === 'generate_image' && !reviewOff && args.review) return { ok: false, blocked: true,
+                reason: '成品预览和点评仅限本次发起请求的会话。本次未生成。' }
               const ownMaster = turnCtx.wakeKind !== 'alarm' && isMasterPrivate(turnCtx.chatKey, kernel.adminQq)
               const visitGroup = /^group:\d{1,12}$/.test(wanted)
               const visitPrivate = /^private:\d{1,12}$/.test(wanted) && getRuntime().outbound?.visitPrivateAllowed === true

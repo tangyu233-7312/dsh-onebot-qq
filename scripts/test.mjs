@@ -31,7 +31,7 @@ try {
       console.error(`[test] 已按 QQ_TEST_KEEP_TEMP=1 保留临时现场：${runDir}`)
     } else {
       try {
-        fs.rmSync(runDir, { recursive: true, force: true })
+        fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 3 })
       } catch (error) {
         console.error(`[test] 无法清理本次临时目录 ${runDir}：${error.message}`)
         process.exitCode = 1

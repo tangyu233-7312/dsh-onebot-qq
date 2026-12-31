@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { bootKernel, tmpDir, GROUP_ID, ADMIN_QQ } from './helpers.mjs'
+import { bootKernel, tmpDir, GROUP_ID, ADMIN_QQ, waitFor } from './helpers.mjs'
 import { buildDailyMaterial, dayRange, localDateOf } from '../plugins/qzone/material.js'
 
 const DAY = localDateOf(Date.now())
@@ -312,7 +312,7 @@ test('命令：/空间 群聊 只按本群的事回顾', async () => {
       { chatKey: 'group:573100002', sender: { isMaster: true }, messageId: 1, isGroup: true },
       ['群聊'],
     )
-    await new Promise((r) => setTimeout(r, 400))
+    await waitFor(() => promptText, { label: '当前群的空间素材已送达工作区' })
     assert.match(promptText, /只看 group:573100002/)
     assert.match(promptText, /明天上班了/)
     assert.doesNotMatch(promptText, /今天龙放出来了/, '没点名的群不该进素材')

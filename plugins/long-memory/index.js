@@ -168,8 +168,14 @@ export default {
       label: '检索时额外参考几行上文',
       hint: '群聊参考最近几行上文。主人普通私聊追问若本句没找到相关记忆，再参考已读的最近几条输入。0 不参考前文。',
     },
+    chatCorrections: {
+      type: 'bool', default: false, group: '记忆', section: 'QQ 更正',
+      label: '在 QQ 里预览和确认更正',
+      hint: '默认关。「你记错了」按普通交流处理，记忆可在控制台编辑。打开后恢复主人在原聊天中预览、确认码更正的旧方式。',
+    },
     correctionConfirmSeconds: {
-      type: 'int', default: 120, min: 1, max: 3600, unit: '秒', group: '记忆', section: '检索',
+      type: 'int', default: 120, min: 1, max: 3600, unit: '秒', group: '记忆', section: 'QQ 更正',
+      parentKey: 'long-memory.chatCorrections',
       label: '记忆更正确认时限',
       hint: '从生成更正预览开始计时。超时后原确认码失效，需要发起新的预览。',
     },

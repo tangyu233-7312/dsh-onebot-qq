@@ -34,6 +34,7 @@ import { atomicWriteFileSync } from '../../platform/atomic.js'
 import { DEFAULT_OPTIMIZE_PROMPT, refinePrompt } from './prompt-refine.js'
 import { registerDrawCommand } from './draw-command.js'
 import { createMediaJobs } from '../../kernel/media-jobs.js'
+import { reviewLimits, reviewSchema, reviewText, withPreview } from './review.js'
 import { DeliveryError, isConfirmedMessageId } from '../../kernel/onebot-adapter.js'
 import { migrateSecondFields, timeoutField, timeoutMs as fromSeconds } from '../../kernel/plugin-timeout.js'
 import { nativeGenerate, probeNative, listNativeModels } from './native.js'
@@ -402,6 +403,7 @@ export default {
         + '　　　别的平台要画质/风格 → {"quality": "hd", "style": "vivid"}。\n'
         + '注释这种写法不支持（不是合法 JSON 会直接报错、不发请求）。',
     },
+    ...reviewSchema,
     // ── /draw 命令（2026-12-01）────────────────────────────────────────────
     // 为什么单开一组：命令是"绕过聊天模型"的入口，行为（谁能用、要不要 @、图生图开关）
     // 各实例判断不同，全部放控制台，不写死在代码里。
@@ -604,15 +606,13 @@ export default {
 
     bot.registerTool('list_images', {
       description:
-        '列出共享角色参考图和当前会话有来源权限的图片；主人可查看白名单内的跨会话图片。'
-        + 'QQ 线**没有文件工具**，看不到本机目录 —— 想知道有哪些图可用、或用户提到某张图但你不知道文件名时，先调这个工具查。'
-        + '返回的 `path` 可以直接当 generate_image 的 image 参数（也支持只传文件名）。',
+        '查共享参考图和本聊天获准图片。主人可查白名单内跨聊天图片。返回的 path 可传给 generate_image。',
       parameters: {
         where: {
           type: 'string',
-          description: '在哪个范围找：refs(角色参考图) / workspace(QQ 工作区) / uploads(QQ 发来的文件) / avatars(头像缓存) / all(全部，默认)',
+          description: 'refs 参考图、workspace 工作区、uploads 上传、avatars 头像，默认 all',
         },
-        dir: { type: 'string', description: '可选：子目录（相对所选范围，如 `stroke_anim`），留空 = 该范围根目录' },
+        dir: { type: 'string', description: '所选范围内的相对子目录' },
         limit: { type: 'number', description: '最多返回几张（默认 30，最多 100）' },
       },
       execute: async (args = {}) => {
@@ -663,33 +663,22 @@ export default {
 
     const imageTool = {
       description:
-        '按提示词生成或修改图片。不传 image = 文生图；传了 image = 图生图/改图，以那张图为参考，'
-        + 'image 可给多张（数组，按顺序 = 图1、图2）。传了 target 就生成后直接发到该 QQ 会话。'
-        + '收到明确、内容允许且权限与能力范围内的生图请求，信息齐备时调用本工具；普通群友也能使用已开放的生图功能。'
-        + '自由时间也可以按自己的兴趣创作，不需要等别人请求；是否分享由你决定。'
-        + '冷却、额度或失败原因以实际工具结果和配置为准，不根据聊天次数或角色心情猜测。'
-        + '冷却或预算被挡会返回 {blocked:true,retryAfterMs}，本次没生成也没排队，期限内不要反复重试；可以等待或做别的事。'
-        + '有人在等结果时可用 send_message 解释一句；自由时间不要求每次汇报。'
-        + '生成失败时不要盲目重试或改写提示词再调；是否已代答以回执为准。',
+        '请求明确、材料齐全且获准时生成或改图，含已开放的普通群友。自由时间可自主创作和分享。'
+        + '冷却、额度、失败及代答看回执。blocked 表示未生成未排队，遵守 retryAfterMs。失败不盲重试或换词重画。有人在等可简短说明。',
       parameters: {
         prompt: {
           type: 'string', required: true,
-          description: '画面描述（提示词），越具体越好。'
-            + '保留用户明确指定的真人 cos / 二次元风格、服装、姿势、场景和参考图要求，不因角色害羞自行改成别的画面。'
-            + '**原样写用户想要什么就行**：开了「先让大模型优化提示词」时插件会先把它改写成规范的生图提示词再画'
-            + '（自动补主体外观/动作/场景/光线/构图/画风），不需要你自己堆砌画质词，也**别**把语气、梗、聊天背景写进去。'
-            + '想先看看会变成什么，可以调 refine_image_prompt。',
+          description: '写具体画面，保留指定的真人 cos、二次元风格、服装、姿势、场景和参考图要求。不因害羞擅改，不夹聊天背景或语气。开启优化后自动润色。',
         },
         image: {
-          description: '图生图的参考图：本地图片绝对路径，或**文件名**（如 `大肥鱼_三视图.jpg`；插件会到参考图目录/数据目录里找）。'
-            + '不知道有哪些图可用时**先调 `list_images`** 查（QQ 线没有文件工具，看不到目录）。'
-            + '多张传字符串数组（按顺序 = 图1、图2）；不传就是文生图',
+          description: '改图传参考图绝对路径或文件名，多张按序传数组。未知先查 list_images。省略为文生图。',
           oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
         },
-        target: { type: 'string', description: '会话目标 group:123456 或 private:123456；传了就生成后直接发过去，不传只返回本地文件路径' },
-        background: { type: 'boolean', description: '普通聊天只需发图时建议 true，立即返回任务号，完成后自动投递原聊天。需查看成品、串门、自由时间时不要传。' },
-        text: { type: 'string', description: '随图发送的一句说明文字，可选' },
-        size: { type: 'string', description: '一般不用传：不传时按图1比例自动选 1K 档（竖 1024x1536 / 横 1536x1024 / 方 1024x1024）；只有要特定比例才传' },
+        target: { type: 'string', description: '填 QQ 会话目标即直接发图。省略仅生成。' },
+        background: { type: 'boolean', description: '普通聊天建议 true，后台完成后发回原聊天。串门、自由时间或要在本轮看图时省略。' },
+        review: { type: 'string', description: '仅对方明确要求看成品再评价时填简短关注点。同步回执附图，后台另行点评，勿重复。' },
+        text: { type: 'string', description: '随图说明，有 review 时省略' },
+        size: { type: 'string', description: '指定尺寸，如 1024x1536。默认按图1比例选 1K，无图方形' },
       },
 
       execute(args = {}, exec) {
@@ -753,6 +742,13 @@ export default {
         const rawImgs = asRefList(args.image)
         const caller = sourceTurn || bot.currentTurn?.()
         const background = !fromCommand && args.background === true
+        const requestedReview = !fromCommand && typeof args.review === 'string' ? args.review.trim() : ''
+        const review = !!requestedReview && cfg.reviewEnabled !== false && (!background || !!bot.prompt('imagegen.review').trim())
+        if (review && (!caller?.sessionId || !Number(caller.senderQq) || caller.participants?.length > 1 || !isConfirmedMessageId(caller.triggerMsgId)
+          || (genTarget && genTarget !== caller.chatKey) || bot.dsh.sessionOf(caller.chatKey) !== caller.sessionId
+          || !['at', 'private', 'keyword', 'quote', 'followup'].includes(caller.wakeKind))) {
+          return { ok: false, blocked: true, reason: '请在发起请求的原聊天中指定本次看图请求者，本次未生成。' }
+        }
         if (background && (!canReply || genTarget !== caller?.chatKey || !caller.sessionId || !Number(caller.senderQq)
           || caller.alarmId || caller.awakeEpoch || caller.wakeKind === 'proactive' || caller.participants?.length > 1)) {
           return { ok: false, blocked: true, reason: '后台生图仅支持单人请求的当前普通会话，本次未生成。需要成品或串门时请使用同步模式。' }
@@ -760,6 +756,7 @@ export default {
         let job
         const free = !fromCommand && bot.shared?.freeTime?.active(caller) === true
         const cancelled = () => (job ? job.signal.aborted : signal?.aborted || caller?._finished)
+          || (review && bot.dsh.sessionOf(caller.chatKey) !== caller.sessionId)
           || bot.allowedInGroup?.(genTarget || caller?.chatKey, 'image') === false
           || (!fromCommand && caller?.awakeEpoch && bot.shared?.freeTime?.active(caller) !== true)
         if (cancelled()) return { ok: false, cancelled: true, reason: '本次生图已取消' }
@@ -836,7 +833,10 @@ export default {
         if (background) {
           detach()
           generate().then(job.finish, job.fail).finally(() => { generating = false })
-          return { ok: true, accepted: true, taskId: job.id, note: '已在后台处理，结果会回到当前聊天。不要重复提交。' }
+          return { ok: true, accepted: true, taskId: job.id, note: review
+            ? '已受理，发图后将尝试单独看图点评，不用等待或重复提交。'
+            : requestedReview ? '已受理，当前只发图，不点评。不要重复提交。'
+              : '已在后台处理，结果会回到当前聊天。不要重复提交。' }
         }
         if (!job) return generate()
         try {
@@ -899,9 +899,12 @@ export default {
             let noteId = 'imagegen.failNoteSilent', receipt = '未发送'
             if (canReply) {
               const failLine = pick('imagegenFail', 'imageFail') || FALLBACK_FAIL
-              const told = summary && summary !== '失败'
-                ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey])
-                : failLine
+              // 聊天只说对方需要知道的结果，具体站点、协议和诊断留给控制台。
+              const told = fromCommand ? (summary && summary !== '失败'
+                ? failReplyText(failLine, summary, [creds.apiKey, usedCreds.apiKey]) : failLine)
+                : summary.includes('已生成但下载失败') ? '这张画好了，可我没能把图取回来。先别重复画。'
+                  : summary.includes('审核') ? '这次没画出来，内容没通过审核。换个描述试试？'
+                    : summary.includes('超时') ? '这次等了好久还没拿到图，先别重复画。' : failLine
               job?.sending()
               try {
                 const sent = await bot.deliver(genTarget, told, job?.delivery)
@@ -949,7 +952,6 @@ export default {
             actualSize: px ? `${px.w}x${px.h}` : null,
             // 实际发给生图模型的提示词全文（用户要求保留：群里看着不对时能直接对照）
             prompt: finalPrompt,
-            // 只留一个 bool；提示词原文/优化失败原因都不再回传（模型自己知道，没必要占上下文）
             promptOptimized: Boolean(opt.used),
           }
           if (cancelled()) return { ...out, ok: false, cancelled: true, reason: '本次生图已取消，成品未发送' }
@@ -957,17 +959,29 @@ export default {
             + `请求尺寸=${size}, 实际=${out.actualSize || '?'}${refs.length ? `, ref=${refs.join(' + ')}` : ''}, `
             + `${Object.keys(extras).length ? `额外字段=${Object.keys(extras).join(',')}, ` : ''}prompt=${finalPrompt.slice(0, 60)}`
             + `${opt.used ? `, 优化=${opt.route || '?'}/${opt.ms}ms` : ''}) → ${file}`)
-          if (!canReply) return out
+          if (requestedReview && !review) {
+            out.visualStatus = 'disabled'
+            out.note = '未启用成品点评。不能猜测画面，不要重画或补发。'
+          }
+          if (!canReply) return review ? withPreview(bot, caller, buf, out, signal) : out
 
           job?.sending()
-          const r = await bot.sendMedia(genTarget, cqImage(file), args.text ? String(args.text) : '', { groupCapability: 'image', ...job?.delivery })
+          // 随图配文在出图前写好。看成品的请求留到真正看见画面后再评价。
+          const r = await bot.sendMedia(genTarget, cqImage(file), !requestedReview && args.text ? String(args.text) : '', { groupCapability: 'image', ...job?.delivery })
           const messageId = r?.messageId ?? r?.id ?? null
           log.info(`[生图] 已发送 ${genTarget}${messageId ? `（消息 ${messageId}）` : ''}`)
           // 记住这张：群里「引用它再改」时直接拿本地文件当参考图，省一次下载
           rememberGen(genTarget, file, messageId)
           try { bot.shared?.rememberGeneratedImage?.(caller, genTarget, messageId) }
           catch { log.warn('[生图] 成品已发，未能登记追问来源') }
-          return { ...out, target: genTarget, message_id: messageId }
+          const result = { ...out, target: genTarget, message_id: messageId }
+          if (review && !background) return withPreview(bot, caller, buf, result, signal)
+          if (review && cfg.reviewEnabled !== false && isConfirmedMessageId(messageId)) {
+            // 不占用下一张图的生成锁，出图成功和点评结果分别记录。
+            const limits = reviewLimits(cfg)
+            void job.review(messageId, limits.timeoutMs, () => reviewText(bot, job, buf, requestedReview, limits))
+          }
+          return result
         }
     }
 

@@ -578,9 +578,8 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
 
     // 功能自检（2026-11-25）：告诉用户「哪些功能真的用上了、没用的去哪配」。
     // 侧车状态带 15 秒缓存，避免每次刷新都去 HTTP 探测。
-    const features = initial === true ? null : featuresOf(raw, sidecar, {
-      stickerStats: safe(() => kernel?.shared?.stickerStats?.(), null),
-    })
+    const stickerStats = initial === true ? null : safe(() => kernel?.shared?.stickerStats?.(), null)
+    const features = initial === true ? null : featuresOf(raw, sidecar, { stickerStats })
 
     const modules = collectModules(kernel, raw)
     const longForward = (() => {
@@ -624,6 +623,7 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
       meta,
       onboarding,
       features,
+      stickerUsage: stickerStats?.usage ?? null,
       onebot,
       imagegen,
       lines,
@@ -756,6 +756,9 @@ export function createAdminEndpoints({ kernel = {}, configPath = '', dataDir = '
     const next = clone(raw)
     const control = findControl(kernel, key)
     let value = payload.value
+    if (key === 'persona-voice.addresses' && payload.previous !== undefined && payload.previous !== readValue(kernel, key, raw)) {
+      throw new Error('称呼已变化，请刷新并重新核对')
+    }
     if (payload.reset === true) {
       value = resetValue(control)
       if (value === undefined) throw new Error('该设置不支持快捷恢复')

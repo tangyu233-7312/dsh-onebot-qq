@@ -10,6 +10,7 @@
 
 import { createEvent } from '../contracts.js'
 import { renderPromptText } from './prompt-texts.js'
+import { faceLabel } from './qq-faces.js'
 
 export { escapeCq, escapeCqText, escapeCqParam } from '../platform/cq-file.js'
 
@@ -303,7 +304,7 @@ function parseCqString(str) {
   let last = 0
   let m
   while ((m = re.exec(str)) !== null) {
-    if (m.index > last) segments.push({ type: 'text', data: { text: str.slice(last, m.index) } })
+    if (m.index > last) segments.push({ type: 'text', data: { text: unescapeCq(str.slice(last, m.index)) } })
     const data = {}
     if (m[2]) {
       for (const kv of m[2].split(',')) {
@@ -381,6 +382,7 @@ export function extractText(message, selfId) {
   const parts = []
   const files = []
   const quotes = []
+  let faces
   const images = []
   const cards = []
   const forwards = []   // 合并转发的 id（可能多条）
@@ -396,6 +398,11 @@ export function extractText(message, selfId) {
       else if (qq === 'all') parts.push('@全体成员 ')
       else if (qq) parts.push(`@${qq} `) // 拿不到"@别人→名字"解析器时退回号码（纯函数不许打网络）
       else parts.push('')
+    } else if (type === 'face') {
+      // 协议表情与 Unicode 字符、图库图片分别处理。门禁仍按不含表情的正文判断。
+      faces ??= []
+      faces.push([parts.length, faceLabel(d.id)])
+      parts.push('')
     } else if (type === 'image') {
       const summary = String(d.summary ?? '').trim()
       const emojiId = d.emoji_id ? String(d.emoji_id) : ''
@@ -458,9 +465,15 @@ export function extractText(message, selfId) {
       const inline = Array.isArray(d.content) ? d.content : null
       if (fid || inline) forwards.push({ id: fid, content: inline })
       parts.push('[合并转发]')
-    } else parts.push('') // face / 未知段：忽略
+    } else parts.push('') // 未知段：忽略
   }
-  return { text: parts.join('').trim(), mentioned, files, quotes, images, cards, forwards, rawSegments: segments }
+  const result = { text: parts.join('').trim(), mentioned, files, quotes, images, cards, forwards, rawSegments: segments }
+  if (faces) {
+    result.withoutFaces = result.text
+    for (const [i, label] of faces) parts[i] = label
+    result.text = parts.join('').trim()
+  }
+  return result
 }
 
 // ============================================================
@@ -512,7 +525,7 @@ export function normalizeEvent(rawEvent, selfId, adminQq = null) {
     // 私聊的 sub_type 是 friend / group(群临时会话) / discuss；群消息是 normal / anonymous / notice。
     // 通知事件的 sub_type 是戳一戳那种语义（已在 _scratch.notice.subType），别混进来。
     subType: isNotice ? '' : String(rawEvent.sub_type ?? ''),
-    text: x.text,
+    text: x.withoutFaces ?? x.text,
     rawSegments: x.rawSegments,
     mentionedSelf: x.mentioned,
     replyToId: x.quotes[0] ?? null,
@@ -520,6 +533,7 @@ export function normalizeEvent(rawEvent, selfId, adminQq = null) {
     files: x.files,
     cards: x.cards,
   })
+  if (x.withoutFaces != null) ev._scratch.faceText = x.text
   // 合并转发的 id（可能多条）：before-turn 里再取内容（get_forward_msg 要打接口，不在纯函数里做）
   if (Array.isArray(x.forwards) && x.forwards.length) ev._scratch.forwards = x.forwards
   if (isNotice) {
@@ -558,6 +572,11 @@ export function promptMessageBody(text) {
   return /[\[\]\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
     ? JSON.stringify(value).replace(/[\u2028\u2029]/g, c => c === '\u2028' ? '\\u2028' : '\\u2029')
     : value
+}
+
+// 只替换仍是原正文的消息，不把命令、已剥离的链接重新交给模型。
+export function promptEventBody(ev) {
+  return promptMessageBody(ev.rawText === ev.text ? ev._scratch?.faceText ?? ev.text : ev.text)
 }
 
 export function buildPromptText(ev, opts = {}) {
@@ -621,6 +640,6 @@ export function buildPromptText(ev, opts = {}) {
   // 它自己带了「[提醒: …]」就整句用它，否则补上前缀；**配成空串 = 这轮不带收尾句**（不是悄悄补默认值）
   const tail = rawTail ? (rawTail.startsWith('[') ? '\n' + rawTail : '\n[提醒: ' + rawTail + ']') : ''
   // 双保险：拼好的 prompt 再兜一道合法化 —— 历史里只要带一个孤立代理，上游就整轮 400
-  return toWellFormedText(head + wakeMark + speaker + (synth ? (ev.text || '') : promptMessageBody(ev.text)) + fileHint + quote + cardHint
+  return toWellFormedText(head + wakeMark + speaker + (synth ? (ev.text || '') : promptEventBody(ev)) + fileHint + quote + cardHint
     + imgHint + ctx + notMaster + hints + (opts.batchItem && !opts.batchTail ? '' : tail))
 }

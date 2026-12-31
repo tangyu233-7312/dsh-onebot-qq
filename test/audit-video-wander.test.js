@@ -6,6 +6,11 @@ import path from 'node:path'
 
 import plugin from '../plugins/video-wander/index.js'
 import { createWatchHistory } from '../plugins/video-wander/history.js'
+import { createChatPreferences } from '../kernel/chat-preferences.js'
+import { createProactiveContext } from '../kernel/proactive-context.js'
+import { pickCandidate, retainInterests } from '../plugins/video-wander/interests.js'
+import { createTurnContext } from '../contracts.js'
+import { waitFor, bootKernel, emitRaw, ADMIN_QQ, GROUP_ID, MEMBER_QQ, groupAtEvent, privateEvent } from './helpers.mjs'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 const ownerChat = { chatKey: 'private:10001', senderQq: 10001, sessionId: 'owner-session' }
@@ -30,7 +35,7 @@ function setup(over = {}) {
     maxPickTries: 3,
     // 测试把「说完话后宽限」压到 1 秒：默认 20 秒会让「模型没交感想」那几条各等 20 秒，
     // 整包在 CI（job 上限 6 分钟）上会被 cancel 掉
-    reportGraceSec: 1,
+    reportGraceSec: 5,
     excludeDays: 14,
     frames: 8,
     // 长视频分档（2026-11-25）：与「文件与图片」页两个视频插件同名同义
@@ -120,13 +125,13 @@ function setup(over = {}) {
       },
       async rename() {},
       onTurnEnd(sid, fn) { turnEndCb = fn; return () => { turnEndCb = null } },
-      async prompt(sid, text, imageParts) {
+      async prompt(sid, text, imageParts, submission) {
         prompts.push({ sid, text, imageParts })
         const exec = { agent: { session: { id: sid } }, concludeTurn() {
           shared.__concluded = (shared.__concluded || 0) + 1
           turnEndCb?.()
         } }
-        if (over.onPrompt) return over.onPrompt({ tools, sid, exec, shared })
+        if (over.onPrompt) return over.onPrompt({ tools, sid, exec, shared, submission })
         if (over.twoPhase) {
           // 真实线上行为：先回一句话（turn 结束），过一会儿才调工具
           setTimeout(() => turnEndCb?.(), 5)
@@ -146,7 +151,16 @@ function setup(over = {}) {
     },
     // 2026-10-30：投递改成走插件自己的 bot.deliver（内核会按 target 找回它那一轮，
     // 只出站不插话）。这里两个名字都记，测试断言要看全。
-    async deliver(to, text) { delivered.push({ to, text }); pluginDelivered.push({ to, text }) },
+    async deliver(to, text) {
+      delivered.push({ to, text })
+      pluginDelivered.push({ to, text })
+      return { messageId: delivered.length }
+    },
+    async sendMedia(to, cq, text) {
+      delivered.push({ to, cq, text })
+      if (over.unknown) throw Object.assign(new Error('投递未确认'), { code: 'delivery_unknown' })
+      return { messageId: delivered.length }
+    },
     currentTurn() { return over.turnCtx || null },
     registerTool(name, def) { tools[name] = def },
     registerCommand(name, def) { (shared.commands ??= {})[name] = def },
@@ -163,6 +177,297 @@ function setup(over = {}) {
   const restore = () => { shared.__dispose?.(); globalThis.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }) }
   return { bot, tools, delivered, pluginDelivered, selfLogRows, shared, prompts, cfg, over, restore, dir, readBodies, triggerTurnEnd: () => turnEndCb?.() }
 }
+
+test('只发本次模型实际看到且留存的一帧，缺帧退回文字，投递未知不重发', async t => {
+  for (const mode of ['正常', '未留存', '内容变化', '降级文字', '越界', '关闭', '未知']) await t.test(mode, async () => {
+    const s = setup({ cfg: { shareFrame: mode !== '关闭' }, unknown: mode === '未知',
+      onPrompt: async ({ tools, exec, submission }) => {
+        if (mode === '降级文字') submission.onImageFallback()
+        if (mode === '未留存' || mode === '内容变化') {
+          const root = path.join(s.dir, 'state', 'video-wander', 'frames')
+          const file = path.join(root, fs.readdirSync(root, { recursive: true }).find(p => p.endsWith('01.jpg')))
+          if (mode === '未留存') fs.unlinkSync(file)
+          else fs.writeFileSync(file, '换过的画面')
+        }
+        await tools.report_watched.execute({ thought: '街角的小猫', frame: mode === '越界' ? 2 : 1 }, exec)
+      } })
+    try {
+      s.over.sidecarData = { frames: [{ path: path.join(s.dir, 'missing.jpg'), sec: 0 },
+        { path: path.join(s.dir, 'f0.jpg'), sec: 35 }] }
+      const r = await s.shared.videoWanderRunNow()
+      assert.equal(r.ok, mode !== '未知')
+      assert.equal(s.delivered.length, 1)
+      assert.equal(s.prompts.length, 1)
+      assert.equal(s.prompts[0].imageParts.length, 1)
+      const { to, cq, text } = s.delivered[0]
+      assert.equal(to, ownerChat.chatKey)
+      assert.match(text, /街角的小猫/)
+      if (mode === '正常' || mode === '未知') assert.match(cq, /^\[CQ:image,file=.*\/01\.jpg\]$/)
+      else assert.equal(cq, undefined)
+    } finally { s.restore() }
+  })
+})
+
+test('主人按同聊天实际分享调整分区与作者，不能借其它轮次、群友或主动身份', async t => {
+  const clock = Date.now
+  let offset = 0
+  t.mock.method(Date, 'now', () => clock() + offset)
+  const video = { bvid: 'BV1GJ411x7h7', title: '测试视频甲', duration: 210, owner: { name: '小蓝', mid: 123 }, tname: '科学' }
+  const s = setup({ rankItems: [video], cfg: { excludeDays: 0 } })
+  const file = path.join(s.dir, 'prefs.json')
+  const pref = s.shared.chatPreferences = createChatPreferences(file, quiet)
+  const item = { ...video, owner: '小蓝', mid: '123' }
+  const turn = (chatKey = ownerChat.chatKey, replyToId, mentionedSelf = true, allowUpdate = true) => {
+    const isGroup = chatKey.startsWith('group:')
+    const event = { chatKey, isGroup, sender: { isMaster: true, qq: 10001 }, text: '这种视频以后少分享吧',
+      messageId: 99, replyToId, mentionedSelf, wake: { kind: isGroup ? 'at' : 'private' }, _scratch: {} }
+    pref.apply(event, () => '', allowUpdate)
+    return { ...createTurnContext(event), senderQq: 10001, isGroup }
+  }
+  const change = (ctx, topic = 'category', action = 'less') => {
+    s.over.turnCtx = ctx
+    return s.tools.watch_preference.execute({ topic, action })
+  }
+  try {
+    assert.equal(change(turn()).ok, false, '没有确认分享时不能猜')
+    assert.equal((await s.shared.videoWanderRunNow()).ok, true)
+    assert.equal(change(turn(ownerChat.chatKey, 1, true, false)).ok, false)
+    for (const patch of [{ awakeEpoch: 'free' }, { wakeKind: 'proactive' }, { isMaster: false }, { senderQq: 10002 },
+      { alarmId: 'alarm' }, { _finished: true }, { _effects: { closed: true } }])
+      assert.equal(change({ ...turn(), ...patch }).ok, false)
+    assert.equal(change(turn('group:20001')).ok, false)
+    assert.equal(change(turn()).ok, true)
+    assert.equal(pref.video(ownerChat.chatKey), undefined)
+    assert.equal(pref.videoAction(ownerChat.chatKey, item), 'less')
+    assert.equal(pref.videoAction(ownerChat.chatKey, { ...item, tname: '音乐' }), undefined)
+    s.cfg.preferenceWindowMin = 0
+    assert.equal(change(turn()).ok, false)
+    assert.equal(change(turn(ownerChat.chatKey, 1)).ok, true)
+    offset = 6 * 60000
+    s.cfg.preferenceWindowMin = 5
+    assert.equal(change(turn()).ok, false)
+    s.cfg.preferenceWindowMin = 7
+    assert.equal(change(turn(), 'owner', 'more').ok, true)
+    assert.equal(createChatPreferences(file, quiet).videoAction(ownerChat.chatKey, { ...item, owner: '改名后' }), 'more')
+    assert.equal(change(turn(), 'owner', 'off').ok, true)
+    assert.equal((await s.shared.videoWanderRunNow()).ok, false, '唯一候选已禁止')
+    assert.equal(change(turn(), 'owner', 'reset').ok, true)
+    assert.equal(pref.videoAction(ownerChat.chatKey, item), 'less')
+    pref.rememberVideo(ownerChat.chatKey, -4, { ...item, tname: '其他' })
+    assert.equal(change(turn()).ok, false, '多条分享须引用')
+    assert.equal(change(turn(ownerChat.chatKey, 1000)).ok, false)
+    assert.equal(change(turn(ownerChat.chatKey, 1), 'category', 'reset').ok, true)
+    assert.equal(pref.videoAction(ownerChat.chatKey, item), undefined)
+    const key = 'group:20001'
+    const proactive = createProactiveContext(() => '公开话题')
+    proactive.recordVideo({ ...item, channel: 'timer' }, item)
+    const ev = { chatKey: key, turnCtx: { chatKey: key }, isGroup: true, wake: { kind: 'proactive', reason: 'silence' }, hint: [] }
+    proactive.offer(ev, pref)(true)
+    const rec = { target: key, turnCtx: ev.turnCtx, text: item.title, messageId: 2 }
+    pref.noteSent(rec)
+    assert.equal(change(turn(key)).ok, false)
+    pref.noteSent({ ...rec, deliveryOutcome: 'acknowledged', text: '说起别的事' })
+    assert.equal(change(turn(key)).ok, false)
+    pref.noteSent({ ...rec, deliveryOutcome: 'acknowledged' })
+    assert.equal(change(turn(key, 2, false)).ok, false, '群里必须明确提及')
+    assert.equal(change(turn(key, 2), 'category', 'off').ok, true)
+    assert.equal(pref.videoAction(key, item), 'off')
+    assert.equal(pref.videoAction(ownerChat.chatKey, item), undefined)
+    proactive.recordVideo({ ...item, bvid: 'BV1aa411c7dd', channel: 'timer' }, item)
+    assert.equal(proactive.offer(ev, pref), undefined)
+    offset += 2 * 3600000
+    assert.equal(change(turn(key, 2)).ok, false, '显式引用也不能超过硬期限')
+  } finally { s.restore() }
+})
+
+test('经宿主工具链绑定本群已分享标题和主人请求，拒绝未读、混合插话并允许到期后恢复默认', async t => {
+  const clock = Date.now
+  let offset = 0
+  t.mock.method(Date, 'now', () => clock() + offset)
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false }, reply: {
+    enabled: true, groups: [GROUP_ID], quietEnabled: false, silenceEnabled: true, coldSilenceMs: 60000,
+    hourlyMax: 6, minGapMs: 60000 } } } })
+  t.after(() => h.dispose())
+  const { kernel, ctx } = h
+  const chat = 'group:' + GROUP_ID
+  const item = { bvid: 'BV1GJ411x7h7', title: '今天的观鸟日记', tname: '鸟类', owner: '观察员' }
+  kernel.pacing.stop()
+  kernel.state.get(chat).lastInboundAt = clock() - 120000
+  kernel.pacing.tickNow()
+  offset = 600000
+  kernel.shared.recordPublicVideo({ channel: 'timer', ...item }, { ...item, thought: '只在私聊看', subtitle: '未分享字幕' })
+  kernel.pacing.tickNow()
+  const first = await waitFor(() => ctx._prompts[0])
+  assert.match(first.content[0].text, /今天的观鸟日记/)
+  assert.doesNotMatch(first.content[0].text, /只在私聊看|未分享字幕|观察员/)
+  const session = { id: first.sessionId }
+  const emit = (type, data) => ctx.emit('session/event', session, { type, data })
+  const consume = req => emit('user/message', { source: { rpcId: req.requestId } })
+  const call = (name, args) => ctx.dispatchTool('mcp__qq__' + name, args, { agent: { session } })
+  const prefer = id => call('watch_preference', { topic: 'owner', action: 'less', request_id: String(id) })
+  emit('turn/start')
+  consume(first)
+  const sent = await call('send_message', { target: chat, text: '刚刷到「今天的观鸟日记」' })
+  assert.equal(sent.ok, true)
+  assert.equal((await prefer(1)).ok, false)
+  emit('turn/end')
+  await emitRaw(kernel, groupAtEvent({ text: '以后少分享这个作者的作品', messageId: 201, replyTo: sent.message_id }))
+  emit('turn/start')
+  assert.equal((await prefer(201)).ok, false)
+  consume(ctx._prompts.at(-1))
+  assert.equal((await prefer(202)).ok, false, '不能预选后来的消息')
+  const updated = await prefer(201)
+  assert.equal(updated.ok, true)
+  assert.doesNotMatch(JSON.stringify(updated), /只在私聊看|未分享字幕|观察员/)
+  assert.equal(kernel.shared.chatPreferences.videoAction(chat, item), 'less')
+  assert.equal((await call('watch_read', { content: '观鸟' })).ok, false)
+  await emitRaw(kernel, groupAtEvent({ text: '让我来改', messageId: 202, userId: MEMBER_QQ }))
+  assert.equal(ctx._prompts.at(-1).mode, 'steer')
+  consume(ctx._prompts.at(-1))
+  for (const id of [201, 202]) assert.equal((await prefer(id)).ok, false)
+  await emitRaw(kernel, groupAtEvent({ text: '那就恢复他的吧', messageId: 203 }))
+  consume(ctx._prompts.at(-1))
+  assert.equal((await prefer(203)).ok, false, '有成员插话也不可借回主人权限')
+  emit('turn/end')
+  offset += 3 * 3600000
+  await emitRaw(kernel, groupAtEvent({ text: '恢复默认视频分享', messageId: 204 }))
+  assert.equal(kernel.shared.chatPreferences.videoAction(chat, item), undefined)
+  await emitRaw(kernel, privateEvent({ text: '看过观鸟的视频吗？', messageId: 205 }))
+  const req = ctx._prompts.at(-1)
+  session.id = req.sessionId
+  emit('turn/start')
+  consume(req)
+  const result = await call('watch_read', { content: '观鸟' })
+  assert.equal(result.ok, true)
+  assert.equal(result.count, 0)
+  emit('turn/end')
+})
+
+test('视频设置按用途分组，面板按原单位热改，内容检索可单独关闭', async t => {
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } } } })
+  t.after(() => h.dispose())
+  const { kernel, ctx } = h
+  const rpc = kernel.handleAdminRpc
+  const fields = [
+    ['interestHalfLifeDays', '选片与兴趣', '天', 3, 7, 0],
+    ['explorePercent', '选片与兴趣', '%', 25, 100, 101],
+    ['preferenceWindowMin', '感想与分享', '分钟', 5, 0, 31],
+    ['contentReadMiB', '观看档案与检索', 'MiB', 8, 1, 17],
+    ['contentMaxResults', '观看档案与检索', '条', 3, 0, 7],
+  ]
+  const initial = (await rpc('schema')).controls
+  for (const [field, section, unit, value, saved, invalid] of fields) {
+    const key = 'video-wander.' + field
+    const def = initial.find(c => c.key === key)
+    assert.deepEqual([def.section, def.unit, def.value], [section, unit, value])
+    assert.equal((await rpc('set', { key, value: saved })).ok, true)
+    assert.equal((await rpc('set', { key, value: invalid })).ok, false)
+  }
+  const latest = (await rpc('schema')).controls
+  for (const [field, , , , saved] of fields) assert.equal(latest.find(c => c.key === 'video-wander.' + field).value, saved)
+  await emitRaw(kernel, privateEvent({ text: '之前哪条视频提过海浪？' }))
+  const req = ctx._prompts.at(-1), session = { id: req.sessionId }
+  ctx.emit('session/event', session, { type: 'turn/start' })
+  ctx.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: req.requestId } } })
+  const read = args => ctx.dispatchTool('mcp__qq__watch_read', args, { agent: { session } })
+  assert.match((await read({ content: '海浪' })).reason, /关闭/)
+  assert.equal((await read({ query: '海浪' })).ok, true)
+  assert.equal((await rpc('set', { key: 'video-wander.contentMaxResults', value: 1 })).ok, true)
+  assert.equal((await read({ content: '海浪' })).ok, true)
+  ctx.emit('session/event', session, { type: 'turn/end' })
+})
+
+test('只把自主观看明确想再看的作者和分区记为兴趣，随时间衰减且保留探索', async () => {
+  const video = { bvid: 'BV1GJ411x7h7', title: '测试视频甲', duration: 210, owner: { name: '小蓝' }, tname: '科学' }
+  const s = setup({ rankItems: [video], cfg: { excludeDays: 0, historyKeepDays: 7 },
+    turnCtx: { wakeKind: 'proactive', chatKey: ownerChat.chatKey },
+    onPrompt: ({ tools, exec }) => tools.report_watched.execute({ thought: '感想正文', interested: true }, exec) })
+  const state = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'video-wander-state.json'), 'utf8'))
+  try {
+    await s.shared.videoWanderRunNow()
+    assert.equal(state().interests.length, 0, '手动观看不写自主兴趣')
+    await s.tools.watch_video.execute({}, { agent: { session: { id: 'alone' } } })
+    await waitFor(() => !s.shared.watchRunning(), { label: '自主观看完成' })
+    const st = state()
+    assert.equal(st.interests.length, 1)
+    assert.doesNotMatch(JSON.stringify(st.interests), /BV1G|感想正文|测试视频|private:/)
+    const day = 86400000
+    const pick = (days, explore = false, action, cfg) => {
+      const values = [explore ? 0 : 0.75, 0.75]
+      const pool = [{ owner: '小蓝' }, { owner: '另一位' }]
+      return pickCandidate(pool, { cfg, interests: st.interests, at: st.interests[0].at + day * days,
+        random: () => values.shift(), actionOf: v => v === pool[0] ? action : undefined }).owner
+    }
+    assert.equal(pick(1), '小蓝')
+    assert.equal(pick(1, true), '另一位')
+    assert.equal(pick(1, false, 'less'), '另一位')
+    assert.equal(pick(1, false, 'off'), '另一位')
+    assert.equal(pick(4), '另一位')
+    assert.equal(pick(4, false, undefined, { interestHalfLifeDays: 14 }), '小蓝')
+    assert.equal(pick(1, true, undefined, { explorePercent: 0 }), '小蓝')
+    assert.equal(pick(1, false, undefined, { explorePercent: 100 }), '另一位')
+    assert.equal(pick(1, false, 'more', { explorePercent: 100 }), '小蓝', '探索不覆盖主人偏好')
+    retainInterests(st, 1, st.interests[0].at + 2 * day)
+    assert.deepEqual(st.interests, [])
+  } finally { s.restore() }
+})
+
+test('按感想或字幕搜短语默认只返回三段可见新摘录，保留期、关字幕、删除和磁盘预算即时生效', async () => {
+  const owner = { ...ownerChat, isMaster: true, wakeKind: 'private' }
+  const s = setup({ turnCtx: owner, cfg: { historyKeepDays: 4 } })
+  const { put, prune } = createWatchHistory({ dataDir: s.dir, dsh: s.bot.dsh, log: quiet })
+  const search = s.tools.watch_read.execute
+  try {
+    const ts = Date.now()
+    for (let i = 0; i < 6; i++) put({ id: 'v' + i, ts: ts - i * 86400000, title: '片段' + i, channel: 'self',
+      bvid: 'BV1GJ411x7h7', thought: i % 2 === 0 ? '蓝色海浪' : '', subtitle: { text: '涟漪'.repeat(2000) + '银色海浪' } })
+    const [r, busy] = await Promise.all([search({ content: '海浪' }), search({ content: '海浪' })])
+    assert.equal(busy.ok, false)
+    assert.equal(r.partial, true)
+    assert.deepEqual(r.items.map(row => row.title), ['片段0', '片段1', '片段2'])
+    assert.equal(r.items[0].field, '感想')
+    assert.equal(r.items[1].field, '字幕')
+    assert.match(r.items[1].excerpt, /银色海浪/)
+    assert.ok(r.items[1].excerpt.length < 80)
+    assert.deepEqual(r.images, [])
+    assert.equal((await search({ record_id: r.items[1].record_id, frames: '0' })).items[0].title, '片段1')
+    assert.equal((await search({ content: '海浪', message_id: '123' })).ok, false)
+    s.cfg.contentMaxResults = 1
+    assert.deepEqual((await search({ content: '海浪' })).items.map(item => item.title), ['片段0'])
+    s.cfg.contentMaxResults = 3
+    const cancelled = new AbortController()
+    const inFlight = search({ content: '蓝色' }, { signal: cancelled.signal })
+    cancelled.abort()
+    assert.equal((await inFlight).ok, false)
+    for (const patch of [{ chatKey: 'group:20002' }, { isMaster: false }, { senderQq: 20002 }, { awakeEpoch: 'free' },
+      { alarmId: 'alarm' }, { wakeKind: 'proactive' }, { subType: 'group' }]) {
+      s.over.turnCtx = { ...owner, ...patch }
+      assert.equal((await search({ content: '海浪' })).ok, false)
+    }
+    s.over.turnCtx = owner
+    s.shared.videoSubtitleSettings = () => ({ subtitle: false })
+    assert.equal((await search({ content: '银色' })).count, 0)
+    s.cfg.historyKeepDays = 1
+    assert.equal((await search({ content: '蓝色', days: '30' })).count, 1)
+    s.cfg.historyKeepDays = 4
+    assert.equal((await search({ content: '蓝色' })).count, 2)
+    prune(ts - 86400000)
+    assert.equal((await search({ content: '蓝色' })).count, 1)
+    s.cfg.contentReadMiB = 1
+    s.cfg.contentMaxResults = 999
+    for (let i = 0; i < 7; i++) put({ id: 'disk' + i, ts, thought: '累计' + 'x'.repeat(200000) })
+    const bounded = await search({ content: '累计' })
+    assert.equal(bounded.partial, true)
+    assert.equal(bounded.count, 5, '1 MiB 预算不能读完第六个文件')
+    s.cfg.contentReadMiB = 2
+    assert.equal((await search({ content: '累计' })).count, 6, '手改超范围也只返回 6 段')
+    put({ id: 'large', ts, thought: '巨大' + '字'.repeat(100000) })
+    const cut = await search({ content: '巨大' })
+    assert.equal(cut.count, 0)
+    assert.equal(cut.partial, true)
+    assert.equal(s.prompts.length + s.readBodies.length + s.delivered.length, 0)
+  } finally { s.restore() }
+})
 
 test('跑一次：挑视频 → 抽帧 → 交感想 → 发给主人私聊', async () => {
   const s = setup({ cfg: { autoEnabled: true, masterQq: '10001' } })
@@ -989,6 +1294,8 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
     assert.equal(st.framesPrunedAt, Date.now())
 
     const lateFrame = stale('BVlate', expiredAt, true)
+    st.interests = [{ owner: '作者', category: '分区', at: liveAt }]
+    fs.writeFileSync(path.join(s.dir, 'video-wander-state.json'), JSON.stringify(st))
     s.cfg.historyKeepDays = 1
     archiveFailures.delete('retry-session')
     s.shared.videoWanderReload()
@@ -999,6 +1306,7 @@ test('每日北京时间23:00清理超过3天的档案和帧；重载、观看�
     t.mock.timers.tick(1000)
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(fs.existsSync(lateFrame), false, '下一次23:00按新天数清理')
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dir, 'video-wander-state.json'), 'utf8')).interests, [])
     assert.ok(archivedSessions.includes('live-session'), '延长一天后已到期的原始会话归档')
     assert.ok(archivedSessions.includes('retry-session'), '上次归档失败的会话在下一次清理重试')
     assert.equal(archivedSessions.includes('busy-session'), false, '仍在运行的会话始终交给宿主保护')

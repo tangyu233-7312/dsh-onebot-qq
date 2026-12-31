@@ -6,7 +6,7 @@ const receipts = new AsyncLocalStorage()
 export function recordDelivery(rec, error) {
   const row = receipts.getStore()
   if (!row || rec.deferredTask) return
-  const type = rec.mode === 'media' ? 'media' : 'text'
+  const type = rec.mode === 'media' || rec.mode === 'face' ? rec.mode : 'text'
   if (rec.deliveryOutcome === 'acknowledged' && !error) row[type]++
   else {
     const outcome = error?.deliveryOutcome === 'partial' ? error.cause?.deliveryOutcome : error?.deliveryOutcome
@@ -17,8 +17,9 @@ export function recordDelivery(rec, error) {
 function describe(row) {
   const facts = []
   if (row.text) facts.push('文字已确认 ' + row.text + ' 条')
+  if (row.face) facts.push('原生表情消息已确认 ' + row.face + ' 条')
   if (row.media) facts.push('媒体已确认 ' + row.media + ' 条')
-  for (const [key, label] of [['textFailure', '文字'], ['mediaFailure', '媒体']]) {
+  for (const [key, label] of [['textFailure', '文字'], ['faceFailure', '原生表情消息'], ['mediaFailure', '媒体']]) {
     if (row[key]) facts.push(label + (row[key] === 'rejected' ? '被拒绝' : '投递未确认'))
   }
   if (row.stickerFailed && !row.mediaFailure) facts.push('附带表情未成功')
@@ -27,7 +28,7 @@ function describe(row) {
 }
 
 export async function withToolReceipt(run) {
-  const row = { text: 0, media: 0 }
+  const row = { text: 0, face: 0, media: 0 }
   try {
     const value = await receipts.run(row, run)
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value

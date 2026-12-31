@@ -314,10 +314,7 @@ export const CORE_CONTROLS = [
   // 单独的「提示词」页；这一页只留一句指路，别再放重复控件（两个入口改同一个键会互相打架）。
   {
     key: 'info.promptTextsPage', group: '主动接话', section: '提示词（已搬到独立页）', type: 'info',
-    text: '**提示词不在这页了**：私聊/群聊主动开口的正文、两个收尾句、开头契约、唤醒标记、时间、'
-      + '「我今天的经历」、「串门特权」、视频/图片/文件/转发的系统提示 —— 全部集中到左侧「提示词」页，'
-      + '每段都能改、都能一键恢复默认。\n'
-      + '这页只留「多久主动一次 / 冷场多久 / 拆条与表情概率」这类**行为参数**。',
+    text: '本页调整主动接话频率、冷场时间和拆条。主动开口文案在「人格 → 提示词」修改。群聊和私聊的表情包提醒在「能力 → 表情包」调整。',
   },
   {
     key: 'pacing.reply.style.splitEnabled', group: '主动接话', type: 'bool', label: '拆条（先短反应再补正话）', default: true,
@@ -329,9 +326,15 @@ export const CORE_CONTROLS = [
     hint: '每次回话拆条的概率；太短的话不拆（见「高级」里的最小长度）。',
   },
   {
-    key: 'pacing.reply.style.stickerProbability', group: '主动接话', type: 'int', label: '表情包概率', unit: '%',
+    key: 'pacing.reply.style.stickerEnabled', group: '表情包', section: '发送与轮换', type: 'bool', label: '允许提醒发表情包', default: true,
+    parentKey: 'stickers.enabled',
+    hint: '同时控制群聊和私聊的提醒。关闭后模型仍可主动挑图。禁止发图请关闭表情包发送或调整对应群的权限。',
+  },
+  {
+    key: 'pacing.reply.style.stickerProbability', group: '表情包', section: '群聊提醒', type: 'int', label: '群聊表情包提醒概率', unit: '%',
+    parentKey: ['stickers.enabled', 'pacing.reply.style.stickerEnabled'],
     scale: 0.01, min: 0, max: 100, step: 5, default: REPLY_DEFAULTS.style.stickerProbability,
-    hint: '每轮回话有多大机会被提醒“可以配一张表情”；它也可以不发。',
+    hint: '群聊符合语境和冷却条件时提示配图的概率。0 关闭群聊提醒。',
   },
 
   // ── 主动接话·高级（控制台折叠在「高级」按钮里，一般不用动）─────
@@ -360,10 +363,6 @@ export const CORE_CONTROLS = [
     min: 2, max: 4, step: 1, default: 2,
     hint: '一段回复最多拆成几条发（2~4）。只在句末标点/换行处拆，绝不把一句话拦腰砍；\n句数不够就按实际句数发。'
       + '配「拆条概率」用：概率决定拆不拆、这里决定最多拆几条。',
-  },
-  {
-    key: 'pacing.reply.style.stickerEnabled', group: '主动接话', advanced: true, type: 'bool', label: '回话时允许提醒发表情', default: true,
-    hint: '关掉后主动回话不掷骰提醒发图（表情包子插件自己的总开关在「表情包」页）。',
   },
   // 9 项语境权重：只影响主动接话的“挑时机”，一般只调语境敏感度就够
   { key: 'pacing.reply.weights.intercept', group: '主动接话', advanced: true, type: 'float', label: '语境分：基础分（截距）', min: -5, max: 5, step: 0.05, default: REPLY_DEFAULTS.weights.intercept, hint: '所有加分项都从这一分开始；数越负整体越安静。' },

@@ -16,7 +16,7 @@ export const publicKeys = keys({
     privateMaxPerDay privateMinGapMs quietEnabled quietStart quietEnd topicWindowMs topicMinMsgs`,
   'pacing.reply.style': 'splitEnabled splitProbability stickerProbability splitMinLen splitDelayMs splitMaxParts',
   'pacing.reply.weights': 'intercept mentionBot atOther hasQuestion placeholderOnly selfRatio recentCount logSecondsSinceBot pendingCount',
-  'gate-wake': 'groupFollowUpMs followUpDebounceMs keywordCooldownMs callAck pokeBack',
+  'gate-wake': 'groupFollowUpMs followUpDebounceMs keywordCooldownMs callAck callAckMs pokeBack pokeCooldownMs lineHistorySize',
   'anti-repeat': 'repeatLimit windowMin cooldownMin silent',
   'tone-guard': 'timeoutMs maxTokens contextCount minConfidence strikeLimit windowMin attackMin spamStreakLimit spamMuteMin spamSilent',
   'private-friend-gate': 'cacheMin',
@@ -33,14 +33,16 @@ export const publicKeys = keys({
     planReviewDays graceDays halfLifeDays forgetThreshold weightRelevance weightFresh weightImportance`,
   'video-wander': `everyMinutes maxPerDay chatCooldownMin chatMaxPerDay masterMaxPerDay thoughtMaxChars researchMaxCalls
     candidatesLimit maxPickTries excludeDays frames framesLong framesSplitMin maxSide maxMinutes sidecarTimeoutSec
-    reportGraceSec turnTimeoutMinutes retryMinutes quietEnabled quietStart quietEnd sendLink sendTitle`,
+    reportGraceSec turnTimeoutMinutes retryMinutes quietEnabled quietStart quietEnd sendLink sendTitle
+    interestHalfLifeDays explorePercent`,
   voice: 'ttsMaxChars ttsPerTurn singPitchGuard singMaxSeconds singCooldownMin singPerTurn',
   'group-welcome': 'mode atNewcomer delayMs cooldownMs imageChance modelFallback modelFallbackMs modelMinGapMs',
   imagegen: `primaryTimeoutMs downloadTimeoutMs fallback1TimeoutMs fallback2TimeoutMs localDenoise cooldownMs
-    ackCooldownMs timeoutMs promptOptimizeTimeoutMs drawRefTtlMin drawMaxPromptChars avatarCacheHours`,
+    ackCooldownMs timeoutMs promptOptimizeTimeoutMs drawRefTtlMin drawMaxPromptChars avatarCacheHours
+    reviewMaxSide reviewTimeoutSec reviewMaxChars reviewMaxTokens`,
   qzone: 'nudgeHour nudgeMinute nudgeMinute2 dailyLimit maxChars maxImages materialMaxChars materialMsgsPerChat materialDays feedDays recentDays',
   'link-parser': 'maxBytes continueWhenAddressed modelTextThreshold extras extrasDanmaku',
-  stickers: 'skipGif contextualOffers offerCooldownMs maxPerTurn',
+  stickers: 'skipGif contextualOffers offerCooldownMs privateOfferPercent privateOfferCooldownMs maxPerTurn',
   alarms: 'mentionRequester minDelaySeconds maxDelayDays maxPerChat maxTotal overdueGraceMinutes pollSeconds wakeWaitSeconds maxConcurrentWake maxChainDepth',
   'free-time': 'idleWakeLimit stickerPerMinute ttsPerMinute imagePerHour imagePerDay videoPerHour videoPerDay singPerHour singPerDay qzonePerDay',
   'self-view': 'lookbackHours maxGroups maxLines',
@@ -50,7 +52,7 @@ export const publicKeys = keys({
 export const localKeys = keys({
   'file-transfer': 'keepDays',
   'media-context': 'cacheHours cacheCleanupTime cacheMaxMb',
-  'video-wander': 'historyKeepDays',
+  'video-wander': 'historyKeepDays contentReadMiB',
   voice: 'ttsPitch ttsAtempo singPitch libraryMaxMB',
   imagegen: 'drawSize',
   stickers: 'max',

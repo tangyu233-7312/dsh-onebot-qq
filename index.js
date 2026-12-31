@@ -505,6 +505,10 @@ export async function apply(ctx, bundleConfig = {}) {
       if (ev.stopped) return { ok: false, reason: ev.stopReason || '当前消息门禁已拦截' }
     }
     if (!bound() || job?.signal.aborted) return { ok: false, reason: '原会话或任务已失效' }
+    if (job?.reviewUntil && (Date.now() >= job.reviewUntil || pacing.pause.paused(to)
+      || runtime.pluginConfig?.imagegen?.reviewEnabled === false || !allowedInGroup(to, 'image') || !promptText('imagegen.review').trim())) {
+      return { ok: false, reason: '成品点评已过期、暂停或关闭' }
+    }
     return { ok: true }
   }
   // 首次装配和热更新都从最新的实例配置取值。
@@ -547,6 +551,7 @@ export async function apply(ctx, bundleConfig = {}) {
     },
     onAfterSend: (rec) => {
       recordDelivery(rec)
+      try { preferences.noteSent(rec) } catch { log.warn('视频分享来源未记录，本次投递不受影响') }
       proactiveContext.invalidate(rec.target)
       const turn = rec.turnCtx
       if (turn?.chatKey === rec.target && !turn._submissionFailed) replyTrace.mark(turn._traceIds, 'sent', 'sent')
@@ -716,13 +721,14 @@ export async function apply(ctx, bundleConfig = {}) {
       + 'target 用会话开头提示里的 [QQ会话 <target>] 原样传入（**只有主人的私聊**例外：可以填别的群 group:<群号> 去串门）；'
       + '引用默认不用你管（内核按回复期间群里插话数自动决定）；'
       + '只在想引用更早的另一条时才传 reply_to（传 0 = 明确不要挂）；内容会被网关强制脱敏并限长。'
-      + '提示里出现 `[表情:…]` 时，给本工具加 sticker 参数就能顺手带一张表情包（比单独调 send_sticker 省一步）。',
+      + '原生小表情用 face。配一张表情包用 sticker，只回表情包用 send_sticker。均按语境自选。',
     parameters: {
       target: { type: 'string', required: true, description: '会话目标，形如 group:123456 或 private:123456' },
       text: { type: 'string', required: true, description: '要发送的纯文本内容' },
       reply_to: { type: 'integer', description: '要引用回复的消息 ID（可选，传 0 明确不挂）' },
       final: { type: 'boolean', description: '普通私聊每次都填。分条发时，末条之前都填 false。最后一条且无需再行动才填 true。其他场景省略。' },
-      sticker: { type: 'string', description: '顺手带一张表情包：心情/关键词（「无语」「夸人」）或 `#12` 点名；只有提示里出现 [表情:…] 时才传，不传 = 不发' },
+      sticker: { type: 'string', description: '可附一张表情包，给心情、关键词或 #编号' },
+      face: { type: 'string', description: 'QQ 小表情名，如白眼、捂脸、偷笑、鼓掌。默认句末，文中用 {face} 定位，单发表情填 text=""。' },
     },
     async execute(args = {}, exec) {
       const turnCtx = resolveCurrentTurn()
@@ -730,7 +736,14 @@ export async function apply(ctx, bundleConfig = {}) {
       // 串门（主人私聊发到别的群）：本轮消息 ID 属于原会话，跨会话拿来挂引用只会引错/无效
       const crossChat = Boolean(turnCtx?.chatKey && String(args.target) !== String(turnCtx.chatKey))
       const r = await deliver(args.target, args.text, {
-        replyTo: args.reply_to ?? (turnCtx.awakeEpoch && !crossChat ? turnCtx.awakeReplyTo : undefined),
+        face: args.face,
+        allowFace: target => !turnCtx.alarmId && !turnCtx._finished && !turnCtx._effects?.closed
+          && kernel.shared.canSendFace?.(target) === true,
+        onFaceSending: turnCtx.awakeEpoch ? () => {
+          const budget = kernel.shared.freeTime.claim(turnCtx, 'sticker')
+          if (!budget.ok) throw new Error(budget.reason + '，原生表情消息未发送')
+        } : undefined,
+        replyTo: crossChat ? undefined : args.reply_to ?? (turnCtx.awakeEpoch ? turnCtx.awakeReplyTo : undefined),
         turnCtx,
         // 只有模型显式调 send_message 的回复才由内核自动挂引用（锚已绑定当前 DSH 回合）
         autoQuote: !crossChat && !turnCtx.awakeEpoch,
@@ -744,10 +757,10 @@ export async function apply(ctx, bundleConfig = {}) {
         const sendSticker = kernel.shared?.stickerSend
         if (typeof sendSticker !== 'function') out.sticker = { ok: false, reason: '表情包插件未启用（sticker 参数被忽略）' }
         else {
-          try { out.sticker = await sendSticker({ target: r.target, query: wantSticker, turnCtx }) }
+          try { out.sticker = await sendSticker({ target: r.target, query: wantSticker, turnCtx, signal: exec?.signal }) }
           catch (e) { out.sticker = { ok: false, reason: e.message } }
         }
-      } else if (allowedInGroup(r.target, 'sticker') && turnCtx?.stickerOffer && turnCtx.stickerOffer.remind !== false && !(Number(turnCtx.stickersSent) > 0) && !(Number(turnCtx.stickerNudged) >= 2)) {
+      } else if (r.mode !== 'face' && allowedInGroup(r.target, 'sticker') && turnCtx?.stickerOffer && turnCtx.stickerOffer.remind !== false && !(Number(turnCtx.stickersSent) > 0) && !(Number(turnCtx.stickerNudged) >= 2)) {
         // 本轮掷骰命中过「可以发一张」但还没发 → 在工具返回里轻推一次（模型一定会读到工具结果）
         turnCtx.stickerNudged = (Number(turnCtx.stickerNudged) || 0) + 1
         const tag = String(turnCtx.stickerOffer.tag || '').trim()
@@ -913,6 +926,7 @@ export async function apply(ctx, bundleConfig = {}) {
       return deliver.media(target, cqBody, caption, { ...opts, turnCtx: turn })
     },
     currentTurn: () => resolveCurrentTurn(),
+    validateDeferredDelivery,
     /** 仅调度插件调用；版本/会话由闹钟账本核对，不接受模型任意target。 */
     wakeAlarm: alarm => runAlarmTurn(alarm),
   }
@@ -1109,7 +1123,9 @@ export async function apply(ctx, bundleConfig = {}) {
 
   pipeline.use('before-turn', ev => {
     if (ev.stopped || !ev.wake) return
-    if (ev.wake.kind !== 'proactive' || !ev.isGroup || allowedInGroup(ev.chatKey, 'experience')) preferences.apply(ev, promptText)
+    if (ev.wake.kind !== 'proactive' || !ev.isGroup || allowedInGroup(ev.chatKey, 'experience')) {
+      preferences.apply(ev, promptText, runtime.plugins?.commands !== false && runtime.pluginConfig?.commands?.enabled !== false)
+    }
     const hint = webLookupHint(ev.rawText || ev.text || '')
     if (hint) ev.hint.push(hint)
   }, { order: 25, pluginId: 'kernel:web-lookup' })
@@ -1126,6 +1142,7 @@ export async function apply(ctx, bundleConfig = {}) {
   }
   kernel.workCounts = () => ({
     ...turns.workCounts(), processing: Number(handling > 0 || Boolean(kernel.shared.watchRunning?.()
+      || kernel.shared.chatTasks?.draw?.reviewing?.()
       || kernel.shared.qzoneDesk?.running?.() || kernel.shared.longMemory?.running?.())),
     batches: pacing.pendingBatches() + conversation.pendingBatches(),
   })
@@ -1216,7 +1233,7 @@ export async function apply(ctx, bundleConfig = {}) {
         if (turnCtx.alarmId && !kernel.shared.alarms?.valid(turnCtx.alarmId, turnCtx.alarmVersion, ev.chatKey)) {
           throw Object.assign(new Error('闹钟已取消或修改，未提交本次唤醒'), { code: 'alarm_cancelled' })
         }
-        const finishOffer = ev.isGroup && preferences.video(ev.chatKey) !== 'off' && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev) : null
+        const finishOffer = ev.isGroup && preferences.video(ev.chatKey) !== 'off' && allowedInGroup(ev.chatKey, 'experience') ? proactiveContext.offer(ev, preferences) : null
         try {
           if (proactiveContext.duplicate(ev, turnCtx)) {
             finishOffer?.(false)
@@ -1286,6 +1303,7 @@ export async function apply(ctx, bundleConfig = {}) {
   const submitBatch = trackWork(batches.submit)
   kernel.shared.cancelPendingReplies = (chat, { reset = false } = {}) => {
     if (reset) {
+      kernel.shared.chatTasks?.draw?.cancelReviews?.(chat)
       kernel.shared.longMemory?.clearContext(chat)
       for (const key of chat == null ? state.keys() : [chat]) {
         const scratch = state.get(key)._scratch
@@ -1588,6 +1606,10 @@ export async function apply(ctx, bundleConfig = {}) {
       replaceInPlace(entry.cfg, nextCfg)
     }
     mediaCache.scheduleCleanup()
+    if (runtime.plugins?.imagegen === false || runtime.pluginConfig?.imagegen?.enabled === false
+      || runtime.pluginConfig?.imagegen?.reviewEnabled === false || !promptText('imagegen.review').trim()) {
+      kernel.shared.chatTasks?.draw?.cancelReviews?.()
+    }
     kernel.shared.videoWanderReload?.()
     refreshKeywordTable()
     refreshPluginDefs()

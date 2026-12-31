@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { STAGES, createTurnContext, isMasterPrivate } from '../contracts.js'
 import { DeliveryError, isConfirmedMessageId } from './onebot-adapter.js'
+import { faceMessage, nativeFaceId } from './qq-faces.js'
 import {
   escapeCq, extractAtMarkers, sanitizeSensitive, toWellFormedText, splitLongText, clipChars,
 } from './format.js'
@@ -321,12 +322,20 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     if (!m) throw new Error(`target 格式错误: "${target}"，应为 group:<群号> 或 private:<QQ号>`)
     const to = `${m[1]}:${m[2]}`
     const raw = toWellFormedText(text ?? '')
-    if (!raw.trim()) throw new Error('text 不能为空')
+    const face = nativeFaceId(opts.face)
+    if (face && (!opts.fromTool || !opts.allowFace?.(to))) throw new Error('本聊天不允许发送原生表情，未发送')
+    if (!raw.trim() && !face) throw new Error('text 不能为空')
+    if (opts.fromTool && (/\[(?:CQ:face\b|QQ表情[:：\]])/iu.test(raw)
+      || (raw.includes('{face}') && (!face || raw.indexOf('{face}') !== raw.lastIndexOf('{face}'))))) {
+      throw new Error('请用 face 参数发一个原生表情，不要手写表情代码。未发送。')
+    }
     // ① 先抽 @ 标记，再脱敏（顺序理由见函数头注释）
     const atMarkers = extractAtMarkers(raw)
     // ② 脱敏：命中即清除该字段后照发；唯一豁免是主人私聊（脱敏豁免）
     const exempt = isMasterPrivate(to, adminQq)
-    const safe = sanitizeSensitive(atMarkers.text, { exempt })
+    // 先移除位置标志再做整句脱敏，避免标志把敏感串切成两半。文字有变化时退回句末。
+    const position = face ? atMarkers.text.indexOf('{face}') : -1
+    const safe = sanitizeSensitive(position < 0 ? atMarkers.text : atMarkers.text.replace('{face}', ''), { exempt })
     const ats = (Array.isArray(opts.ats) ? opts.ats : []).map(Number).filter((q) => Number.isInteger(q) && q > 0)
     ats.push(...atMarkers.qq)
     if (atMarkers.names.length) {
@@ -348,7 +357,7 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
       ats: [...new Set(ats)],
       replyTo: opts.replyTo == null || !Number.isInteger(rawRt) || rawRt === 0 ? null : rawRt,
       noReply: opts.replyTo !== undefined && opts.replyTo !== null && rawRt === 0,
-      mode: 'plain',
+      mode: face ? 'face' : 'plain',
       turnCtx: opts.turnCtx ?? null,
       // 只有"模型通过 send_message 工具发的回复"才允许内核自动挂引用。
       // 命令 / 答应声 / 冷却 / 生图失败提示等出站没有自己的回合上下文，挂引用只会引错人。
@@ -371,8 +380,8 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     const forwardLimit = Number(lf.threshold) > 0 ? Number(lf.threshold) : replyMaxLength
     // @/引用是挂在单条消息上的语义，卡片承载不了 —— 有 @ 或引用时保持普通发送（长文场景基本也用不到）
     // out.noForward：主动接话轮等场景要求"不套卡片"（群友随口接一句不该甩一张卡片）
-    const wantForward = out.mode === 'forward'
-      || (lf.enabled !== false && out.text.length > forwardLimit && !out.ats.length && out.replyTo == null && out.noForward !== true)
+    const wantForward = !face && (out.mode === 'forward'
+      || (lf.enabled !== false && out.text.length > forwardLimit && !out.ats.length && out.replyTo == null && out.noForward !== true))
     if (!wantForward && out.text.length > replyMaxLength) {
       throw new Error(`内容 ${out.text.length} 字超过上限 ${replyMaxLength} 字，请精简后再发`)
     }
@@ -381,17 +390,31 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
     let messageIds
     let partsRecorded = false
     let mode = out.replyTo != null ? 'reply' : (out.ats.length ? 'at' : 'plain')
-    if (!wantForward) {
+    if (face) {
+      if (out.bubbles) throw new Error('一条原生表情消息不能拆条，未发送')
+      mode = 'face'
+      const at = position >= 0 && !safe.hits.length && out.text === safe.text ? position : out.text.length
+      const message = faceMessage(out, face, at)
+      wire = message.wire
+      out.text = message.text
+    } else if (!wantForward) {
       wire = (out.replyTo != null ? `[CQ:reply,id=${out.replyTo}] ` : '')
         + (out.ats.length ? out.ats.map((q) => `[CQ:at,qq=${q}]`).join(' ') + ' ' : '')
         + escapeCq(out.text)
     }
     const sending = { target: to, text: out.text, ats: out.ats, replyTo: out.replyTo,
       mode: wantForward ? 'forward' : mode, hits: safe.hits, wire, turnCtx: out.turnCtx,
+      ...(face ? { groupCapability: 'sticker' } : {}),
       conversationReply: out.conversationReply, ...(out.deferredTask ? { deferredTask: true } : {}) }
     // 前置占用失败属于本地拒绝，必须留在网络发送catch之外。卡片及其降级段共享一次占用。
     opts.signal?.throwIfAborted()
     if (onBeforeSend) await onBeforeSend(sending)
+    if (face) {
+      // 引用、昵称解析或装饰钩子异步等待期间，会话可能结束，也可能更改分群权限。
+      opts.signal?.throwIfAborted()
+      if (!opts.allowFace(to)) throw new Error('当前无法发送原生表情，未发送')
+      opts.onFaceSending?.()
+    }
     try {
       if (wantForward) {
         ({ messageId, messageIds, mode, partsRecorded = false } = await sendLongAsForward({
@@ -403,7 +426,7 @@ export function createDeliver({ onebot, log = console, adminQq = null, longForwa
             if (onAfterSend) await onAfterSend(rec)
           },
         }))
-      } else messageId = await confirmedSend(() => onebot.sendMessage(to, wire), 'send_message')
+      } else messageId = await confirmedSend(() => onebot.sendMessage(to, wire, face ? { retries: 0 } : undefined), 'send_message')
     } catch (error) {
       await notifySendFailed(sending, error)
       throw error

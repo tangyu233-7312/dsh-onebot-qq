@@ -102,7 +102,7 @@ export function buildPluginCfg(plugin, runtime, dataDir, log) {
     } else if (id === 'stickers') {
       if (Number(style.stickerProbability) >= 0) cfg.offerPercent = Math.round(Number(style.stickerProbability) * 100)
       // 权威开关在顶层 pacing.reply.style.stickerEnabled：关掉 = 不再提醒模型发表情
-      if (style.stickerEnabled === false) cfg.offerPercent = 0
+      if (style.stickerEnabled === false) cfg.offerPercent = cfg.privateOfferPercent = 0
     }
   }
   return cfg

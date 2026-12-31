@@ -294,6 +294,61 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		function Addresses({ control, run, call, busy, fieldError }) {
+			const [scope, setScope] = react.useState('private')
+			const [group, setGroup] = react.useState('')
+			const [qq, setQq] = react.useState('')
+			const [name, setName] = react.useState('')
+			const previous = String(control.value ?? '')
+			const rows = previous.split(/\r?\n/).filter(line => line.trim())
+			const inGroup = scope === 'group'
+			const valid = value => /^[1-9]\d{3,11}$/.test(value)
+			const target = (inGroup ? 'group:' + group : 'private') + ' ' + qq + ' '
+			const index = rows.findIndex(line => line.startsWith(target))
+			const disabled = busy || !valid(qq) || (inGroup && !valid(group)) || !name.trim() || [...name.trim()].length > 24
+			const save = async (next, label) => {
+				if (await run(label, () => call('set', { key: control.key, previous, value: next.join('\n') }), control)) {
+					setName(''); setQq('')
+				}
+			}
+			const submit = event => {
+				event.preventDefault()
+				if (disabled) return
+				const next = rows.slice()
+				next[index < 0 ? rows.length : index] = target + name.trim()
+				return save(next, '已保存称呼')
+			}
+			const input = (label, value, set, number) => h('input', { key: label, 'aria-label': label,
+				placeholder: label, disabled: busy, value, inputMode: number ? 'numeric' : 'text',
+				style: { ...S.input, flex: '1 1 106px', minWidth: 0 }, onChange: e => set(e.target.value) })
+			return h('div', { 'data-setting': control.key }, [
+				h('div', { key: 'hint', style: S.msg }, '同一个人在私聊和不同群里可以有不同称呼。最多 24 字，只作说话参考，不改群名片或权限。'),
+				h('form', { key: 'edit', onSubmit: submit, style: { ...S.row, flexWrap: 'wrap' } }, [
+					h('select', { key: 'scope', 'aria-label': '称呼范围', value: scope, disabled: busy, style: S.input,
+						onChange: e => { setScope(e.target.value); setName(''); setQq('') } }, [
+						h('option', { key: 'p', value: 'private' }, '私聊'), h('option', { key: 'g', value: 'group' }, '指定群'),
+					]),
+					inGroup && input('称呼所在群号', group, setGroup, true),
+					input('对方 QQ 号', qq, setQq, true), input('常用称呼', name, setName, false),
+					h('button', { key: 'save', type: 'submit', disabled, style: S.btn }, index < 0 ? '添加称呼' : '更新称呼'),
+				]),
+				fieldError?.key === control.key && h('div', { key: 'err', role: 'alert', style: S.msg }, fieldError.text),
+				...rows.map((line, i) => {
+					const [key, user, ...parts] = line.split(' ')
+					const label = parts.join(' ')
+					const gid = key.startsWith('group:') ? key.slice(6) : ''
+					const where = (gid ? '群 ' + gid : '私聊') + ' · ' + user
+					return h('div', { style: S.row, key: 'addr:' + i }, [
+						h('span', { key: 'who', style: { ...S.msg, flex: 1, overflowWrap: 'anywhere' } }, where + '  ' + label),
+						h('button', { key: 'edit', type: 'button', 'aria-label': '编辑称呼 ' + where, disabled: busy, style: S.btn,
+							onClick: () => { setScope(gid ? 'group' : 'private'); setGroup(gid); setQq(user); setName(label) } }, '编辑'),
+						h('button', { key: 'remove', type: 'button', 'aria-label': '移除称呼 ' + where, disabled: busy, style: S.btn,
+							onClick: () => save(rows.filter((_, j) => i !== j), '已移除称呼') }, '移除'),
+					])
+				}),
+			])
+		}
+
 		function disabledParent(c, schema) {
 			if (!c.parentKey) return
 			const parents = Array.isArray(c.parentKey) ? c.parentKey : [c.parentKey]
@@ -324,6 +379,7 @@ window.__ModuleLoader__.load({
 			}
 			// 群唤醒词：老款「填空 + 添加」交互（存储仍是 config 的文本行格式；不用多行文本框）
 			if (c.key === 'gate-wake.keywords') return h(WakeWordsEditor, { key: c.key, ...api })
+			if (c.key === 'persona-voice.addresses') return h(Addresses, { key: c.key, control: c, ...api })
 			// 悬停解释（2026-10-11）：标题旁一个 ⓘ，悬停时由浏览器弹原生提示。
 			// ⚠️ 2026-11-12：**整行**也挂 title 会让提示框出现在鼠标位置（把开关/输入框整个盖住，看着像"白板"），
 			//    原生提示是系统配色、在这个深色面板里就是一块白底 —— 所以只在 ⓘ 上挂。改之前先想清楚这两点。
@@ -566,6 +622,8 @@ window.__ModuleLoader__.load({
 			// 侧车登录和视频附加内容由多个插件共用，不能随链接解析开关隐藏。
 			const hidden = new Set(controls.filter(c => group !== '侧车运维' && c.field !== 'enabled' && inactive.has(c.plugin)))
 			const { plain, sections } = groupControls(showDisabled ? controls : controls.filter(c => !hidden.has(c)))
+			// 核心提醒开关与图库插件共用一节，先显示控制整个插件的总开关。
+			if (group === '表情包') sections.get('发送与轮换')?.sort((a, b) => Number(b.key === 'stickers.enabled') - Number(a.key === 'stickers.enabled'))
 			if (hasVersions && !sections.has('人设版本')) sections.set('人设版本', [])
 			const rank = name => hasVersions && name === '人设版本' ? -1 : Number(sections.get(name).every(c => c.advanced))
 			const names = [...sections.keys()].sort((a, b) => rank(a) - rank(b))
@@ -639,11 +697,28 @@ window.__ModuleLoader__.load({
 		}
 
 		/** 单个功能分组页（消息设置 / 回话 / 生图 / 表情包 / 链接解析…） */
+		function StickerUsage({ usage }) {
+			if (!usage) return null
+			const columns = ['机会', '已提示', '尝试挑图', '已发送']
+			const cell = { textAlign: 'right', padding: '5px 3px', borderBottom: line }
+			return h('section', { 'aria-label': '表情包使用情况' }, [
+				h('strong', { key: 'title', style: S.label }, '表情包使用情况'),
+				h('table', { key: 'counts', style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, [
+					h('thead', { key: 'head' }, h('tr', null, ['聊天', ...columns].map(label => h('th', { key: label, style: cell }, label)))),
+					h('tbody', { key: 'body' }, [['private', '私聊'], ['group', '群聊']].map(([key, label]) =>
+						h('tr', { key }, [h('th', { key: 'kind', style: cell }, label), ...['opportunities', 'offered', 'selected', 'sent'].map(field =>
+							h('td', { key: field, style: cell }, String(usage[key]?.[field] ?? 0)))]))),
+				]),
+				h('div', { key: 'note', style: S.msg }, '本次启动以来的次数。机会按语境、冷却和图库筛选，提示不代表模型已读。主动挑图也计入尝试，发送按确认回执统计。'),
+			])
+		}
+
 		function GroupTab(props) {
 			const { group, ...api } = props
 			const acts = actsForPage(props.schema, group)
 			return h('div', null, [
 				group === '工具使用' && h(ToolPolicyGuide, { key: 'tools', ...api }),
+				group === '表情包' && h(StickerUsage, { key: 'usage', usage: api.status?.stickerUsage }),
 				GROUP_NOTES[group] ? h('details', { key: 'note', style: S.msg }, [h('summary', { key: 'title' }, '设置说明'), GROUP_NOTES[group].replace(/\*\*/g, '')]) : null,
 				group === '运维' && h(OneBotStatus, { ...api, key: 'connection' }),
 				group === '自由时间' ? h(FreeTimePanel, { key: 'activity', ...api }) : null,
@@ -2717,13 +2792,14 @@ window.__ModuleLoader__.load({
 		        onOk: () => act('整理记忆', { op: 'organize', confirm: true, force: true }, refreshAll) }) }, '立即整理'),
 		      h('button', { key: 't', style: S.btn, disabled: busy2, onClick: () => act('测试接口', { op: 'testLlm' }) }, '测试整理接口'),
 		      h('button', { key: 'rf', style: S.btn, disabled: busy2, title: '刷新记忆', 'aria-label': '刷新记忆', onClick: refreshAll }, icon('RefreshCw')),
-		      h('button', { key: 'cfg', style: S.btn, onClick: () => setCfgOpen(!cfgOpen) }, (cfgOpen ? '▾ 收起配置' : '▸ 存储范围与整理模型')),
+		      h('button', { key: 'cfg', style: S.btn, onClick: () => setCfgOpen(!cfgOpen) }, (cfgOpen ? '▾ 收起记忆设置' : '▸ 记忆设置')),
 		    ]),
 		    local && h('div', { style: S.msg, key: 'm' }, local),
 		  ])
 
 		  // ── 配置区（直接复用外层的 ctrlRow，保存走统一的 set 接口）──
 		  const cfgApi = {
+		    schema,
 		    busy: busy2 || props.busy,
 		    fieldError: props.fieldError,
 		    setFieldError: props.setFieldError,
@@ -2745,7 +2821,7 @@ window.__ModuleLoader__.load({
 		    const { plain, sections } = groupControls(controls)
 		    if (plain.length) sections.set('', plain)
 		    return h('div', { key: 'cfg' }, [...sections].map(([name, rows]) => h(Fold, {
-		      key: 's' + name, busy: cfgApi.busy, title: name || '设置', defaultOpen: ['存储范围', '整理模型'].includes(name),
+		      key: 's' + name, busy: cfgApi.busy, title: name || '设置', defaultOpen: props.destination ? props.destination.section === name : ['存储范围', '整理模型'].includes(name),
 		      children: () => rows.map(c => ctrlRow(c, cfgApi)),
 		    })))
 		  })()

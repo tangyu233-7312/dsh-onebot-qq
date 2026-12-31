@@ -27,6 +27,7 @@
  */
 
 import { scratchOf } from '../../contracts.js'
+import { pickFreshLine } from '../../platform/line-choice.js'
 import { parseGroupMap, toNumList } from '../../kernel/group-behavior.js'
 import { loadQuotedMessage } from '../../kernel/quoted-message.js'
 
@@ -113,6 +114,10 @@ const configSchema = {
     type: 'int', default: 3000, min: 0, unit: '毫秒', group: '唤醒', label: '回戳冷却',
     hint: '同一聊天中，同一个人在冷却内重复戳机器人时，不重复回戳和回话。0 不限制。',
   },
+  lineHistorySize: {
+    type: 'int', default: 3, min: 0, max: 12, unit: '句', group: '唤醒', label: '呼名和回戳避开最近几句',
+    hint: '同一聊天内，纯呼名和回戳各记各的。句子用完先复用最早的一句。0 完全随机，不改变冷却时间。',
+  },
 }
 
 /** 是否"只喊了名字"：剥掉关键词后只剩空白/标点/符号(含 emoji)/语气词 → true */
@@ -189,15 +194,17 @@ function inCooldown(scratch, key, ms) {
   return false
 }
 
-/** 从 bot.linesPool（persona-voice 挂的）取一句；拿不到用内置兜底 */
-function pickLine(bot, pool, fallback) {
+/** 同一聊天内不同人共用轮换，回戳与纯呼名各自独立。 */
+function pickLine(bot, scratch, pool, fallback) {
+  const limit = Math.max(0, Math.min(configSchema.lineHistorySize.max, Math.trunc(effective(bot, 'lineHistorySize')) || 0))
+  const recent = scratch['gate-wake:lines:' + pool] ??= []
   try {
-    const picked = bot.linesPool?.pick?.(pool)
+    const picked = bot.linesPool?.pick?.(pool, recent, limit)
     if (typeof picked === 'string' && picked) return picked
   } catch (e) {
     bot.log.warn(`句池 ${pool} 取句失败: ${e.message}`)
   }
-  return fallback[Math.floor(Math.random() * fallback.length)]
+  return pickFreshLine(fallback, recent, limit)
 }
 
 /**
@@ -270,8 +277,8 @@ async function ackCall(bot, ev, why) {
   const key = `callAck:${ev.sender?.qq ?? ''}`
   if (effective(bot, 'callAck') === false) return
   if (inCooldown(scratch, key, effective(bot, 'callAckMs'))) return
-  const line = pickLine(bot, 'callAck', DEFAULT_ACK)
-  bot.log.debug(`${why}: 先答应一声「${line}」`)
+  const line = pickLine(bot, scratch, 'callAck', DEFAULT_ACK)
+  bot.log.debug(`${why}: 先答应一声`)
   // ⚠️ 必须走 deliver（唯一出站口）：脱敏/留档/引用定夺都在里面
   await bot.deliver(ev.chatKey, line, { replyTo: ev.messageId, turnCtx: null })
 }
@@ -312,7 +319,7 @@ async function handlePoke(bot, ev, notice) {
     bot.log.warn(`回戳失败 (${ev.chatKey}): ${e.message}（照常回一句）`)
   }
   bot.log.info(`[戳一戳] ${ev.chatKey} user=${poker} 戳了本机 → ${poked ? '回戳 + 回一句' : '回一句'}`)
-  await bot.deliver(ev.chatKey, pickLine(bot, 'poke', DEFAULT_POKE))
+  await bot.deliver(ev.chatKey, pickLine(bot, scratch, 'poke', DEFAULT_POKE))
 }
 
 const RECALL_INTERNAL = /Timeout|NTEvent|EventRet|decode failed|recallMsg|result\s*[:=]?\s*7/i

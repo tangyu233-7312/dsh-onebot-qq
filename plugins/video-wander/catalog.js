@@ -63,9 +63,7 @@ export const BRIEF_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
  * 「自己找视频看 → 看到画面后让它怎么想」整段重写。
  * 放成常量是为了 buildPrompt 里能在「用户清空」时回落。
  */
-export const DEFAULT_WATCH_PROMPT = '下面这些图就是这个视频的画面。**只看你看得见的**：画面里有什么、在讲什么、你的感觉。\n'
-  + '看不清、看不懂、觉得无聊 —— 都可以直接说，别编画面里没有的东西。\n'
-  + '写完感想还可以附带几句想对主人说的话。'
+export const DEFAULT_WATCH_PROMPT = '下面是这条视频的采样画面。只看你看得见的，别补编细节。写感想时可以附带几句想对主人说的话。'
 
 /** 分区表：控制台「从哪些分区挑」用这里；value 是 B 站 rid */
 export const BILI_REGIONS = [
@@ -83,7 +81,6 @@ export const BILI_REGIONS = [
   { value: '180', label: '影视' },
 ]
 
-export const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d)
 export const now = () => Date.now()
 
 /**
@@ -132,6 +129,7 @@ export function readState(dataDir) {
       chatLastAt: Number(raw.chatLastAt) || 0,
       runs: Array.isArray(raw.runs) ? raw.runs.slice(-100) : [],
       seen: raw.seen && typeof raw.seen === 'object' ? raw.seen : {},
+      interests: Array.isArray(raw.interests) ? raw.interests.slice(-24) : [],
       // 上次每日 23:00 清理的时间；启动、观看和查询不触发额外扫描。
       framesPrunedAt: Number(raw.framesPrunedAt) || 0,
     }
@@ -150,6 +148,7 @@ export function writeState(dataDir, st) {
     chatLastAt: Number(st.chatLastAt) || 0,
     runs: (st.runs || []).slice(-100),
     seen,
+    interests: (st.interests || []).slice(-24),
     framesPrunedAt: Number(st.framesPrunedAt) || 0,
   }
   try {

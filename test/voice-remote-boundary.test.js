@@ -39,7 +39,7 @@ test('已配PC网关的语音与唱歌任何阶段失败均不启动本机进程
   ]
   for (const entry of cases) await t.test(entry.name, async st => {
     const dir = tmpDir('voice-remote-boundary')
-    st.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    st.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
     st.mock.method(os, 'tmpdir', () => dir)
     let now = Date.now()
     st.mock.method(Date, 'now', () => now)

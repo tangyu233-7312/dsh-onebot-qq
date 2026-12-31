@@ -41,7 +41,7 @@ export function createProactiveContext(promptText) {
     return false
   }
 
-  function recordVideo({ bvid, title, channel }) {
+  function recordVideo({ bvid, title, channel }, metadata) {
     if (!['self', 'timer'].includes(channel) || !/^BV[0-9a-zA-Z]{10}$/.test(bvid)) return
     const name = String(title || '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
     if (!name) return
@@ -50,7 +50,8 @@ export function createProactiveContext(promptText) {
     if (seen.has(bvid)) return
     if (seen.size >= 100) seen.delete(seen.keys().next().value)
     seen.set(bvid, now + WINDOW)
-    latest = { title: name, expires: now + WINDOW, reserved: false }
+    latest = { title: name, bvid, owner: metadata?.owner, mid: metadata?.mid, tname: metadata?.tname,
+      expires: now + WINDOW, reserved: false }
   }
 
   function prepare(ev, adminQq, humanMsgs) {
@@ -69,20 +70,29 @@ export function createProactiveContext(promptText) {
   }
 
   // 在提交宿主前占用。并发冷场不能拿到同一条，宿主拒绝时放回。
-  function offer(ev) {
+  function offer(ev, preferences) {
     if (!ev.isGroup || ev.wake?.kind !== 'proactive' || ev.wake.reason !== 'silence') return
     const candidate = latest
     if (!candidate || candidate.reserved || Date.now() >= candidate.expires) return
+    const action = preferences?.videoAction?.(ev.chatKey, candidate)
+    if (action === 'off' || (action === 'less' && Math.random() < 0.75)) return
     const text = promptText('proactive.prompt.experience', { title: JSON.stringify(candidate.title) }).trim()
     if (!text) return
     // 不同视频可能重名。只要有新的分享机会，就必须让模型判断。
     invalidate(ev.chatKey)
     candidate.reserved = true
     const slot = ev.hint.push(text) - 1
+    if (ev.turnCtx) ev.turnCtx.shareVideo = candidate
+    if (action === 'more' && preferences.video(ev.chatKey) !== 'more') {
+      const hint = promptText('chat.preference.share').trim()
+      if (hint) ev.hint.push(hint)
+    }
+    const added = ev.hint.length - slot
     return accepted => {
       if (!accepted) {
         candidate.reserved = false
-        ev.hint.splice(slot, 1)
+        ev.hint.splice(slot, added)
+        if (ev.turnCtx) delete ev.turnCtx.shareVideo
       } else if (candidate === latest) latest = null
     }
   }

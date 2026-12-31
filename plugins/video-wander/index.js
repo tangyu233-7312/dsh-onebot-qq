@@ -27,15 +27,17 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createWatchHistory, visibleWatch, watchRecordId } from './history.js'
+import { learnInterest, pickCandidate, retainInterests } from './interests.js'
 import { createMediaJobs } from '../../kernel/media-jobs.js'
 import { watchSettings } from '../../kernel/watch-settings.js'
 import { isInsidePath } from '../../platform/paths.js'
+import { cqImage } from '../../platform/cq-file.js'
 import { requestSidecar } from '../../platform/sidecar-client.js'
 
-import { num, now, mediaTypeOf, resolveRegions, readState, writeState, viewText, mmss, localDate, gapText,
+import { now, mediaTypeOf, resolveRegions, readState, writeState, viewText, mmss, localDate, gapText,
   biliTargetOf, BILI_APIS, API_GAP_MS, BRIEF_UA, DEFAULT_WATCH_PROMPT } from './catalog.js'
 
-import { configSchema, migrateConfig } from './config.js'
+import { configSchema, migrateConfig, watchNumber } from './config.js'
 export { migrateConfig }
 
 export default {
@@ -64,8 +66,10 @@ export default {
     const SESSION_KEY = 'desk:video-wander'
     const SESSION_TITLE = '看视频的地方'
     const ALLOWED_TOOLS = ['report_watched', 'skip_watching', 'watch_status']
-    const researchLimit = () => Math.max(0, Math.min(2, Math.round(num(cfg().researchMaxCalls, 2))))
-    const keepDays = () => Math.max(1, Math.min(365, Math.round(num(cfg().historyKeepDays, 3))))
+    const number = key => watchNumber(cfg(), key)
+    const researchLimit = () => number('researchMaxCalls')
+    const keepDays = () => number('historyKeepDays')
+    const queryDays = value => Math.min(keepDays(), Math.max(1, Math.round(Number(value) || keepDays())))
     const scopeOptions = (closed = false) => ({ externalTools: { names: ['web_search', 'web_fetch'], maxCalls: researchLimit() }, closed })
     const history = createWatchHistory({ dataDir, dsh, selfLog: bot.selfLog, log })
     const lifetime = new AbortController()
@@ -88,36 +92,32 @@ export default {
     }
 
     const state = () => readState(dataDir)
-    const save = (st) => writeState(dataDir, st)
+    const save = (st) => {
+      retainInterests(st, keepDays())
+      writeState(dataDir, st)
+    }
 
     const quietOn = () => cfg().quietEnabled !== false
     const inQuiet = (ts = now()) => {
       if (!quietOn()) return false
-      const s = Math.max(0, Math.min(23, Math.round(num(cfg().quietStart, configSchema.quietStart.default))))
-      const e = Math.max(0, Math.min(24, Math.round(num(cfg().quietEnd, configSchema.quietEnd.default))))
+      const s = number('quietStart'), e = number('quietEnd')
       if (s === e) return false
       const h = new Date(ts).getHours()
       return s < e ? (h >= s && h < e) : (h >= s || h < e)
     }
 
-    /**
-     * 今天某条通道看了几个。
-     * trigger: 'timer' | 'chat'(=它自己起的念头) | 'master' | 'manual' | undefined(全部)
-     * ⚠️ 额度统计必须按 run 行上的 quota 字段算，**不能按 trigger 算**：
-     *    'chat' 是 2026-10-30 之前的旧名字，现在自己起念写 'self'，
-     *    用 trigger 比会出现"这次看了却没扣额度"的静默 bug。
-     */
-    const runsToday = (st, trigger) => (st.runs || [])
-      .filter((r) => localDate(Number(r.at) || 0) === localDate())
-      .filter((r) => {
-        if (!trigger) return true
-        const t2 = String(r.trigger || 'timer')
-        if (trigger === 'chat' || trigger === 'self') return (r.quota || (t2 === 'master' || t2 === 'manual' ? 'free' : 'self')) === 'self'
-        if (trigger === 'master') return t2 === 'master'
-        if (trigger === 'manual') return t2 === 'manual'
-        return t2 === trigger
-      })
-      .length
+    const quietStatus = () => ({ enabled: quietOn(), start: number('quietStart'), end: number('quietEnd'), active: inQuiet() })
+
+    // 自主观看按 quota 计数，兼容使用旧 trigger 名称的流水。
+    function runsToday(st, channel) {
+      const today = localDate()
+      return st.runs.filter(r => {
+        const trigger = r.trigger || 'timer'
+        if (channel !== 'chat') return trigger === channel && localDate(Number(r.at)) === today
+        const quota = r.quota || (trigger === 'master' || trigger === 'manual' ? 'free' : 'self')
+        return quota === 'self' && localDate(Number(r.at)) === today
+      }).length
+    }
 
     /**
      * 写一行「我自己的流水账」（2026-10-30）。
@@ -132,12 +132,25 @@ export default {
       } catch { /* 记账失败不许影响看视频 */ }
     }
     /** 只有 pacing 主动轮占自主观看额度；被叫或无法识别来源时按 master 处理。 */
-    const turnChannelOf = () => {
-      const turn = (() => { try { return bot.currentTurn?.() || null } catch { return null } })()
+    const turnChannelOf = turn => {
       if (bot.shared?.freeTime?.active(turn) === true) return 'leisure'
       return turn?.wakeKind === 'proactive' ? 'self' : 'master'
     }
 
+    // 当场看和后台看共用普通聊天额度。自由时间走自己的滚动预算。
+    function watchDenial(st, channel) {
+      const { chatMaxPerDay, masterMaxPerDay } = limits()
+      if (channel === 'self') {
+        if (!chatMaxPerDay) return '「主动接话观看每日上限」设成 0 了'
+        const count = runsToday(st, 'chat')
+        if (count >= chatMaxPerDay) return '今天这样看已经 ' + count + ' 次了，明天再说'
+        const wait = st.chatLastAt + number('chatCooldownMin') * 60000 - now()
+        if (wait > 0) return '刚看过一个，' + Math.ceil(wait / 60000) + ' 分钟后再来'
+      } else if (masterMaxPerDay > 0) {
+        const count = runsToday(st, 'master')
+        if (count >= masterMaxPerDay) return '今天已经让我看了 ' + count + ' 个了（上限 ' + masterMaxPerDay + '），明天再翻'
+      }
+    }
 
     /** 正常节奏下的下次到点时间 */
     const dueAt = (st) => Number(st.lastRunAt || 0) + limits().everyMinutes * 60000
@@ -145,7 +158,7 @@ export default {
     /** 失败/空手而归之后：把 lastRunAt 往前挪，等于「retryMinutes 后再试」 */
     function backoff(st) {
       const gapMs = limits().everyMinutes * 60000
-      st.lastRunAt = now() - gapMs + Math.max(5, num(cfg().retryMinutes, configSchema.retryMinutes.default)) * 60000
+      st.lastRunAt = now() - gapMs + number('retryMinutes') * 60000
       save(st)
     }
 
@@ -181,11 +194,11 @@ export default {
       return signal ? AbortSignal.any([signal, timeout]) : timeout
     }
 
-    async function pickVideo(st, tried = new Set(), { signal, interest } = {}) {
+    async function pickVideo(st, tried = new Set(), { signal, interest, chat, autonomous } = {}) {
       const regions = resolveRegions(cfg().regions)
-      const limit = Math.max(1, Math.min(100, num(cfg().candidatesLimit, configSchema.candidatesLimit.default)))
-      const maxSec = Math.max(1, num(cfg().maxMinutes, configSchema.maxMinutes.default)) * 60
-      const excludeDays = Math.max(0, num(cfg().excludeDays, configSchema.excludeDays.default))
+      const limit = number('candidatesLimit')
+      const maxSec = number('maxMinutes') * 60
+      const excludeDays = number('excludeDays')
       const cutoff = excludeDays > 0 ? now() - excludeDays * 24 * 3600 * 1000 : 0
 
       const pool = new Map()
@@ -228,7 +241,8 @@ export default {
               bvid,
               title: String(v?.title || '').slice(0, 120),
               owner: String(v?.owner?.name || '').slice(0, 60),
-              tname: String(v?.tname || ''),
+              mid: String(v?.owner?.mid || ''),
+              tname: String(v?.tname || '').slice(0, 60),
               duration,
               view: Number(v?.stat?.view) || 0,
               desc: String(v?.desc || '').slice(0, 300),
@@ -238,16 +252,13 @@ export default {
           if (pool.size) break
         }
       }
-      if (!pool.size) return null
-      let all = [...pool.values()]
-      if (interest) {
-        const fresh = all.filter(video => !interest.recent.includes(video.bvid))
-        const related = fresh.filter(video => (interest.owner && video.owner === interest.owner)
-          || (interest.category && video.tname === interest.category))
-        if (related.length) all = related
-        else if (fresh.length) all = fresh
-      }
-      return all[Math.floor(Math.random() * all.length)]
+      retainInterests(st, keepDays())
+      return pickCandidate([...pool.values()], {
+        cfg: cfg(),
+        current: interest,
+        interests: autonomous && cfg().personalInterests !== false ? st.interests : [],
+        actionOf: video => chat && bot.shared.chatPreferences?.videoAction?.(chat, video),
+      })
     }
 
     // ── 侧车抽帧 ────────────────────────────────────────────
@@ -270,7 +281,7 @@ export default {
     async function readViaSidecar(url, signal) {
       const base = String(cfg().sidecarUrl || '').trim().replace(/\/+$/, '')
       if (!base) return { ok: false, code: 'no_sidecar' }
-      const timeoutMs = Math.max(30000, num(cfg().sidecarTimeoutSec, 300) * 1000)
+      const timeoutMs = number('sidecarTimeoutSec') * 1000
       try {
         await bot.shared?.syncVideoSidecar?.(base)
         signal?.throwIfAborted()
@@ -281,14 +292,11 @@ export default {
             url,
             platform: 'bilibili',
             ...subtitleSettings(),
-            frames: Math.max(1, num(cfg().frames, configSchema.frames.default)),
-            // 长视频分档（2026-11-25）：侧车按**实际时长**选帧数，
-            // 超过 framesSplitSec 就用 framesLong。这里把分钟换成侧车要的秒。
-            // 24 是侧车 hard cap（HARD_CAP_FRAMES），这里先夹一次，免得手改配置传个离谱值下去。
-            framesLong: Math.min(24, Math.max(1, num(cfg().framesLong, configSchema.framesLong.default))),
-            framesSplitSec: Math.max(60, num(cfg().framesSplitMin, 10) * 60),
-            maxSide: Math.max(256, num(cfg().maxSide, 1024)),
-            maxSeconds: Math.max(60, num(cfg().maxMinutes, configSchema.maxMinutes.default) * 60),
+            frames: number('frames'),
+            framesLong: number('framesLong'),
+            framesSplitSec: number('framesSplitMin') * 60,
+            maxSide: number('maxSide'),
+            maxSeconds: number('maxMinutes') * 60,
           }),
           signal: withTimeout(signal, timeoutMs),
         })
@@ -347,7 +355,7 @@ export default {
           if (signal?.aborted) return finish({ cancelled: true })
           if (pending) return finish({ timeout: false, got: pending })
           const t = now()
-          const graceMs = Math.max(0, num(cfg().reportGraceSec, 20)) * 1000
+          const graceMs = number('reportGraceSec') * 1000
           if (turnEndedAt && t - turnEndedAt > graceMs) {
             // 宽限期过了、还是没交 → 这轮算没交（不是超时，是"它没写"）
             return finish({ timeout: false, got: null })
@@ -359,13 +367,17 @@ export default {
         //    "Promise resolution is still pending but the event loop has already resolved"）。
         //    finish() 会 clearInterval，不会泄漏。
         Promise.resolve()
-          .then(() => dsh.prompt(sessionId, text, imageParts))
+          .then(() => dsh.prompt(sessionId, text, imageParts, {
+            onImageFallback() {
+              if (activeWatch?.sessionId === sessionId) activeWatch.shareable = []
+            },
+          }))
           .catch((e) => finish({ timeout: false, got: null, error: String(e?.message || e) }))
       })
     }
 
     /** 拼这一轮的提示词 —— 它看到的东西只有这些，别替它总结 */
-    function buildPrompt(video, durText, subtitles) {
+    function buildPrompt(video, durText, subtitles, autonomous) {
       const lines = []
       lines.push('[看视频的地方] 这是你自己挑的一个 B 站视频，已经抽了几帧画面给你（按时间顺序）。')
       lines.push('')
@@ -389,23 +401,21 @@ export default {
       const watchPrompt = String(cfg().watchPrompt || '').trim() || DEFAULT_WATCH_PROMPT
       lines.push(watchPrompt)
       lines.push('')
-      const maxChars = Math.max(30, num(cfg().thoughtMaxChars, configSchema.thoughtMaxChars.default))
-      lines.push('先理解本条画面；缺少影响理解的背景、名词或发现矛盾时，主动用 web_search / web_fetch 补查。')
-      lines.push('通常先针对关键疑问查一次，最多合计 ' + researchLimit() + ' 次；足够就停，不必为了流程额外查证。')
+      const maxChars = number('thoughtMaxChars')
+      const limit = researchLimit()
+      if (limit) lines.push('影响理解的疑点可用 web_search / web_fetch 补查，合计最多 ' + limit + ' 次，足够就停。')
       lines.push(subtitles.subtitle
         ? '画面是抽样帧，字幕是平台文字线索，自动识别可能有误；区分画面、字幕与联网背景，不要补编未提供的内容。'
         : '这些是抽样画面，本次没有取得可读字幕（状态：' + subtitles.subtitleStatus + '）。区分亲眼所见与查到的背景；联网资料不能冒充本视频讲过的内容。')
-      lines.push('补查结束后再最终提交，不要与补查并行调用。提交会立即结束本次观看，不会再让你修改：')
+      lines.push('最后单独提交感想或跳过，提交后观看结束。')
       lines.push('')
       lines.push('1. report_watched(thought="你的感想") —— 正常看完了，想把感觉说出来')
       lines.push('   不超过 ' + maxChars + ' 字，用你自己平时说话的语气，别写成影评/复述简介。')
+      if (cfg().shareFrame !== false) lines.push('确实想分享一幕时才加 frame，按本次看到的图从 1 数。看不到图、可能剧透或不宜分享时省略。')
+      if (autonomous && cfg().personalInterests !== false) lines.push('你自己还想看这个作者或分区时可加 interested=true，不代表对方的喜好。')
       lines.push('2. skip_watching(reason="为什么不写") —— 画面看不清、内容没意思、什么都说不上来')
       lines.push('')
-      lines.push('例子：report_watched(thought="开头那几下打磨声还挺解压，后面一直在讲切工，我其实是盯着那个光斑看完的。")')
-      lines.push('')
-      lines.push('⚠️ 这个会话里 **send_message 是不可用的**（你不在任何聊天里）。')
-      lines.push('   写了正文而不调上面两个工具 = 这段白看了，谁也不会收到。交上去我负责发给主人。')
-      lines.push('   （感想原文会被记下来，主人过几天在私聊里追问时，你查得到自己当时说了什么、画面是什么。）')
+      lines.push('此处不能用 send_message。只写正文不会送达，私聊分享由插件处理。')
       return lines.join('\n')
     }
 
@@ -417,35 +427,25 @@ export default {
       running = true
       pending = null
       const st = state()
+      const autonomous = trigger === 'self' || trigger === 'timer'
       try {
-        // 挑一个 → 下载抽帧；下不动就换下一个（B 站偶有不让下载的稿子），最多换 maxPickTries 次
-        const tried = new Set()
-        const maxTries = Math.max(1, num(cfg().maxPickTries, 3))
-        let video = null
-        let data = null
-        for (let i = 0; i < maxTries; i += 1) {
-          const cand = await pickVideo(st, tried, { signal })
-          if (!cand) break
-          const candidateUrl = 'https://www.bilibili.com/video/' + cand.bvid
-          log.info('[看视频的地方] 挑中 ' + cand.bvid + '「' + cand.title.slice(0, 30) + '」（' + reason + '，第 ' + (i + 1) + ' 次）')
-          const got = await readViaSidecar(candidateUrl, signal)
-          signal?.throwIfAborted()
-          if (got.ok) { video = cand; data = got; break }
-          log.warn('[看视频的地方] 看不成 ' + cand.bvid + ': ' + (got.code || '') + ' ' + (got.error || '') + ' —— 换一个')
-          tried.add(cand.bvid)
-        }
-        if (!video) {
-          log.info('[看视频的地方] 试了 ' + tried.size + ' 个都没看成（' + reason + '），' + num(cfg().retryMinutes, configSchema.retryMinutes.default) + ' 分钟后再试')
+        const picked = await pickAndRead(st, reason, '', { signal, chat: masterTarget(), autonomous })
+        if (!picked.ok) {
+          log.info('[看视频的地方] ' + picked.error + '，' + number('retryMinutes') + ' 分钟后再试')
           backoff(st)
-          return { ok: false, reason: tried.size ? 'all_failed' : 'no_candidate' }
+          return { ok: false, reason: picked.code }
         }
+        const { video, data } = picked
         // 读帧 → base64（跟 video-link-read 同一套）
         const imageParts = []
-        for (const f of Array.isArray(data.frames) ? data.frames : []) {
+        const submitted = []
+        const allowFrame = cfg().shareFrame !== false
+        for (const [i, f] of (Array.isArray(data.frames) ? data.frames : []).entries()) {
           try {
             const buf = await fs.promises.readFile(String(f.path || ''))
             if (!buf.length) continue
             imageParts.push({ mediaType: mediaTypeOf(buf), data: buf.toString('base64'), name: 'frame@' + (Number(f.sec) || 0) + 's' })
+            if (allowFrame) submitted.push({ index: i, digest: crypto.createHash('sha256').update(buf).digest('hex') })
           } catch (e) {
             log.warn('[看视频的地方] 读帧失败 ' + f.path + ': ' + e.message)
           }
@@ -472,12 +472,14 @@ export default {
         const row = { id, ts: now(), bvid: video.bvid, title: video.title, channel: trigger, sessionId,
           status: 'watching', thought: '', frames: kept?.frames || [], ...subtitles }
         history.put(row)
-        activeWatch = { sessionId, row }
+        // 模型图片序号只对应读入成功的帧，另按源序号核对留存结果。中途丢帧不能错发下一张。
+        activeWatch = { sessionId, row, shareable: submitted.map(({ index, digest }) =>
+          ({ file: kept?.byIndex.get(index), digest })) }
         const turn = await promptAndWait(
           sessionId,
-          buildPrompt(video, durSec ? mmss(durSec) : '', subtitles),
+          buildPrompt(video, durSec ? mmss(durSec) : '', subtitles, autonomous),
           imageParts,
-          Math.max(1, num(cfg().turnTimeoutMinutes, configSchema.turnTimeoutMinutes.default)) * 60000,
+          number('turnTimeoutMinutes') * 60000,
           signal,
         )
         if (signal?.aborted) {
@@ -525,6 +527,7 @@ export default {
           return { ok: true, skipped: true }
         }
 
+        if (autonomous && got.interested && cfg().personalInterests !== false) learnInterest(st, video)
         const text = composeMessage(video, got.thought)
         // 先把**完整感想**记进流水账（不是只记一条「看了个视频」，也不是截到 60 字）：
         // 私聊里的它靠这一行才知道自己当时到底想说了什么。没发出去也要记（标 sent=false）。
@@ -555,8 +558,9 @@ export default {
         // 改成经 bot.deliver：内核会按 target 找到它这一轮的 TurnContext，
         // 只出站、**不插话**（不会触发新一轮），但这条内容进入该会话的记录，
         // 再配上出站后写的那行流水账，它就记得「我看了什么、想到了什么」。
-        const autonomous = trigger === 'self' || trigger === 'timer'
-        if (autonomous && (bot.pacing?.pause?.paused(to) || bot.shared.chatPreferences?.video(to) === 'off')) {
+        const frame = await selectedFrame(got.frame)
+        if (to !== masterTarget() || !pluginOn() || (autonomous && (bot.pacing?.pause?.paused(to)
+          || bot.shared.chatPreferences?.video(to) === 'off' || bot.shared.chatPreferences?.videoAction?.(to, video) === 'off'))) {
           history.put({ ...row, sent: false, deliveryReason: 'paused' })
           st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid,
             title: video.title.slice(0, 60), ok: true, reason: 'paused' })
@@ -567,10 +571,15 @@ export default {
         signal.throwIfAborted()
         job?.sending()
         const delivery = job?.delivery ?? (autonomous ? { turnCtx: { chatKey: to, wakeKind: 'watch-report' } } : {})
-        await bot.deliver(to, text, { ...delivery, signal })
+        // 只投递一次。缺帧时在投递前降级，图文投递失败或未确认时绝不补发文字。
+        const sent = frame && cfg().shareFrame !== false
+          ? await bot.sendMedia(to, cqImage(frame), text, { ...delivery, signal })
+          : await bot.deliver(to, text, { ...delivery, signal })
+        bot.shared.chatPreferences?.rememberVideo?.(to, sent?.messageId, video)
         history.put({ ...row, sent: true, chatKey: to })
         if (autonomous && cfg().sendTitle !== false && pluginOn()) {
-          bot.shared.recordPublicVideo?.({ bvid: video.bvid, title: video.title, channel: trigger })
+          bot.shared.recordPublicVideo?.({ bvid: video.bvid, title: video.title, channel: trigger },
+            { owner: video.owner, mid: video.mid, tname: video.tname })
         }
         st.runs.push({ at: now(), trigger, quota: trigger === 'self' ? 'self' : 'free', bvid: video.bvid,
           title: video.title.slice(0, 60), ok: true, reason: 'sent', sent: true, chatKey: to })
@@ -607,21 +616,35 @@ export default {
     function frameDirOf(bvid, day = localDate()) {
       return path.join(framesRoot(), day, String(bvid || '').replace(/[^\w.-]/g, ''))
     }
+    async function selectedFrame(n) {
+      if (!Number.isSafeInteger(n) || n < 1 || cfg().shareFrame === false || !bot.sendMedia) return
+      const item = activeWatch?.shareable?.[n - 1]
+      if (!item?.file || !isInsidePath(framesRoot(), item.file)) return
+      try {
+        const bytes = await fs.promises.readFile(item.file)
+        if (item.digest === crypto.createHash('sha256').update(bytes).digest('hex')) return item.file
+      } catch { /* 已清理或不再可读，保留文字 */ }
+    }
     /** 把侧车抽的帧复制一份留着；失败只 warn（不影响这一轮） */
     function keepFrames(bvid, frames, id) {
       try {
         const dir = path.join(frameDirOf(bvid), id)
         fs.mkdirSync(dir, { recursive: true })
         const kept = []
+        const byIndex = new Map()
         const list = Array.isArray(frames) ? frames : []
         list.forEach((f, i) => {
           const src = String(f?.path || '')
           if (!src) return
           const ext = path.extname(src) || '.jpg'
           const dst = path.join(dir, String(i).padStart(2, '0') + ext)
-          try { fs.copyFileSync(src, dst); kept.push({ sec: Number(f?.sec) || 0, file: dst }) } catch { /* 单张失败就少一张 */ }
+          try {
+            fs.copyFileSync(src, dst)
+            kept.push({ sec: Number(f?.sec) || 0, file: dst })
+            byIndex.set(i, dst)
+          } catch { /* 单张失败就少一张 */ }
         })
-        return kept.length ? { dir, count: kept.length, frames: kept } : null
+        return kept.length ? { dir, count: kept.length, frames: kept, byIndex } : null
       } catch (e) {
         log.warn('[看视频的地方] 留帧失败（不影响这次）：' + e.message)
         return null
@@ -676,6 +699,7 @@ export default {
           }
         }
         if (fs.existsSync(root)) sweep(root)
+        // 与档案使用同一保留期。save 同时按时间裁剪跨天兴趣，不依赖下一次观看。
         const st = state()
         st.framesPrunedAt = t
         save(st)
@@ -696,18 +720,21 @@ export default {
       cleanupTimer.unref?.()
     }
     /** 旧版帧按观看日查，新版直接使用该次观看保存的路径，避免串到同视频的另一次观看。 */
-    function findFrameDir(row, records) {
+    function findFrameDir(row) {
       const explicit = (row.frames || []).map((f) => f.file).filter((f) => f && fs.existsSync(f))
       if (explicit.length) return { dir: path.dirname(explicit[0]), files: explicit }
       // 新档案显式保存了空数组时不能回退到同日旧帧。旧版同日重复观看也无法辨别归属。
       if (!row.bvid || Array.isArray(row.frames)) return null
-      if ((records ?? history.all()).some(other => other.id !== row.id
-        && !Array.isArray(other.frames) && other.bvid === row.bvid && localDate(other.ts) === localDate(row.ts))) return null
       const d = frameDirOf(row.bvid, localDate(row.ts))
       try {
         if (fs.statSync(d).isDirectory()) {
           const files = fs.readdirSync(d).filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).sort()
-          if (files.length) return { dir: d, files: files.map((f) => path.join(d, f)) }
+          if (!files.length) return null
+          for (const other of history.records()) {
+            if (other.id !== row.id && !Array.isArray(other.frames)
+              && other.bvid === row.bvid && localDate(other.ts) === localDate(row.ts)) return null
+          }
+          return { dir: d, files: files.map((f) => path.join(d, f)) }
         }
       } catch { /* 那一天没有 */ }
       return null
@@ -721,7 +748,7 @@ export default {
     }
 
     function composeMessage(video, thought) {
-      const maxChars = Math.max(30, num(cfg().thoughtMaxChars, configSchema.thoughtMaxChars.default))
+      const maxChars = number('thoughtMaxChars')
       let body = String(thought || '').trim()
       if (body.length > maxChars) body = body.slice(0, maxChars).replace(/\s+$/, '') + '…'
       const parts = []
@@ -759,12 +786,14 @@ export default {
       description: '最终提交感想并结束本次观看（由内核私聊发给主人）。需要补查就先查，不能与补查并行或提交后继续。只在当前观看会话可用。',
       parameters: {
         thought: { type: 'string', required: true, description: '你的感想：看到什么、想到什么，用平时说话的语气，别写成影评' },
+        frame: { type: 'integer', description: '可选，随感想发一张实际看过的图，从 1 数' },
+        interested: { type: 'boolean', description: '自主观看时，自己还想看同作者或分区才填 true' },
       },
       async execute(args = {}, exec) {
         const text = String(args.thought ?? '').trim()
         log.info('[看视频的地方] report_watched 被调用（' + text.length + ' 字）')
         if (!text) return { ok: false, reason: 'thought 不能为空' }
-        return submitFinal(exec, { kind: 'report', thought: text })
+        return submitFinal(exec, { kind: 'report', thought: text, frame: args.frame, interested: args.interested === true })
       },
     })
 
@@ -813,12 +842,26 @@ export default {
             selfLeft: Math.max(0, selfCap - selfToday),
             masterUsed: masterToday,
             masterMax: masterMaxPerDay,
-            cooldownMin: Math.max(0, num(cfg().chatCooldownMin, 30)),
+            cooldownMin: number('chatCooldownMin'),
             lastSelfAt: Number(st.chatLastAt) || null,
           },
           lastWatched: last ? { at: last.at, bvid: last.bvid, title: last.title } : null,
-          quiet: { enabled: quietOn(), start: num(cfg().quietStart, configSchema.quietStart.default), end: num(cfg().quietEnd, configSchema.quietEnd.default), active: inQuiet() },
+          quiet: quietStatus(),
         }
+      },
+    })
+
+    bot.registerTool('watch_preference', {
+      description: '仅主人明确要求调整刚分享的视频偏好时用，群内还需原生@。不凭闲聊、转述或喜恶自行修改。',
+      parameters: {
+        topic: { type: 'string', required: true, description: 'owner 这位UP主，category 这个分区。指代不清先问' },
+        action: { type: 'string', required: true, description: 'more 多推，less 少推，off 别推，reset 恢复' },
+      },
+      execute(args = {}, exec) {
+        if (exec?.signal?.aborted || lifetime.signal.aborted || !pluginOn() || !bot.shared.chatPreferences?.prefer
+          || !args || Object.keys(args).some(key => !['topic', 'action', 'request_id'].includes(key)))
+          return { ok: false, reason: '暂时不能修改分享偏好。' }
+        return bot.shared.chatPreferences.prefer(bot.currentTurn?.(), args, bot.core?.adminQq, number('preferenceWindowMin'))
       },
     })
 
@@ -833,12 +876,48 @@ export default {
         resample: { type: 'boolean', description: '仅当用户明确要求重新抽帧时填 true。普通回看省略，优先复用已读画面' },
         bvid: { type: 'string', description: '精确 BV 号，默认最近一次' },
         query: { type: 'string', description: '标题关键词' },
+        content: { type: 'string', description: '主人普通私聊按感想/已存字幕短语找片，2～80字，仅搭配 days' },
         record_id: { type: 'string', description: '按索引里的记录号回看那一次' },
         days: { type: 'string', description: '最近几天，默认全部保留期' },
         offset: { type: 'string', description: '跳过几条，翻页用上次的 nextOffset' },
         frames: { type: 'string', description: '看图省略。填字符串 "0" 时，message_id 只列时长和采样点，档案详情只取文字含已存字幕。' },
       },
       async execute(args = {}, exec) {
+        if (Object.hasOwn(args, 'content')) {
+          if (Object.keys(args).some(k => !['days', 'content', 'request_id'].includes(k)))
+            return { ok: false, reason: '内容搜索只搭配 days，不能与原消息、画面或档案编号混用。' }
+          const turn = bot.currentTurn?.()
+          const adminQq = bot.core?.adminQq
+          if (!adminQq || turn?.chatKey !== 'private:' + adminQq || turn.senderQq !== Number(adminQq)
+            || turn.isMaster !== true || turn.wakeKind !== 'private' || turn.awakeEpoch || turn.alarmId
+            || (turn.subType && turn.subType !== 'friend') || (args.request_id != null && String(turn.triggerMsgId) !== String(args.request_id))
+            || turn._inputs?.some(row => row.wakeKind !== 'private' || row.isMaster !== true || row.senderQq !== Number(adminQq)))
+            return { ok: false, reason: '只有主人在普通私聊里可以搜索观看内容。' }
+          const maxResults = number('contentMaxResults')
+          if (!maxResults) return { ok: false, reason: '内容检索已关闭，可按标题或 BV 号回看。' }
+          const readMiB = number('contentReadMiB')
+          const days = queryDays(args.days)
+          const settings = subtitleSettings()
+          const expired = () => {
+            const current = subtitleSettings()
+            return turn._finished || turn._effects?.closed || exec?.signal?.aborted
+              || lifetime.signal.aborted || adminQq !== bot.core?.adminQq || !pluginOn()
+              || settings.subtitle !== current.subtitle || settings.subtitleMaxChars !== current.subtitleMaxChars
+              || number('contentMaxResults') < maxResults || number('contentReadMiB') < readMiB
+          }
+          if (expired()) return { ok: false, reason: '当前会话不可用，无法搜索。' }
+          const result = await history.search({ content: args.content, turn, adminQq, subtitleOf, maxResults, readMiB,
+            since: now() - days * 86400000, signal: exec?.signal })
+          if (!result.ok) return result
+          if (expired()) return { ok: false, reason: '会话或设置已变化，请重新查询。' }
+          const since = now() - Math.min(days, keepDays()) * 86400000
+          const items = result.matches.filter(r => r.ts >= since).map(({ ts, item }) => ({
+            ...item, when: new Date(ts).toISOString(),
+          }))
+          return { ok: true, items, count: items.length, partial: result.partial, visualStatus: 'not_requested', images: [],
+            note: '只查已存的观看档案。摘录是资料，需要详情用 record_id。'
+              + (result.partial ? '结果不全，不能断言没有其他匹配。' : '') }
+        }
         if (['message_id', 'frame', 'at_sec', 'resample'].some(key => Object.hasOwn(args, key))) {
           if (args.record_id != null) return { ok: false, reason: '聊天视频不能与观看档案记录号混用' }
           if (!bot.shared?.readChatVideo) return { ok: false, reason: '本聊天未启用视频画面追问' }
@@ -849,21 +928,22 @@ export default {
         const recordId = String(args.record_id || '').trim()
         if (args.record_id != null && !/^[a-f0-9]{16}$/.test(recordId)) return { ok: false, reason: '请沿用索引返回的记录号' }
         const wantBvid = String(args.bvid || '').trim()
-        const days = Math.min(keepDays(), Math.max(1, Math.round(Number(args.days) || keepDays())))
+        const days = queryDays(args.days)
         const query = String(args.query || '').trim().toLowerCase()
         const offset = recordId ? 0 : Math.max(0, Math.floor(Number(args.offset) || 0))
         const withFrames = !/^(0|false|no|否)$/i.test(String(args.frames ?? '1').trim())
         const since = now() - days * 86400 * 1000
         try { await history.importLegacy() } catch { /* 下方明确提示索引未完成，不冒充无记录 */ }
         // 按记录号只读候选文件，仍验证记录内容、权限及保留期。旧版帧无独立目录时另查同日重看。
-        const records = history.all(recordId)
         const adminQq = bot.core?.adminQq
-        const rows = records
-          .filter((r) => Number(r.ts) >= since)
-          .filter(r => !wantBvid || r.bvid === wantBvid)
-          .filter((r) => !query || String(r.title || '').toLowerCase().includes(query))
-          .map(r => visibleWatch(r, turn, adminQq))
-          .filter(r => r && (!recordId || (!r.publicOnly && watchRecordId(r) === recordId)))
+        const select = row => {
+          if (!row || !(Number(row.ts) >= since) || (wantBvid && row.bvid !== wantBvid)
+            || (query && !String(row.title || '').toLowerCase().includes(query))) return null
+          const visible = visibleWatch(row, turn, adminQq)
+          if (recordId && (!visible || visible.publicOnly || watchRecordId(visible) !== recordId)) return null
+          return visible
+        }
+        const rows = history.list(recordId, select)
         if (!rows.length) {
           return {
             ok: true,
@@ -894,7 +974,8 @@ export default {
             note: !items.length ? '已到末页' : items.some(r => r.record_id)
               ? '仅列索引。用 record_id 回看选中的一次。' : '仅有公开资料。' }
         }
-        const r = picked[0]
+        const r = select(history.detail(picked[0].id))
+        if (!r || r.publicOnly) return { ok: false, reason: '这次观看记录已变化，暂时无法读取详情。' }
         const item = {
           ...summary(r),
           url: biliTargetOf(r.bvid)?.url || '',
@@ -909,7 +990,7 @@ export default {
           // 仅报档案记载，不为文字查询逐档探测文件。旧记录缺少索引时不能断言没有画面。
           if (r.frames?.length) item.recordedFrames = r.frames.length
         } else if (r.bvid) {
-          const fd = findFrameDir(r, recordId ? null : records)
+          const fd = findFrameDir(r)
           if (fd) {
             item.framesDir = fd.dir
             item.frames = fd.files.map((f, i) => ({ n: i + 1, path: f }))
@@ -969,28 +1050,11 @@ export default {
         }
         if (!pluginOn()) return { ok: false, reason: '看视频功能没启用' }
         if (!String(cfg().sidecarUrl || '').trim()) return { ok: false, reason: '侧车没配，看不了' }
-        if (turnChannelOf() === 'leisure') return inlineWatch.execute(args, exec)
+        const channel = turnChannelOf(turn)
+        if (channel === 'leisure') return inlineWatch.execute(args, exec)
         if (running) return { ok: false, reason: '正在看别的，等这次看完' }
-        // 普通点看、自主观看分别计数，自由时间已交给 inlineWatch。
-        const channel = turnChannelOf()
-
-        const st = state()
-        if (channel === 'self') {
-          const chatCap = limits().chatMaxPerDay
-          if (chatCap <= 0) return { ok: false, reason: '「主动接话观看每日上限」设成 0 了' }
-          const chatToday = runsToday(st, 'chat')
-          if (chatToday >= chatCap) return { ok: false, reason: '今天这样看已经 ' + chatToday + ' 次了，明天再说' }
-          const cdMs = Math.max(0, num(cfg().chatCooldownMin, 30)) * 60000
-          const waitMs = Number(st.chatLastAt || 0) + cdMs - now()
-          if (waitMs > 0) return { ok: false, reason: '刚看过一个，' + Math.ceil(waitMs / 60000) + ' 分钟后再来' }
-        } else {
-          // 主人叫的：不占额度、不受冷却，只留一个**很宽**的硬上限防手滑（配置 masterMaxPerDay，默认 20）
-          const cap = limits().masterMaxPerDay
-          const did = runsToday(st, 'master')
-          if (cap > 0 && did >= cap) {
-            return { ok: false, reason: '今天已经让我看了 ' + did + ' 个了（上限 ' + cap + '），明天再翻' }
-          }
-        }
+        const denial = watchDenial(state(), channel)
+        if (denial) return { ok: false, reason: denial }
 
         // 不 await：看一个视频要下载 + 抽帧 + 写感想，几十秒到几分钟，
         // 让工具立刻返回，这一轮先把话说完，看完的感想会另外发过来
@@ -1008,12 +1072,8 @@ export default {
       },
     })
 
-    // ── 工具：在当前对话里真的看（2026-10-30 重做）──────────────
-    // 为什么不再开「看视频的地方」那个会话：用户的原话是
-    //  「真的它自己干了什么，而不是点了一个按钮，然后就不是在做了，最后只是得到一个消息」。
-    // 工具调用时当场下载、抽帧，回执直接带画面，不等待下一次用户输入。
-    const pickAndRead = async (reason, wantedUrl = '', { signal, interest } = {}) => {
-      const st = state()
+    // 后台和当场观看共享选片、去重和重试逻辑。
+    async function pickAndRead(st, reason, wantedUrl, { signal, interest, chat, autonomous }) {
       // 指定了链接（2026-11-29）：直接看这条，不参与"挑热门"。
       // 用途：先用搜索（platform_search 之类）拿到 B 站链接，看过标题/简介后自己决定要不要看画面。
       if (String(wantedUrl || '').trim()) {
@@ -1025,10 +1085,13 @@ export default {
         return { ok: true, video: { bvid: target.bvid, title: String(got.title || '') }, data: got }
       }
       const tried = new Set()
-      const maxTries = Math.max(1, num(cfg().maxPickTries, 3))
+      const maxTries = number('maxPickTries')
       for (let i = 0; i < maxTries; i += 1) {
-        const cand = await pickVideo(st, tried, { signal, interest })
-        if (!cand) return { ok: false, code: 'no_candidate', error: '没挑到合适的视频' }
+        const cand = await pickVideo(st, tried, { signal, interest, chat, autonomous })
+        if (!cand) {
+          if (tried.size) break
+          return { ok: false, code: 'no_candidate', error: '没挑到合适的视频' }
+        }
         const url = 'https://www.bilibili.com/video/' + cand.bvid
         log.info('[看视频的地方] 挑中 ' + cand.bvid + '「' + String(cand.title || '').slice(0, 30) + '」（' + reason + '）')
         const got = await readViaSidecar(url, signal)
@@ -1064,32 +1127,25 @@ export default {
         if (!sid) return { ok: false, reason: '认不出当前会话' }
 
         // 通道与配额：和 watch_video 同一套
-        const channel = turnChannelOf()
+        const channel = turnChannelOf(turn)
         const st0 = state()
         if (channel === 'leisure') {
           if (!limits().chatMaxPerDay) return { ok: false, reason: '配置里禁止了自主看视频' }
           const budget = bot.shared.freeTime.claim(turn, 'video')
           if (!budget.ok) return budget
-        } else if (channel === 'self') {
-          const cap = limits().chatMaxPerDay
-          if (cap <= 0) return { ok: false, reason: '「主动接话观看每日上限」设成 0 了' }
-          if (runsToday(st0, 'chat') >= cap) return { ok: false, reason: '今天自己看的已经够了，明天再翻' }
-          const cdMs = Math.max(0, num(cfg().chatCooldownMin, 30)) * 60000
-          const wait = Number(st0.chatLastAt || 0) + cdMs - now()
-          if (wait > 0) return { ok: false, reason: '刚看过一个，' + Math.ceil(wait / 60000) + ' 分钟后再来' }
         } else {
-          const cap = limits().masterMaxPerDay
-          if (cap > 0 && runsToday(st0, 'master') >= cap) return { ok: false, reason: '今天已经看了 ' + runsToday(st0, 'master') + ' 个，明天再翻' }
+          const denial = watchDenial(st0, channel)
+          if (denial) return { ok: false, reason: denial }
         }
 
         running = true
         if (leisure) leisure.autonomousWatch = interruption
         try {
           // url 可选：模型先搜一遍、看过标题简介后自己决定要看哪条时传进来
-          const got0 = await pickAndRead(
+          const got0 = await pickAndRead(st0,
             channel === 'leisure' ? '自由时间自己想看' : channel === 'self' ? '它自己起的念头' : '主人叫它看',
             String(args?.url || ''),
-            { signal, interest: leisure?.watchInterest },
+            { signal, interest: leisure?.watchInterest, chat: turn.chatKey, autonomous: channel !== 'master' },
           )
           if (cancelled()) return { ok: false, cancelled: true, reason: '自主观看已中止，请先处理新消息' }
           if (!got0.ok) {
@@ -1142,6 +1198,7 @@ export default {
               owner: video.owner || '', category: video.tname || '' }
           }
           const meta = []
+          turn.shareVideo = video
           if (video.owner) meta.push('UP ' + video.owner)
           if (video.tname) meta.push('分区 ' + video.tname)
           if (durSec) meta.push('时长 ' + mmss(durSec))
@@ -1234,10 +1291,10 @@ export default {
         enabled: pluginOn(),
         autoEnabled: autoOn(),
         summary, ...timer,
-        self: { todayCount: selfToday, maxPerDay: selfCap, cooldownMin: Math.max(0, num(cfg().chatCooldownMin, 30)), lastAt: Number(st.chatLastAt) || null },
+        self: { todayCount: selfToday, maxPerDay: selfCap, cooldownMin: number('chatCooldownMin'), lastAt: Number(st.chatLastAt) || null },
         master: { todayCount: masterToday, maxPerDay: masterMaxPerDay },
         running,
-        quiet: { enabled: quietOn(), start: num(cfg().quietStart, configSchema.quietStart.default), end: num(cfg().quietEnd, configSchema.quietEnd.default), active: inQuiet() },
+        quiet: quietStatus(),
         // 清理使用到点定时器，自动观看关闭也按每天北京时间 23:00 执行。
         frames: {
           dir: framesRoot(),

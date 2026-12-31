@@ -34,6 +34,7 @@ function packEvent(ev) {
       ? copySource(ev[name]) : jsonCopy(ev[name])
   }
   const scratch = {}
+  if (ev._scratch?.faceText) scratch.faceText = ev._scratch.faceText
   if (Array.isArray(ev._scratch?.forwards)) scratch.forwards = copySource(ev._scratch.forwards)
   const video = ev._scratch?.[VIDEO_SLOT]
   if (video?.kind === 'video' && ev.rawSegments?.some(segment => segment?.type === 'video')) {

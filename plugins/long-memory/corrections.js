@@ -57,6 +57,7 @@ export function createCorrections({ bot, store, allowed }) {
 
   bot.on('wake', async ev => {
     if (ev.stopped || !ev.wake || !ev.sender?.isMaster || (ev.isGroup && !ev.mentionedSelf)) return
+    if (bot.cfg.chatCorrections !== true) return
     const text = String(ev.text || '').trim()
     const confirm = confirmPattern.exec(text)
     if (confirm) return handle(ev, confirm[1] === '确认' ? 'confirm' : 'cancel', confirm[2])

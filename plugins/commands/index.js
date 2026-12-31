@@ -74,21 +74,22 @@ export default {
       },
     })
 
-    async function quiet(ev, args = []) {
+    async function quiet(ev, args = [], conversational = false) {
       ev.stopped = true
       ev.stopReason = 'commands:quiet'
       const pause = bot.pacing.pause
       const value = String(args[0] ?? '').toLowerCase()
       const duration = /^\d+$/.test(value) ? Number(value) : value
       if (args.length > 1 || (value && !['off', 'today'].includes(value) && !(Number.isInteger(duration) && duration >= 1 && duration <= 10080))) {
-        return reply(ev, '用法 /quiet [1至10080分钟 | today | off]', 'quiet')
+        return reply(ev, conversational ? '我可以安静一分钟到一周，想停多久？' : '用法 /quiet [1至10080分钟 | today | off]', 'quiet')
       }
       let until
       try {
         if (pause.status().unavailable) throw new Error('临时安静状态不可用，主动接话已暂停')
         until = value ? pause.set(ev.chatKey, duration) : pause.until(ev.chatKey)
-      } catch (error) { return reply(ev, error.message, 'quiet') }
+      } catch (error) { return reply(ev, conversational ? '刚才没能改好，先按原来的来。' : error.message, 'quiet') }
       const time = until && new Date(until).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+      if (conversational) return reply(ev, time ? `好，到${time}之前我就不主动打扰了。有事叫我。` : '好，之后有想聊的再来找你。', 'quiet')
       return reply(ev, time ? `本聊天暂停主动接话至北京时间 ${time}，直接叫我仍会回复` : '本聊天未设置临时安静，遵循原主动接话设置', 'quiet')
     }
     define('quiet', { permission: 'master', description: '临时暂停当前聊天的主动接话，支持分钟数、today 或 off', run: quiet })
@@ -97,10 +98,10 @@ export default {
       const preference = bot.shared?.chatPreferences?.change(ev)
       if (preference) return reply(ev, preference, 'preference')
       const text = String(ev.text || '').trim().replace(/[。！!]+$/, '')
-      if (/^今天(?:先)?(?:别|不要)主动(?:找我|接话|说话|搭话)(?:了)?$/.test(text)) return quiet(ev, ['today'])
-      if (/^恢复主动(?:接话|说话|搭话)$/.test(text)) return quiet(ev, ['off'])
+      if (/^今天(?:先)?(?:别|不要)主动(?:找我|接话|说话|搭话)(?:了)?$/.test(text)) return quiet(ev, ['today'], true)
+      if (/^恢复主动(?:接话|说话|搭话)$/.test(text)) return quiet(ev, ['off'], true)
       const match = /^(?:先)?(?:安静|暂停主动接话)\s*(\d{1,5})\s*(分钟|小时)$/.exec(text)
-      if (match) return quiet(ev, [Number(match[1]) * (match[2] === '小时' ? 60 : 1)])
+      if (match) return quiet(ev, [Number(match[1]) * (match[2] === '小时' ? 60 : 1)], true)
     }, { order: 20 })
 
     // ── /reset（主人）：**先归档旧会话、再删映射** ────────────────

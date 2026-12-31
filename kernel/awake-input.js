@@ -1,4 +1,4 @@
-import { senderNameOf, toWellFormedText, promptSpeakerName, promptMessageBody } from './format.js'
+import { senderNameOf, toWellFormedText, promptSpeakerName, promptEventBody } from './format.js'
 import { beijingTime } from '../platform/device-time.js'
 import { batchQuoteText } from './quoted-message.js'
 
@@ -43,7 +43,7 @@ function messageBody(ev, quotes) {
   const speaker = qq ? `${name}(QQ:${qq})` : '内部事件'
   const flags = [ev.mentionedSelf ? '@机器人' : '', ev.replyToId ? `引用:${ev.replyToId}` : ''].filter(Boolean)
   rows.push(`[消息 ${id} | ${time}${flags.length ? ' | ' + flags.join(' | ') : ''}]`)
-  rows.push(`[${speaker}]: ${promptMessageBody(ev.text) || '[媒体/事件]'}`)
+  rows.push(`[${speaker}]: ${promptEventBody(ev) || '[媒体/事件]'}`)
   const scratch = ev._scratch || {}
   if (scratch.quoteText) rows.push(`[引用内容]\n${batchQuoteText(ev, quotes)}`)
   if (scratch.fileHint) rows.push(String(scratch.fileHint))

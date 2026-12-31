@@ -25,6 +25,8 @@ import { splitBubbles } from '../../kernel/format.js'
 import { migrateSecondFields, timeoutMs } from '../../kernel/plugin-timeout.js'
 import { stripBom } from '../../platform/atomic.js'
 import { activePersona as resolveActivePersona, personaSources } from '../../platform/persona-ref.js'
+import { installAddresses } from './address.js'
+import { pickFreshLine } from '../../platform/line-choice.js'
 
 /** 人设库目录缺省值（相对 dataDir，由内核解析成绝对路径） */
 const DEFAULT_PERSONA_DIR = 'personas'
@@ -123,6 +125,10 @@ export default {
       type: 'str', default: '', group: '句池', label: '当前人设',
       hint: '留空 = 按 qq-lines 工作区的指针/软链自动解析（换人设不用改这里）',
     },
+    addresses: {
+      type: 'text', default: '', group: '人设与语气', section: '称呼', label: '常用称呼',
+      hint: '为私聊或某个群中的成员单独设置。只提示当前发言人的称呼，不修改身份、权限和群名片。',
+    },
     splitReplyEnabled: { type: 'bool', default: true, group: '回话', label: '拆条' },
     splitReplyProbability: { type: 'int', unit: '%', scale: 0.01, default: 50, min: 1, max: 100, group: '回话', label: '拆条概率' },
     splitReplyMinLen: { type: 'int', default: REPLY_DEFAULTS.style.splitMinLen, min: 0, max: 200, group: '回话', label: '拆条最小长度' },
@@ -140,6 +146,7 @@ export default {
 
   setup(bot) {
     const log = bot.log
+    installAddresses(bot)
     /** 配置每轮现读（控制台热改 = 内核原地同步这个对象）；setup 里只留"路径推导"这类纯函数，不缓存值 */
     const cfgNow = () => bot.cfg || {}
     const enabledNow = () => cfgNow().enabled !== false
@@ -186,7 +193,7 @@ export default {
      * 取某节的一句。回落链：人设 .lines.txt 的节 → `_默认.lines.txt` 同名节 → 内置兜底。
      * 绝不返回空（除节名拼错且没有内置兜底）—— 空池会让"答应声/回戳"直接哑掉。
      */
-    function pick(section) {
+    function pick(section, recent, limit) {
       if (!enabledNow()) return '' // 插件热关 → 调用方（gate-wake/imagegen）回落各自内置兜底句
       const key = SECTION_ALIAS[section] || String(section || '')
       const own = readPools(personaLinesFile())?.[key]
@@ -198,7 +205,7 @@ export default {
         log.warn(`[句池] 节「${section}」在人设 / 底池 / 内置兜底里都没有`)
         return ''
       }
-      return list[Math.floor(Math.random() * list.length)]
+      return pickFreshLine(list, recent, limit)
     }
 
     /** 控制台「总览」用：哪份人设文件 / 底池、各节各几条、最终生效几条 */

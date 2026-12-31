@@ -479,7 +479,7 @@ test('记忆库本页多选后只发起一次带所选 ID 的批量彻底删除'
 
 test('记忆页ⓘ悬停时显示深色说明，点击固定后可关闭', async t => {
   const schema = await bootSchema(t)
-  const page = renderClientPage({ tab: 'group:记忆', schema, click: /存储范围与整理模型/ })
+  const page = renderClientPage({ tab: 'group:记忆', schema, click: /记忆设置/ })
   const info = findElement(page.tree, n => n.type === 'button' && String(n.props['aria-label'] || '').includes('查看说明'))
   assert.ok(info, '说明入口应是 button，支持键盘操作')
   assert.equal(info.props.type, 'button')

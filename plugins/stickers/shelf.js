@@ -40,6 +40,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { readJsonFile, atomicWriteFileSync } from '../../platform/atomic.js'
+import { stickerCandidate, stickerExists } from './rotation.js'
 
 /** 只认这几种图片格式（按内容魔数，不看扩展名）。 */
 function extOf(buf) {
@@ -80,7 +81,6 @@ export function readIndex(dir) {
 export function createShelf(opts = {}) {
   const dir = String(opts.dir || '').trim()
   if (!dir) throw new Error('createShelf: 需要 dir')
-  const maxItems = Math.max(1, Number(opts.maxItems) || 200)
   const maxBytes = Math.max(1, Number(opts.maxBytes) || 2 * 1024 * 1024)
   const minBytes = Math.max(0, Number(opts.minBytes) || 0)
   const log = typeof opts.log === 'function' ? opts.log : () => {}
@@ -113,30 +113,20 @@ export function createShelf(opts = {}) {
     }
   }
 
-  /** 能用的条目：没被 blocked、有文件名、**磁盘上真有这个文件**。 */
-  function usableItems() {
-    return load().items.filter((i) => !i.blocked && i.file && fs.existsSync(path.join(dir, i.file)))
-  }
-
-  /** 挑图结果（统一形状）。 */
-  const hitOf = (it) => ({ id: it.id, file: it.file, path: path.join(dir, it.file), tags: it.tags || [], untagged: !it.tagged })
-
-  /** 记一次已成功发送的使用。 */
-  function take(it) {
-    it.uses = (Number(it.uses) || 0) + 1
-    it.lastUsed = Date.now()
-    save()
-    return hitOf(it)
+  /** 清单直接反映索引和磁盘，不初始化写缓存。 */
+  function usableItems(rows = readIndex(dir).items) {
+    const items = new Map()
+    for (const item of rows) if (!items.has(item?.id) && stickerExists(dir, item)) items.set(item.id, item)
+    return [...items.values()]
   }
 
   /**
    * 入库一批（**已由插件按协议字段筛过**的表情段）。
    * @param {object[]} segs     OneBot 消息段（只用它取 file/url，交给 download）
-   * @param {{nick?:string,uid?:string}} meta 来源信息（只进日志）
    * @param {(seg:object)=>Promise<Buffer|null>} download 取字节；返回 null = 按"跳过"计
    * @returns {Promise<{added:number, seen:number, skipped:number}>}
    */
-  async function harvest(segs, meta = {}, download = null) {
+  async function harvest(segs, download) {
     const out = { added: 0, seen: 0, skipped: 0 }
     if (!Array.isArray(segs) || !segs.length || typeof download !== 'function') return out
     load()
@@ -145,7 +135,7 @@ export function createShelf(opts = {}) {
       try {
         buf = await download(seg)
       } catch (e) {
-        log(`取图失败，跳过一张: ${(e && e.message) || e}`)
+        log('取图失败，跳过一张')
         out.skipped += 1
         continue
       }
@@ -163,6 +153,7 @@ export function createShelf(opts = {}) {
         out.seen += 1 // 同一张，不重复存、也不写盘
         continue
       }
+      const maxItems = Math.max(1, Number(opts.maxItems) || 200)
       if (cache.items.length >= maxItems) {
         log(`库已满(${maxItems})，跳过新贴图`)
         break
@@ -189,36 +180,32 @@ export function createShelf(opts = {}) {
         ts: Date.now(),
       })
       out.added += 1
-      log(`收下 #${id} ${ext} ${(buf.length / 1024).toFixed(0)}KB${meta?.nick ? ' from ' + meta.nick : ''}`)
     }
     if (out.added) save()
     return out
   }
 
-  /** 删一张：文件真删 + 索引条目删掉（不记黑名单）。 */
-  function remove(id) {
-    load()
-    const n = Number(String(id).replace(/^#/, ''))
-    const it = cache.items.find((x) => x.id === n)
-    if (!it) return { ok: false, reason: 'not found' }
-    try {
-      const src = path.join(dir, it.file || '')
-      if (it.file && fs.existsSync(src)) fs.unlinkSync(src)
-    } catch (e) {
-      log(`删文件失败 #${n}: ${e.message}`)
-    }
-    cache.items = cache.items.filter((x) => x.id !== n)
-    save()
-    log(`删除 #${n}${it.tags?.length ? ' ' + it.tags.join('/') : ''}`)
-    return { ok: true, id: n }
+  /** 只摘掉确定缺失的索引，一次写回。权限异常或文件重新出现都不删图。 */
+  function pruneMissing() {
+    const { items } = load()
+    cache.items = items.filter(item => {
+      if (!stickerCandidate(item)) return true
+      try { return fs.lstatSync(path.join(dir, item.file), { throwIfNoEntry: false }) !== undefined }
+      catch { return true }
+    })
+    const missing = items.length - cache.items.length
+    if (missing) save()
+    return missing
   }
 
   /** 由插件在可写模式下排队记录。 */
   function recordUse(id) {
     load()
     const it = cache.items.find((x) => x.id === Number(id))
-    if (!it) return null
-    return take(it)
+    if (!it) return
+    it.uses = (Number(it.uses) || 0) + 1
+    it.lastUsed = Date.now()
+    save()
   }
 
   /**
@@ -227,11 +214,8 @@ export function createShelf(opts = {}) {
    * 2026-10-28 新收的 54 张「赫萝」形象图，模型在前 30 行里一次都没见过，
    * 于是在 QQ 里断言"库里没有角色标签"。整个文件夹随机抽，哪一批都有机会露脸。
    */
-  function catalog(limit = 30) {
-    const usable = usableItems()
-    if (!usable.length) return ''
-    const lim = Math.max(1, Number(limit) || 50)
-    const pool = usable.slice()
+  function catalog(limit = 30, pool = usableItems()) {
+    const lim = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 30)))
     for (let i = pool.length - 1; i > 0; i--) { // 洗牌（Fisher–Yates）
       const j = Math.floor(Math.random() * (i + 1))
       ;[pool[i], pool[j]] = [pool[j], pool[i]]
@@ -239,24 +223,11 @@ export function createShelf(opts = {}) {
     return pool
       .slice(0, lim)
       .map((i) => {
-        const tags = (Array.isArray(i.tags) ? i.tags : []).slice(0, 3).join('/')
-        return '#' + i.id + (tags ? ' ' + tags : '')
+        const tags = (Array.isArray(i.tags) ? i.tags : []).slice(0, 3).join('/').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 72)
+        return '#' + i.id + ' ' + (tags || '未打标')
       })
       .join('\n')
   }
 
-  /** 只看不改的统计（控制台/工具回显用）。 */
-  function stats() {
-    load()
-    const usable = usableItems()
-    return {
-      dir,
-      items: cache.items.length,
-      usable: usable.length,
-      tagged: usable.filter((i) => i.tagged).length,
-      nextId: cache.nextId,
-    }
-  }
-
-  return { dir, harvest, remove, recordUse, catalog, stats, usableItems }
+  return { harvest, pruneMissing, recordUse, catalog, usableItems }
 }

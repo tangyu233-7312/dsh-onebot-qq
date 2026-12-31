@@ -578,7 +578,8 @@ export default {
         log.warn(`[唱歌] ${message}`)
         if (!task || task.state !== 'failed' || typeof bot.deliver !== 'function') return
         try {
-          Promise.resolve(bot.deliver(task.chatKey, `唱歌任务 ${task.id} 失败：${sanitizeTaskReason(task.reason)}`, {
+          const notice = task.reason?.includes('QQ 明确拒绝') ? '唱好了，可惜这条语音没能发出去。' : '这首歌这次没能唱出来，晚点再试吧。'
+          Promise.resolve(bot.deliver(task.chatKey, notice, {
             turnCtx: task.turnCtx, deferredTask: true, noForward: true,
           })).catch(error => log.warn(`[唱歌] 失败回执未发送：${error.message}`))
         } catch (error) { log.warn(`[唱歌] 失败回执未发送：${error.message}`) }
@@ -653,7 +654,7 @@ export default {
       description: '有人点歌（「唱首 X」「来一段 X」）或自由时间里自己想唱时用：从曲库找这首歌，把原唱的人声换成角色音色、'
         + '保留原伴奏，发成语音消息。传歌名即可（可以只说一部分，会自动匹配）。'
         + '**转换要 40~90 秒**，有人等你时可以先说一句准备中；自由时间不要求逐次预告或汇报。'
-        + '配置 PC 算力网关时会立即返回后台任务号并释放本轮；告知用户任务已接单，不要等待或宣称已完成。'
+        + '后台受理后自然应声即可，别等或声称已完成。只在需要区分任务时说编号。'
         + '用户明确要求取消唱歌时调用 cancel_song。'
         + '曲库里没有就如实说没有、并说可以让人把音频丢进曲库，**绝不要谎称唱了，'
         + '也不要用 TTS 念歌词冒充唱歌**。返回 ok:false 时把原因用人话说出来。',
@@ -737,7 +738,7 @@ export default {
               return { ok: false, cancelled: true, reason: '远端提交期间任务已取消，PC 计算可能仍会继续' }
             }
             return { ok: true, accepted: true, taskId: reservation.taskId,
-              message: `唱歌任务已接单，任务号 ${reservation.taskId}；后台完成后会发回原聊天` }
+              message: '已接单，唱好会发回原聊天。' }
           } catch (error) {
             voiceJobs.failSubmission(reservation.taskId, sanitizeTaskReason(error.message))
             releaseTurnSlot()
@@ -866,6 +867,7 @@ export default {
 
     // ── 自动朗读（可选，默认关）────────────────────────────────
     bot.onOutbound(async (out) => {
+      if (out.turnCtx?._mediaJob?.reviewUntil) return // 后台点评最多一条文字，不能在投递门禁前额外朗读。
       if (!ttsOn() || cfg().autoSpeak !== true) return
       try {
         const text = String(out?.text || '').trim()

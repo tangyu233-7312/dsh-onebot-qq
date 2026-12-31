@@ -44,6 +44,7 @@ const TOOL_GROUPS = {
     ['qq:watch_now', '在当前对话读取 B 站视频画面和可用字幕'],
     ['qq:watch_video', '自选 B 站视频；自由时间在当前对话看画面，普通模式另开观看流程'],
     ['qq:watch_status', '查看观看记录、冷却和剩余额度'],
+    ['qq:watch_preference', '主人明确要求时调整本聊天的视频分享偏好'],
     ['qq:report_watched', '提交感想并结束当前专用观看任务'],
     ['qq:skip_watching', '记录跳过原因并结束当前专用观看任务'],
     ['qq:read_file', '读取本轮获准的被引用文件，支持文本和 ZIP 内容'],

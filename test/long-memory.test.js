@@ -489,8 +489,27 @@ test('同一主体的相反偏好暂不自动引用，显式查询保留待确�
   assert.match(current(), /不喜欢咖啡/)
 })
 
+test('默认自然纠正进入聊天，关闭 QQ 更正后不能使用旧确认码', async t => {
+  const { h, lm } = await boot(t)
+  const old = lm.store.add({ scope: 'private:' + ADMIN_QQ, text: '主人喜欢咖啡', tags: ['咖啡'] })
+  const send = (text, messageId) => emitRaw(h.kernel, privateEvent({ text, messageId }))
+  const set = async value => assert.equal((await h.kernel.handleAdminRpc('set', { key: 'long-memory.chatCorrections', value })).ok, true)
+  await send('你记错了，我说的是昨天的咖啡', 501)
+  assert.match(h.ctx._prompts.at(-1).content[0].text, /昨天的咖啡/)
+  assert.equal(h.sent.length, 0)
+  await set(true)
+  await send('你记错了，我不喜欢咖啡了', 502)
+  const code = h.sent.at(-1).wire.match(/确认更正 ([a-f0-9]{6})/)[1]
+  await set(false)
+  await send('确认更正 ' + code, 503)
+  await set(true)
+  await send('确认更正 ' + code, 504)
+  assert.match(h.sent.at(-1).wire, /没有匹配/)
+  assert.equal(lm.store.get(old.id).text, '主人喜欢咖啡')
+})
+
 test('主人纠错需要同一会话确认，重开保留修订，迁移会话不携带旧来源', async t => {
-  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all', chatCorrections: true } })
   const scope = `private:${ADMIN_QQ}`
   const old = lm.store.add({ scope, text: '主人喜欢咖啡', tags: ['咖啡'], sourceMsgIds: [31] })
   const send = (text, messageId) => emitRaw(h.kernel, privateEvent({ text, messageId }))
@@ -522,7 +541,7 @@ test('主人纠错需要同一会话确认，重开保留修订，迁移会话�
 
 test('群纠错要求主人明确提及，歧义、取消、过期、并发编辑均不覆盖记忆', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all' } })
+  const { h, lm } = await boot(t, { plugin: { groupsMode: 'all', chatCorrections: true } })
   const scope = `group:${GROUP_ID}`
   const old = lm.store.add({ scope, text: '群里周六喝咖啡', tags: ['咖啡', '周六'] })
   lm.store.add({ scope, text: '群里常聊咖啡', tags: ['咖啡'] })
@@ -558,7 +577,7 @@ test('群纠错要求主人明确提及，歧义、取消、过期、并发编�
 })
 
 test('/memory 只保留状态及主人私聊整理，旧操作不泄露正文、不改库或消耗自然语言确认', async t => {
-  const { h, lm } = await boot(t)
+  const { h, lm } = await boot(t, { plugin: { chatCorrections: true } })
   const old = lm.store.add({ scope: 'private:' + ADMIN_QQ, text: '主人喜欢乌龙茶', tags: ['乌龙茶'] })
   let id = 200
   const send = async text => {

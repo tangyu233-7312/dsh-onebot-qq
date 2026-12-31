@@ -380,7 +380,8 @@ test('聊天偏好由明确唤醒的主人设置，追问与换话题只对当�
   let id = 900
   const send = (text, extra) => emitRaw(h.kernel, groupAtEvent({ messageId: ++id, text, ...extra }))
   await send('以后回复简短点')
-  await send('以后可以多给我分享这种视频')
+  assert.doesNotMatch(h.sent.at(-1).wire, /本聊天已设置/)
+  await send('以后可以多给我分享视频')
   assert.equal(h.ctx._prompts.length, 0)
   assert.equal(h.kernel.shared.chatPreferences.video(`group:${GROUP_ID}`), 'more')
   await send('以后别分享视频了', { userId: MEMBER_QQ })
@@ -397,6 +398,13 @@ test('聊天偏好由明确唤醒的主人设置，追问与换话题只对当�
   await send('恢复默认回复长度')
   await send('新的消息')
   assert.doesNotMatch(last(), /闲聊尽量简短/)
+  await send('以后少分享这种视频')
+  assert.match(last(), /少分享这种视频/)
+  assert.equal(h.kernel.shared.chatPreferences.video('group:' + GROUP_ID), 'more')
+  await send('以后别分享视频了')
+  assert.equal(h.kernel.shared.chatPreferences.video('group:' + GROUP_ID), 'off')
+  await send('恢复默认视频分享')
+  assert.equal(h.kernel.shared.chatPreferences.video('group:' + GROUP_ID), undefined)
 })
 
 test('CMD-2 非主人调用主人命令一律被拒', async (t) => {

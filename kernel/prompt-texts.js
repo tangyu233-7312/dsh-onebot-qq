@@ -741,6 +741,11 @@ export const PROMPT_TEXT_DEFS = [
 
   // ══════════════════ 生图 ══════════════════
   {
+    id: 'imagegen.review', section: '生图', label: '后台成品点评风格', vars: [],
+    hint: '只在对方要求看成品且后台图已发出时使用。可设置简短语气。清空后不发后台点评。开关和用量在「生图 → 成品点评」调整。',
+    default: '用日常聊天的口吻说说你最在意的一处细节，紧扣对方的问题。简短自然，不复述需求。',
+  },
+  {
     id: 'imagegen.failNoteUnconfirmed', section: '生图', label: '生图失败提示投递未确认', vars: [],
     hint: '发出的失败提示未拿到有效回执时说明状态。',
     default: '｜生图失败提示未获确认，可能已送达。不要补发、不要重试生图。',

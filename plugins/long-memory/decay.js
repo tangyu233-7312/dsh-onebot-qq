@@ -76,7 +76,7 @@ const GENERIC_LINKS = new Set(['主人', '我', '本鱼', '机器人', '自己',
 
 // 去掉协议层的媒体标记，保留同一消息的文字说明。留档和手动检索仍使用原文。
 export function memoryText(text) {
-  return String(text ?? '').replace(/\[(?:表情(?::[^\]\r\n]*)?|图片|语音|视频)\]/gu, ' ').trim()
+  return String(text ?? '').replace(/\[(?:(?:QQ)?表情(?::[^\]\r\n]*)?|图片|语音|视频)\]/gu, ' ').trim()
 }
 
 /**

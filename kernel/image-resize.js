@@ -1,9 +1,10 @@
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { imagePixelSize } from './format.js'
 
 const require = createRequire(new URL('../index.js', import.meta.url))
 
-/** 借用 DSH 自带的 sharp 将超长截图（单边 > 8000px）缩到附件限额内；拿不到 sharp 时原样返回。 */
+/** 优先使用当前宿主提供的 sharp。 */
 let sharpMod
 function getSharp() {
   if (sharpMod !== undefined) return sharpMod
@@ -26,22 +27,29 @@ function getSharp() {
   return sharpMod
 }
 
-export async function shrinkImageForModel(buf) {
-  const MAX_SIDE = 8000
+// 普通入站沿用原来的尽力缩图。成品预览有明确的尺寸预算，无法确认尺寸时宁可跳过。
+export async function shrinkImageForModel(buf, previewSide) {
+  const maxSide = previewSide || 8000
+  const fallback = () => {
+    if (!previewSide) return buf
+    const size = imagePixelSize(buf)
+    return size?.w && size.h && Math.max(size.w, size.h) <= maxSide ? buf : null
+  }
   const sharp = getSharp()
-  if (!sharp) return buf
+  if (!sharp) return fallback()
   try {
-    const meta = await sharp(buf, { limitInputPixels: false }).metadata()
+    const image = sharp(buf, previewSide ? {} : { limitInputPixels: false })
+    const meta = await image.metadata()
     const side = Math.max(Number(meta.width) || 0, Number(meta.height) || 0)
-    if (side <= MAX_SIDE) return buf
+    if (side <= maxSide) return buf
     const wide = (Number(meta.width) || 0) >= (Number(meta.height) || 0)
-    const out = await sharp(buf, { limitInputPixels: false })
-      .resize(wide ? { width: MAX_SIDE } : { height: MAX_SIDE })
+    const out = await image
+      .resize(wide ? { width: maxSide } : { height: maxSide })
       .flatten({ background: '#ffffff' })
       .jpeg({ quality: 88 })
       .toBuffer()
-    return out.length && out.length < buf.length ? out : buf
+    return out.length && (previewSide || out.length < buf.length) ? out : fallback()
   } catch {
-    return buf
+    return fallback()
   }
 }

@@ -99,7 +99,8 @@ test('后台歌曲区分明确拒绝和未收到确认，两种情况都不再�
     const { tasks } = await h.ctx.dispatchTool('mcp__qq__chat_tasks', {}, execution)
     assert.equal(tasks.find(task => task.id === job.taskId)?.state, state)
     if (rejected) {
-      await waitFor(() => h.sent.some(item => item.wire.includes('QQ 明确拒绝')), { label: '明确拒绝后仅发失败提示' })
+      await waitFor(() => h.sent.some(item => item.wire.includes('语音没能发出去')), { label: '明确拒绝后仅发失败提示' })
+      assert.ok(!h.sent[0].wire.includes(job.taskId))
     }
     assert.equal(h.sent.length, rejected ? 1 : 0)
     assert.equal(send.mock.callCount(), 1)

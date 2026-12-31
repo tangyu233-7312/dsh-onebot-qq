@@ -28,6 +28,7 @@ import path from 'node:path'
 import { defaultConfig } from '../kernel/config-store.js'
 import { promptTextValue } from '../kernel/prompt-texts.js'
 import { enabledIds, parseGroupMap, validId } from '../kernel/group-behavior.js'
+import { addressBook } from '../plugins/persona-voice/address.js'
 import { CORE_CONTROLS, ACTIONS } from './controls.js'
 
 export { ACTIONS }
@@ -190,6 +191,7 @@ function pluginEntries(kernel) {
         : (Array.isArray(fdef.configPath) ? fdef.configPath : ['pluginConfig', id, field])
       out.push({
         kind: 'plugin',
+        parentKey: fdef.parentKey,
         key: String(fdef.key || `${id}.${field}`),
         configPath,
         plugin: id,
@@ -309,6 +311,7 @@ function coercePanel(entry, raw) {
     return n
   }
   if (entry.type === 'str' || entry.type === 'text') {
+    if (key === 'persona-voice.addresses') addressBook(raw)
     if (memberLists.has(key)) {
       if (isPlainObject(raw)) return JSON.stringify(raw)
       if (typeof raw !== 'string') throw new Error('请填写群名单文本或 JSON 对象')

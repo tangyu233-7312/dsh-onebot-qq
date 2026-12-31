@@ -402,11 +402,11 @@ export class OneBotAdapter {
     }
   }
 
-  /** 发普通文本/CQ串：默认12s，只对明确拒绝最多重试2次；成功返回非零message_id。 */
-  async sendMessage(chatKey, text, opts = {}) {
+  /** 消息可为文本 / CQ 串或原生段数组。只对明确拒绝有限重试，成功返回非零 message_id。 */
+  async sendMessage(chatKey, message, opts = {}) {
     const { type, id } = chatTarget(chatKey)
     const action = type === 'group' ? 'send_group_msg' : 'send_private_msg'
-    const params = type === 'group' ? { group_id: id, message: text } : { user_id: id, message: text }
+    const params = type === 'group' ? { group_id: id, message } : { user_id: id, message }
     return this._sendAction(action, params, chatKey, opts)
   }
 

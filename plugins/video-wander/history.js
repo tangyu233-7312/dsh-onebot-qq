@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { readJsonFile, writeJsonFileSync } from '../../platform/atomic.js'
+import { readJsonFile, stripBom, writeJsonFileSync } from '../../platform/atomic.js'
 import { visibleSelfRows } from '../../platform/self-visibility.js'
 
 const textOf = (content) => typeof content === 'string' ? content
@@ -35,21 +35,99 @@ export function createWatchHistory({ dataDir, dsh, selfLog, log }) {
   const root = path.join(dataDir, 'state', 'video-wander', 'history')
   const recordsDir = path.join(root, 'records')
   let importing = null
+  let searching = false
   let warning = ''
   function put(row) {
     if (!row.id) throw new Error('观看记录缺少 id')
     writeJsonFileSync(path.join(recordsDir, keyOf(row.id) + '.json'), row)
     return row
   }
-  function all(recordId = '') {
-    if (!fs.existsSync(recordsDir)) return []
-    return fs.readdirSync(recordsDir).filter(n => n.endsWith('.json') && n.startsWith(recordId)).flatMap((n) => {
-      try { return [readJsonFile(path.join(recordsDir, n))] } catch (e) {
-        warning = '部分观看档案读取失败，原始会话仍保留'
-        log.warn('[观看档案] ' + n + ' 读取失败: ' + e.message)
-        return []
+  function read(name) {
+    try {
+      const file = path.join(recordsDir, name)
+      const stat = fs.lstatSync(file)
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error('非独立档案')
+      const row = readJsonFile(file)
+      if (!row?.id || keyOf(row.id) + '.json' !== name) throw new Error('档案标识不一致')
+      return row
+    } catch (e) {
+      warning = '部分观看档案读取失败，原始会话仍保留'
+      log.warn('[观看档案] ' + name + ' 读取失败: ' + e.message)
+    }
+  }
+  function* records(recordId = '') {
+    if (!fs.existsSync(recordsDir)) return
+    for (const name of fs.readdirSync(recordsDir)) {
+      if (!name.startsWith(recordId) || !/^[0-9a-f]{64}\.json$/.test(name)) continue
+      const row = read(name)
+      if (row) yield row
+    }
+  }
+  // 常规翻页只收集有权限的短索引，避免同时保留所有字幕、感想和文件路径。
+  function list(recordId, select) {
+    const rows = []
+    for (const entry of records(recordId)) {
+      const row = select(entry)
+      if (!row) continue
+      const { id, ts, bvid, title, publicOnly } = row
+      rows.push({ id, ts, bvid, title, publicOnly })
+    }
+    return rows.sort((a, b) => b.ts - a.ts)
+  }
+  function detail(id) {
+    return read(keyOf(id) + '.json')
+  }
+  // 不建字幕副本或全文索引。单实例一次只做一轮，异步逐条读，只保留指定数量的最新摘录。
+  // 读盘预算同时约束异常大文件和超多小文件。触顶时明确报告部分结果。
+  async function search({ content, turn, adminQq, since, subtitleOf, signal, maxResults, readMiB }) {
+    const needle = typeof content === 'string' ? content.trim().toLowerCase() : ''
+    if (needle.length < 2 || needle.length > 80)
+      return { ok: false, reason: '请给出感想或字幕中 2 到 80 字的短语。' }
+    if (searching) return { ok: false, reason: '已有一次内容检索在进行。' }
+    searching = true
+    const hits = []
+    const block = Buffer.alloc(256 * 1024)
+    let partial = false, files = 0, budget = readMiB * 1024 * 1024
+    try {
+      const dir = await fs.promises.opendir(recordsDir)
+      for await (const entry of dir) {
+        signal?.throwIfAborted()
+        if (++files > 2000 || budget <= 0) { partial = true; break }
+        if (!entry.isFile() || !/^[0-9a-f]{64}\.json$/.test(entry.name)) continue
+        let file, record
+        try {
+          file = await fs.promises.open(path.join(recordsDir, entry.name), 'r')
+          const stat = await file.stat()
+          const { size } = stat
+          if (!stat.isFile() || stat.nlink !== 1 || size > block.length) { partial = true; continue }
+          if (size > budget) { partial = true; break }
+          budget -= size
+          const { bytesRead } = await file.read(block, 0, size, 0)
+          if (bytesRead !== size) { partial = true; continue }
+          record = JSON.parse(stripBom(block.toString('utf8', 0, size)))
+        } catch { partial = true; continue }
+        finally { await file?.close() }
+        if (!record?.id || keyOf(record.id) + '.json' !== entry.name || !Number.isFinite(record.ts)) { partial = true; continue }
+        if (record.ts < since || record.ts > Date.now()) continue
+        const row = visibleWatch(record, turn, adminQq)
+        if (!row || row.publicOnly) continue
+        const sources = [['感想', row.thought], ['字幕', subtitleOf(row).subtitle?.text]]
+        for (const [field, text] of sources) {
+          if (typeof text !== 'string') continue
+          const index = text.toLowerCase().indexOf(needle)
+          if (index < 0) continue
+          const start = Math.max(0, index - 28)
+          hits.push({ ts: row.ts, item: { record_id: watchRecordId(row), title: String(row.title || '').slice(0, 80).toWellFormed(),
+            bvid: String(row.bvid || '').slice(0, 80), field, excerpt: text.slice(start, index + needle.length + 28).toWellFormed() } })
+          hits.sort((a, b) => b.ts - a.ts)
+          if (hits.length > maxResults) { hits.pop(); partial = true }
+          break
+        }
       }
-    }).sort((a, b) => b.ts - a.ts)
+    } catch (error) {
+      if (error.code !== 'ENOENT') return { ok: false, reason: '这次没能完成观看记录搜索。' }
+    } finally { searching = false }
+    return { ok: true, matches: hits, partial }
   }
   function prune(cutoff) {
     if (!fs.existsSync(recordsDir)) return
@@ -146,5 +224,5 @@ export function createWatchHistory({ dataDir, dsh, selfLog, log }) {
     await importing
     warning = ''
   }
-  return { put, all, prune, importLegacy, warning: () => warning, root }
+  return { put, list, detail, records, search, prune, importLegacy, warning: () => warning, root }
 }

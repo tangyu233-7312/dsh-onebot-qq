@@ -49,7 +49,7 @@ function fixture(t, plugin, config = {}) {
   }
   if (plugin.id === 'stickers') bot.cfg.dir = path.join(dir, 'qq-stickers')
   plugin.setup(bot)
-  t.after(() => { for (const dispose of disposers.reverse()) dispose(); fs.rmSync(dir, { recursive: true, force: true }) })
+  t.after(() => { for (const dispose of disposers.reverse()) dispose(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) })
   return { bot, dir, tools, stages, sent, claims, states, used, limits, setTurn(next) { turn = next }, get turn() { return turn } }
 }
 

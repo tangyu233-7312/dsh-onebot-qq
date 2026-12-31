@@ -129,7 +129,9 @@ async function resolveRoute(llm, preferred, env = process.env, ctx = llm?.ctx) {
  * @returns {{
  *   available: () => boolean,
  *   route: (preferred?:{provider?:string,model?:string,reasoningEffort?:string,sessionId?:string,sessionOnly?:boolean}) => Promise<{provider:string,model:string,source:string,reasoningEffort?:string}|null>,
+ *   prepareImage: (sessionId:string, image:object, signal?:AbortSignal) => Promise<{attachment:object,route:object}|null>,
  *   complete: (opts:{system?:string, prompt:string, maxTokens?:number, timeoutMs?:number,
+ *     image?:object, signal?:AbortSignal,
  *     provider?:string, model?:string, reasoningEffort?:string, sessionId?:string, sessionOnly?:boolean}) =>
  *     Promise<{ok:boolean, text:string, reason:string, provider?:string, model?:string, ms?:number}>
  * }}
@@ -141,6 +143,24 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
   return {
     available: () => Boolean(llm && typeof llm.stream === 'function'),
     route: (preferred) => resolveRoute(llm, preferred, env, ctx),
+
+    // 成品图只交原会话明确支持图片的模型。先查能力再保存，不能让纯文字模型猜图。
+    async prepareImage(sessionId, image, signal) {
+      if (!sessionId || !llm?.resolveModelInfo || !image?.data?.length) return null
+      const route = await readSessionRoute(ctx, sessionId)
+      if (!route || signal?.aborted) return null
+      const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+      if (!info?.inputModalities?.includes('image') || signal?.aborted) return null
+      const store = serviceOf(ctx, 'attachments')
+      if (!store) return null
+      let attachment
+      if (store.saveImages) [attachment] = await store.saveImages([image])
+      else {
+        await store.validateImage(image)
+        attachment = await store.saveImage(image)
+      }
+      return attachment?.attachmentId && !signal?.aborted ? { attachment, route } : null
+    },
 
     async complete(opts = {}) {
       const prompt = String(opts.prompt ?? '').trim()
@@ -161,24 +181,39 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs)
       timer.unref?.()
+      const signal = opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal
       const t0 = Date.now()
       const messages = [{ role: 'user', content: [{ type: 'text', text: prompt }] }]
+      if (opts.image) messages[0].content.push({ type: 'image', attachment: opts.image })
       let text = ''
       let failure = ''
+      let completed = false
       try {
-        const stream = llm.stream({
+        signal.throwIfAborted()
+        const config = {
           provider: route.provider,
           model: route.model,
           ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
-          ...(String(opts.system || '').trim() ? { system: String(opts.system) } : {}),
           ...(Number(opts.maxTokens) > 0 ? { maxTokens: Math.round(Number(opts.maxTokens)) } : {}),
+        }
+        // 0.4 的模型设置可在保存附件后热切换。用实际调度绑定的声明拦下纯文字投影。
+        const prepared = opts.image && llm.prepareCall ? await llm.prepareCall(config, signal) : null
+        if (prepared?.inputModalities && !prepared.inputModalities.includes('image')) {
+          return { ok: false, text: '', reason: '当前模型不支持看图' }
+        }
+        signal.throwIfAborted()
+        const stream = (prepared || llm).stream({
+          ...(prepared?.config || config),
+          ...(String(opts.system || '').trim() ? { system: String(opts.system) } : {}),
           messages,
-          signal: controller.signal,
+          signal,
         })
         for await (const chunk of stream) {
+          signal.throwIfAborted()
           const fin = finishOfChunk(chunk)
           if (fin) {
             const kind = String(fin.kind || fin.type || '')
+            completed = kind === 'stop'
             if (kind === 'error' || kind === 'aborted') {
               failure = String(fin.failure?.message || fin.message || kind)
             }
@@ -192,6 +227,8 @@ export function createTextCompletion({ ctx, log = console, env = process.env } =
         clearTimeout(timer)
       }
       const out = text.trim()
+      // 视觉点评会直接发到 QQ，不能把截断、取消或中途报错时收到的半句发出去。
+      if (opts.image && (!completed || failure || signal.aborted)) return { ok: false, text: '', reason: '成品点评未完成' }
       if (!out) {
         return { ok: false, text: '', reason: failure || '模型没有返回任何文字', provider: route.provider, model: route.model, ms: Date.now() - t0 }
       }

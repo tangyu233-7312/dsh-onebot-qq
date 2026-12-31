@@ -48,7 +48,9 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   const template = JSON.parse(fs.readFileSync(new URL('../examples/config-profiles/author.json', import.meta.url)))
   assert.ok(isPublicProfile(template))
   for (const values of [{ adminQq: 1 }, { 'pacing.reply.enabled': true }, { 'toolPolicy.privateSeries': true }, { 'long-memory.llmReasoningEffort': '未知' },
-    { 'toolPolicy.privateObserve': true }, { 'pacing.reply.hourlyMax': '额外文案' }, { 'pacing.reply.minGapMs': { foo: true } }]) {
+    { 'toolPolicy.privateObserve': true }, { 'pacing.reply.hourlyMax': '额外文案' }, { 'pacing.reply.minGapMs': { foo: true } },
+    { 'persona-voice.addresses': '' }, { 'stickers.favoriteIds': 1 }, { 'imagegen.reviewEnabled': true },
+    { 'long-memory.chatCorrections': true }, { 'video-wander.contentMaxResults': 3 }]) {
     assert.equal(isPublicProfile({ version: 1, values }), false)
   }
   assert.deepEqual(Object.keys(template).sort(), ['values', 'version'])
@@ -66,6 +68,8 @@ test('公开方案只含审核参数。个人方案还原跨模块设置和旧�
   assert.equal(values['pacing.reply.minGapMs'], 12)
   assert.equal(values['pacing.reply.style.splitProbability'], 15)
   assert.equal(values['gate-wake.groupFollowUpMs'], 10)
+  assert.equal(values['stickers.privateOfferPercent'], 35)
+  assert.equal(values['gate-wake.lineHistorySize'], 3)
   assert.equal(values['video-wander.everyMinutes'], 120)
   const preview = await h.doOp('preview', { id: 'factory' })
   assert.ok(preview.changes.some(c => c.key === 'pacing.reply.style.splitProbability' && c.to === 50))
