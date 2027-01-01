@@ -151,6 +151,17 @@ export function splitLongText(text, opts = {}) {
   return parts
 }
 
+// 代码和命令需要整段复制。即使只在换行处分句，trim 和短句合并也可能破坏缩进或续行。
+function hasCopyableSnippet(text) {
+  if (text.includes('`') || /^(?:[ \t]*~{3}| {4}\S|\t\S)/m.test(text)) return true
+  return text.split(/[\r\n：]|:(?=[ \t])/).some(part => {
+    const line = part.trimStart()
+    if (/^(?:[$>] |PS [^>]*> |[a-z]:\\|\.\.?[/\\]|\/[a-z][\w-]*\b)/i.test(line)) return true
+    if (/^(?:[a-z]+-[a-z]+|[\w.-]+\.exe)\s+|^[\w.-]+\s+--?\w/i.test(line)) return true
+    return /^(?:git|npm|pnpm|npx|node|python3?|pip3?|docker|curl|ssh|pwsh|powershell|cmd|bash|cd|sudo)\s+/i.test(line)
+  })
+}
+
 /**
  * 把一段回复按**自然句末**切成 2~maxParts 条（拆条 = 连发几条短消息，像真人打字）。
  *
@@ -162,19 +173,24 @@ export function splitLongText(text, opts = {}) {
  */
 export function splitBubbles(text, { maxParts = 3, minPartChars = 2 } = {}) {
   const t = toWellFormedText(String(text ?? '')).trim()
-  if (!t || t.includes('[CQ:')) return null
+  if (!t || t.includes('[CQ:') || hasCopyableSnippet(String(text))) return null
   const cap = Math.max(2, Math.min(6, Math.floor(Number(maxParts) || 3)))
   // 数字范围的 ~ / ～ 不是语气词句末，避免把“0.2~1.8秒”“10 % ～ 20 %”拦腰拆开。
-  const rangeEnds = new Set()
+  const protectedEnds = new Set()
   for (const match of t.matchAll(/[0-9０-９](?:[^\S\r\n]*[%％])?[^\S\r\n]*[~～](?=[^\S\r\n]*[+\-−＋－]?[^\S\r\n]*(?:[0-9０-９]|[.．][0-9０-９]))/gu)) {
-    rangeEnds.add(match.index + match[0].length)
+    protectedEnds.add(match.index + match[0].length)
+  }
+  // 查询串、路径和片段也可能含 ? ! ~。链接外的中文句末仍可正常拆分。
+  for (const url of t.matchAll(/\b(?:[a-z][\w+.-]*:\/\/|www\.|[\w.-]+\.[a-z]{2,}(?=[/?#]))[^\s<>"，。！？；、]+/giu)) {
+    if (t.includes('\n')) return null // 合并过多气泡时不能把相邻行直接拼到网址上
+    for (const mark of url[0].matchAll(/[!?~～…]/g)) protectedEnds.add(url.index + mark.index + 1)
   }
   // 句末标点留在前一句；换行也当硬断点。按原文切片，保留数字范围内部的空白。
   const slices = []
   let from = 0
   for (const match of t.matchAll(/(?<=[。！？!?…～~])|\n+/g)) {
     const end = match.index + match[0].length
-    if (rangeEnds.has(end)) continue
+    if (protectedEnds.has(end)) continue
     slices.push(t.slice(from, end))
     from = end
   }

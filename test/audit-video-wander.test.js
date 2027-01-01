@@ -10,7 +10,7 @@ import { createChatPreferences } from '../kernel/chat-preferences.js'
 import { createProactiveContext } from '../kernel/proactive-context.js'
 import { pickCandidate, retainInterests } from '../plugins/video-wander/interests.js'
 import { createTurnContext } from '../contracts.js'
-import { waitFor, bootKernel, emitRaw, ADMIN_QQ, GROUP_ID, MEMBER_QQ, groupAtEvent, privateEvent } from './helpers.mjs'
+import { waitFor, bootKernel, emitRaw, GROUP_ID, MEMBER_QQ, groupAtEvent, privateEvent } from './helpers.mjs'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 const ownerChat = { chatKey: 'private:10001', senderQq: 10001, sessionId: 'owner-session' }

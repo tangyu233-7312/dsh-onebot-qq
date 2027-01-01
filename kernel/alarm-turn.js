@@ -9,7 +9,7 @@ export function createAlarmTurns({ ctx, kernel, turns, runTurn, promptText, getR
       agentPreset: getRuntime().dsh.agentPreset || 'qq-chat' })
     const sid = String(created.sessionId)
     kernel.scopedSessions.set(sid, { label: '自由时间到期提醒',
-      tools: new Set(kernel.shared.alarms.needsMention(ev.turnCtx)
+      tools: new Set(kernel.shared.alarms.needsText(ev.turnCtx)
         ? ['read_persona', 'send_message'] : ['read_persona', 'send_message', 'speak']),
       external: { names: new Set(), calls: new Set(), inFlight: new Set(), used: 0, maxCalls: 0,
         deniedReason: '提醒会话只允许读取人设及向原会话发送提醒' } })
@@ -65,8 +65,11 @@ export function createAlarmTurns({ ctx, kernel, turns, runTurn, promptText, getR
       now: new Date().toISOString(), note: JSON.stringify(alarm.note), owner: alarm.ownerQq })
     if (!hint) return { ok: false, blocked: true, reason: '闹钟唤醒提示词为空' }
     ev.hint.push(hint)
-    if (kernel.shared.alarms.needsMention({ ...ev._scratch.turnExtras, chatKey: alarm.chatKey })) {
+    const reminder = { ...ev._scratch.turnExtras, chatKey: alarm.chatKey }
+    if (kernel.shared.alarms.needsMention(reminder)) {
       ev.hint.push('[本群提醒请用 send_message 发送一条完整文字，系统会自动 @ 请求者。]')
+    } else if (kernel.shared.alarms.quoteFor(reminder)) {
+      ev.hint.push('[用 send_message 发一条能独立看懂的文字提醒。系统会尝试引用原消息，无需填消息号。]')
     }
     await pipeline.prepare(ev)
     if (ev.stopped || !valid()) return { ok: false, blocked: true, reason: '准备期间闹钟已失效或门禁拦截' }

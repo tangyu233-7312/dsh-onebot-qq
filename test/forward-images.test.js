@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createEvent } from '../contracts.js'
+import { extractText } from '../kernel/format.js'
 import { ChatState } from '../kernel/state-pipeline.js'
 import { collectForwardMaterial, appendForwardContext } from '../kernel/forward-context.js'
 import { loadIncomingImages } from '../kernel/incoming-images.js'
@@ -34,6 +35,20 @@ async function prepare(contents, opts = {}) {
   await appendForwardContext(ev, { onebot: onebot(), ...opts })
   return ev
 }
+
+test('原生转发保留正文、卡片占位和内联内容，普通消息不产生转发', () => {
+  const inline = card([entry(txt('第一条')), entry(txt('第二条')), { message: [], raw_message: '第三条' }])
+  for (const [message, text, forwards] of [
+    [[txt('你好')], '你好', []],
+    [[seg({ id: 'abc' })], '[合并转发]', [{ id: 'abc', content: null }]],
+    [[txt('看这个'), seg({ id: 'abc' })], '看这个[合并转发]', [{ id: 'abc', content: null }]],
+    [[seg(inline)], '[合并转发]', [inline]],
+  ]) {
+    const parsed = extractText(message, 10000)
+    assert.equal(parsed.text, text)
+    assert.deepEqual(parsed.forwards, forwards)
+  }
+})
 
 test('转发图保留原地址、发送者和条目归属，内联内容不调用回退接口', async () => {
   let calls = 0
@@ -82,6 +97,56 @@ test('只有 id 时通过 get_forward_msg 回退，文字和图片都被保留',
   assert.match(m.text, /AMU/); assert.equal(m.images.length, 1)
 })
 
+test('长转发默认保留首尾的原序号和图片归属，跳过中段不取图；短卡不重排', async () => {
+  const rows = Array.from({ length: 80 }, (_, i) => entry(txt('记录' + (i + 1))))
+  rows[20] = entry(img('https://example.com/skip.png'))
+  rows[79] = entry(txt('最终定在周六'), img())
+  const m = await collectForwardMaterial([card(rows)])
+  assert.equal(m.stats.items, 50)
+  assert.equal(m.stats.omittedItems, 30)
+  assert.deepEqual([...m.text.matchAll(/第(\d+)条/g)].map(v => Number(v[1])),
+    rows.map((_, i) => i + 1).filter(i => i <= 20 || i > 50))
+  assert.match(m.text, /最终定在周六/)
+  assert.equal(m.images.length, 1)
+  assert.match(m.images[0]._forwardLabels[0], /第80条\/图1$/)
+  const short = await collectForwardMaterial([card(rows.slice(0, 3))])
+  assert.deepEqual(short.text.split('\n').map(s => s.slice(-3)), ['记录1', '记录2', '记录3'])
+})
+
+test('转发在字数先用完时保留首尾，不拆代理对，不暴露残缺来源', async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => entry(txt('🌕'.repeat(150) + i)))
+  const m = await collectForwardMaterial([card(rows)])
+  assert.equal(m.stats.items, 40)
+  assert.equal(m.stats.clipped, true)
+  assert.ok(Array.from(m.text).length <= 4000)
+  assert.ok(m.text.isWellFormed())
+  assert.ok(m.text.includes('🌕'.repeat(120)) && !m.text.includes('🌕'.repeat(121)))
+  assert.match(m.text, /第1条.*🌕[\s\S]*第40条.*🌕/)
+  const tiny = await collectForwardMaterial([card(rows)], { config: { forwardTotalChars: 1 } })
+  assert.equal(tiny.text, '')
+  const endOnly = await collectForwardMaterial([card([entry(txt('开头')), { sender: { nickname: '长'.repeat(60) }, message: [txt('结尾')] }])],
+    { config: { forwardTotalChars: 50, forwardTailPercent: 100 } })
+  assert.equal(endOnly.text, '', '末条连来源都放不下，不能把开头当作末尾')
+  const mixed = await collectForwardMaterial([card([rows[0], entry(txt('定了'))])], { config: { forwardTotalChars: 150 } })
+  assert.equal(Array.from(mixed.text).length, 150)
+  assert.match(mixed.text, /🌕\n.*定了$/)
+  for (const [percent, first, last] of [[0, 1, 2], [50, 1, 40], [100, 39, 40]]) {
+    const result = await collectForwardMaterial([card(rows)], { config: {
+      forwardMaxItems: 2, forwardTotalChars: 100, forwardTailPercent: percent, forwardItemChars: 4 } })
+    assert.deepEqual([...result.text.matchAll(/第(\d+)条/g)].map(v => Number(v[1])), [first, last])
+    assert.ok(result.text.includes('🌕'.repeat(4)) && !result.text.includes('🌕'.repeat(5)))
+  }
+})
+
+test('开头的嵌套转发不能挤掉外层结论，多卡共用条数上限', async () => {
+  const nested = card(Array.from({ length: 20 }, () => entry(txt('插曲'))), 'child')
+  const m = await collectForwardMaterial([card([entry(seg(nested)), entry(txt('结论'))]), card([entry(txt('另一份'))])],
+    { config: { forwardMaxItems: 5 } })
+  assert.equal(m.stats.items, 5)
+  assert.equal(m.stats.omittedItems, 18)
+  assert.match(m.text, /嵌套1\/第1条[\s\S]*嵌套1\/第20条[\s\S]*第2条.*结论[\s\S]*转发2.*另一份/)
+})
+
 test('内层 message 为空时解析 raw_message 中的 CQ 图片，而非仅保留原始字符串', async () => {
   const m = await collectForwardMaterial([card([{ message: [], raw_message: '说明[CQ:image,file=cache.png]' }])])
   assert.equal(m.images[0].file, 'cache.png')
@@ -100,7 +165,7 @@ test('转发条数、图片数、嵌套层数与接口次数都有上限', async
   const deep = card([entry(txt('最内层'))], 'deep')
   const nested = card([entry(img('https://example.com/b.png'), seg(deep))], 'nested')
   const m = await collectForwardMaterial([card([entry(img(), seg(nested)), entry(txt('第三条')), entry(txt('第四条'))])], {
-    limits: { maxItems: 2, maxImages: 1 },
+    limits: { maxItems: 2, maxImages: 1, tailPercent: 0 },
   })
   assert.equal(m.stats.items, 2); assert.equal(m.stats.omittedItems, 2)
   assert.equal(m.stats.depthLimited, 1); assert.equal(m.stats.omittedImages, 1)
@@ -197,7 +262,7 @@ test('协议端路径不可用时使用容器直链；get_file 抛错仍能回�
 
 test('过大响应按头部和流式累计拒绝；失败、缺地址、截断都会明确报告', async () => {
   for (const headers of [{ 'content-length': '999' }, {}]) {
-    const ev = await prepare([entry(txt('x'.repeat(100)), img()), entry({ type: 'image', data: {} })])
+    const ev = await prepare([entry(txt('x'.repeat(150)), img()), entry({ type: 'image', data: {} })])
     await loadIncomingImages(ev, { onebot: onebot(), tmp: tempSink(), log: quiet, limits: { perImageBytes: 8 },
       fetchImpl: async () => new Response(PNG, { headers }) })
     assert.equal(ev.imageParts.length, 0)
@@ -229,6 +294,38 @@ test('视频插件已提供帧时仍附加转发图；普通直发图片维持�
   const normal = event({ images: [{ url: 'https://example.com/plain.png' }] })
   await loadIncomingImages(normal, { onebot: onebot(), tmp: tempSink(), log: quiet, fetchImpl: async () => new Response(PNG) })
   assert.equal(normal.imageParts[0].name, 'qq-image')
+})
+
+test('控制台热改条数、每条字数、总字数和末尾占比，下一次转发立即使用', async t => {
+  const h = await bootKernel({ config: { pacing: { merge: { enabled: false } },
+    pluginConfig: { 'media-context': { forwardMaxItems: 1 } } } })
+  t.after(h.dispose)
+  const fields = h.kernel.adminSchema().controls.filter(c => c.group === '文件与图片' && c.section === '合并转发')
+  for (const [key, value] of Object.entries({ forwardMaxItems: 50, forwardItemChars: 120, forwardTotalChars: 4000, forwardTailPercent: 60 })) {
+    const field = fields.find(c => c.key === 'media-context.' + key)
+    assert.equal(field?.default, value, key)
+    assert.equal(field.value, key === 'forwardMaxItems' ? 1 : value)
+  }
+  const show = async id => {
+    const raw = groupAtEvent({ messageId: id, text: '转发里说什么' })
+    raw.message.push(seg(card(['开头很长', '中间很长', '最后很长'].map(s => entry(txt(s))))))
+    const n = h.ctx._prompts.length
+    await emitRaw(h.kernel, raw)
+    await waitFor(() => h.ctx._prompts.length > n)
+    return h.ctx._prompts[n].content[0].text
+  }
+  const before = await show(8001)
+  assert.match(before, /最后很长/)
+  assert.doesNotMatch(before, /开头很长/)
+  for (const [name, value] of Object.entries({ forwardMaxItems: 2, forwardItemChars: 2, forwardTotalChars: 150, forwardTailPercent: 0 })) {
+    const result = await h.kernel.handleAdminRpc('set', { key: 'media-context.' + name, value })
+    assert.equal(result.ok, true, name)
+  }
+  const after = await show(8002)
+  assert.match(after, /开头[\s\S]*中间/)
+  assert.doesNotMatch(after, /最后很长|中间很长|开头很长/)
+  await h.kernel.handleAdminRpc('set', { key: 'media-context.forwardTotalChars', value: 1 })
+  assert.doesNotMatch(await show(8003), /开头|中间很长/)
 })
 
 test('集成：引用合并转发→实际内核上下文→mock 模型输入包含标记和图片块，引用仅反查一次', async (t) => {

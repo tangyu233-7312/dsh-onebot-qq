@@ -262,6 +262,30 @@ test('splitBubbles：按自然句拆 2~N 条；无断点/带 CQ → null；超�
   assert.equal(p.join(''), '好。行。那就这样。明天见。', '拆完拼回去不能丢字')
 })
 
+test('拆条保留网址、代码缩进和命令，链接外的语气句照常分开', async t => {
+  for (const url of ['https://example.com/search?q=abc&v=2', 'http://example.org/~user/a!b?x=1#top', 'www.example.org/?v=1', 'example.org/find?v=2']) {
+    assert.equal(splitBubbles(url), null)
+    assert.equal(splitBubbles('地址如下。\n' + url + '\n试一下。'), null)
+    assert.deepEqual(splitBubbles('看这里 ' + url + '。能打开吗？'), ['看这里 ' + url + '。', '能打开吗？'])
+  }
+  const code = '试试这个。\n```js\nif (ok) {\n  run("hi!");\n}\n```'
+  for (const text of [code, '输入 `a ? b : c`。检查结果。', '先看状态：\ngit status\ngit diff',
+    'PS C:\\work> Get-ChildItem *.js\n下一步。', 'curl https://example.org/a?x=1\n检查响应。', '/quiet 30\n先停半小时']) {
+    assert.equal(splitBubbles(text), null, text)
+  }
+  const h = await boot(t, { pacing: { merge: { enabled: false }, reply: { style: {
+    splitEnabled: true, splitProbability: 1, splitMinLen: 1, splitDelayMs: 0, splitMaxParts: 4,
+  } } } })
+  const sid = 'copyable'
+  const target = 'private:' + ADMIN_QQ
+  h.kernel.turnBySession.set(sid, { chatKey: target, sessionId: sid, wakeKind: 'private' })
+  const url = 'https://example.com/a?q=ok'
+  for (const text of [code, url + '。再试试！']) {
+    await sendTool(h).execute({ target, text }, { agent: { session: { id: sid } } })
+  }
+  assert.deepEqual(h.sent.map(row => row.wire), [code, url + '。', '再试试！'])
+})
+
 test('splitBubbles：数字范围的波浪号不切断，语气词波浪号仍可拆', async (t) => {
   for (const range of ['0.2~1.8', '0.2～1.8', '0.2 ~ 1.8', '-1.5~+2.5', '.5~.8', '10%~20%', '10 % ～ -20.5 %', '10％ ～ 20％', '０．２ ～ １．８', '−2~−1', '2~3~4']) {
     await t.test(range, () => {

@@ -541,6 +541,7 @@ export async function apply(ctx, bundleConfig = {}) {
   })
   function forgetMessage(chat, id) {
     reactions.forget(chat, id)
+    if (id != null) kernel.shared.alarms?.forgetQuote(chat, id)
     kernel.shared.fileTransfer?.forget(chat, id)
     kernel.shared.forgetVoiceLines?.(chat, id)
   }
@@ -559,8 +560,8 @@ export async function apply(ctx, bundleConfig = {}) {
         && (pacing.pause.paused(turn.chatKey) || pacing.pause.paused(rec.target))) throw new Error('本聊天已临时安静，停止主动发送')
       if (turn?.awakeEpoch && !awake.current(turn)) throw new Error('自由时间已结束，停止这次发送')
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮发送')
-      if (turn?.alarmId && rec.mode === 'media' && kernel.shared.alarms?.needsMention(turn)) {
-        throw new Error('本群闹钟需要原生提及请求者，改用 send_message 发一条完整文字提醒')
+      if (turn?.alarmId && rec.mode === 'media' && kernel.shared.alarms?.needsText(turn)) {
+        throw new Error('本次闹钟需要原生提及或引用，改用 send_message 发一条完整文字提醒')
       }
       if (turn?.alarmId && !kernel.shared.alarms?.beginDelivery(turn.alarmId, turn.alarmVersion, rec.target)) {
         throw new Error('闹钟已取消、修改、关闭、过期或已有投递，停止本次提醒')
@@ -962,9 +963,7 @@ export async function apply(ctx, bundleConfig = {}) {
       const turn = opts.turnCtx ?? resolveCurrentTurn()
       if (turn?._alarmConflict) throw new Error('闹钟与其他输入意外混合，已停止本轮媒体发送')
       if (turn?.alarmId && !kernel.shared.alarms?.valid(turn.alarmId, turn.alarmVersion, target)) throw new Error('闹钟已失效，不能继续发送媒体')
-      if (turn?.alarmId && kernel.shared.alarms.settings().mention && target.startsWith('group:') && Number(turn.alarmOwnerQq) > 0) {
-        cqBody = '[CQ:at,qq=' + Number(turn.alarmOwnerQq) + '] ' + cqBody
-      }
+      // 需要原生提及或引用的提醒统一在 onBeforeSend 拒绝媒体，保留文字投递资格。
       return deliver.media(target, cqBody, caption, { ...opts, turnCtx: turn })
     },
     currentTurn: () => resolveCurrentTurn(),
@@ -1358,6 +1357,7 @@ export async function apply(ctx, bundleConfig = {}) {
   kernel.shared.cancelPendingReplies = (chat, { reset = false } = {}) => {
     if (reset) {
       forgetMessage(chat)
+      kernel.shared.alarms?.forgetQuote(chat)
       kernel.shared.chatTasks?.draw?.cancelReviews?.(chat)
       kernel.shared.longMemory?.clearContext(chat)
       for (const key of chat == null ? state.keys() : [chat]) {
@@ -1660,8 +1660,9 @@ export async function apply(ctx, bundleConfig = {}) {
         + '填好主人 QQ 后保存会自动连接。')
     }
     // 只在账号、授权范围或对应缓存策略变化时失效，改音色仍可重演刚才的台词。
-    if (pending || next.adminQq !== runtime.adminQq || !isDeepStrictEqual(next.onebot, runtime.onebot)
-      || !isDeepStrictEqual(next.groupBehavior, runtime.groupBehavior)) forgetMessage()
+    const accountChanged = pending || next.adminQq !== runtime.adminQq || !isDeepStrictEqual(next.onebot, runtime.onebot)
+    if (accountChanged) kernel.shared.alarms?.forgetQuote()
+    if (accountChanged || !isDeepStrictEqual(next.groupBehavior, runtime.groupBehavior)) forgetMessage()
     else {
       const voice = next.pluginConfig?.voice
       if (next.plugins?.voice === false || voice?.ttsEnabled !== true

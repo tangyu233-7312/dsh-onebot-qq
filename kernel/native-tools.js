@@ -122,9 +122,9 @@ export function registerNativeTools({ ctx, kernel, prefix, turnOfSession, getRun
               if (!kernel.toolDefs.has('read_persona')) throw new Error('当前会话需要重读人设，但read_persona未启用；请检查人设版本插件')
               throw new Error('请先调用 read_persona 读取当前人设正文，再使用其他工具')
             }
-            if (turnCtx?.alarmId && kernel.shared.alarms?.needsMention(turnCtx)
+            if (turnCtx?.alarmId && kernel.shared.alarms?.needsText(turnCtx)
               && ['speak', 'sing', 'generate_image', 'send_image', 'send_sticker', 'send_file'].includes(toolName)) {
-              throw new Error('群提醒须原生提及请求者，直接用 send_message 发完整文字提醒')
+              throw new Error('本次提醒需要原生提及或引用，直接用 send_message 发完整文字提醒')
             }
             if (turnCtx?._alarmConflict && !['read_persona', 'list_alarms', 'cancel_alarm'].includes(toolName)) {
               throw new Error('闹钟与其他输入意外混入同一模型轮，已阻止本轮副作用；请等待下一轮用户消息')

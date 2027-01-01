@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { createAlarmService } from './service.js'
+import { preparePrivateQuote, verifyPrivateQuote } from './private-quote.js'
 
 const bool = (label, value, hint) => ({ type: 'bool', default: value, group: '闹钟', label, hint })
 const num = (label, value, min, max, unit, hint = '') => ({ type: 'int', default: value, min, max, step: 1, unit, group: '闹钟', label, hint })
@@ -16,6 +17,7 @@ export default {
     allowPrivate: bool('允许私聊闹钟', true, '仅向设置时所在私聊提醒。'),
     allowAutonomous: bool('允许无人请求时自主设钟', true, '主动轮可给自己设置一次性闹钟；仍受数量与连续唤醒上限约束。'),
     mentionRequester: bool('群内提醒时@请求者', true, '到点回复使用原生@，自主设钟没有请求者时不@。'),
+    quotePrivate: bool('私聊提醒引用原消息', true, '仅好友私聊单条原生回复设钟。到点复核原消息，撤回、无法确认或超时就只发文字。'),
     timezone: { type: 'str', default: 'Asia/Shanghai', group: '闹钟', label: '显示时区', hint: 'IANA时区，例如Asia/Shanghai；绝对时间参数仍必须显式携带时区偏移。' },
     minDelaySeconds: num('最短延时', 5, 1, 3600, '秒', '新建或修改闹钟距离当前时间的最短秒数，避免零延时反复自唤醒。'),
     maxDelayDays: num('最远可设置时间', 30, 1, 365, '天', '新建或修改闹钟最多安排到多少天以后；已有闹钟不因调小此值被删除。'),
@@ -32,6 +34,7 @@ export default {
     const service = createAlarmService({ file: path.join(bot.core.dataDir, 'state', 'alarms.json'), config: () => bot.cfg,
       wake: alarm => bot.wakeAlarm(alarm), online: () => bot.onebot.health().linked && bot.onebot.health().qqLoggedIn !== false, log: bot.log })
     bot.shared.alarms = service
+    bot.on('before-turn', ev => preparePrivateQuote(ev, bot))
     const run = fn => async (args, exec) => {
       try { return { ok: true, ...await fn(args || {}, bot.currentTurn?.(), exec) } }
       catch (error) { return { ok: false, code: error.code || 'alarm_error', reason: error.message } }
@@ -46,22 +49,28 @@ export default {
       parameters: { id: { type: 'string', required: true, description: 'list_alarms或set_alarm返回的ID' }, recipientQq: { type: 'string', description: '多人合批时的实际请求者' } }, execute: run((args, turn) => ({ alarm: service.cancel(args, turn) })) })
     bot.registerTool('update_alarm', { description: '修改本会话闹钟的时间及可选事项；用户改时间时使用，旧排队版本随即失效。',
       parameters: { id: { type: 'string', required: true }, ...time, note: { type: 'string' }, recipientQq: { type: 'string' } }, execute: run((args, turn) => ({ alarm: service.update(args, turn) })) })
-    bot.onOutbound(out => {
+    bot.onOutbound(async out => {
       const turn = out.turnCtx
       if (!turn?.alarmId) return
+      // 先清掉模型填写的任意号码，即使协议反查异常也不会退回到错误引用。
+      out.noForward = true
+      out.replyTo = null
+      out.autoQuote = false
       if (!service.valid(turn.alarmId, turn.alarmVersion, out.target)) {
         out.blocked = true
         out.blockReason = '闹钟已取消、修改、关闭或过期，停止本次提醒'
         return
       }
-      out.noForward = true
-      out.replyTo = null
-      out.autoQuote = false
       if (service.needsMention(turn)) {
         out.ats = [...new Set([...(out.ats || []), Number(turn.alarmOwnerQq)])]
-        out.mode = 'at'
+      } else {
+        const quote = service.quoteFor(turn)
+        if (quote && out.fromTool && !out.ats?.length) {
+          const id = await verifyPrivateQuote(bot, turn, quote)
+          if (id && service.quoteFor(turn)?.id === id) out.replyTo = id
+        }
       }
-      out.mode = out.ats?.length ? 'at' : 'plain'
+      out.mode = out.ats?.length ? 'at' : out.replyTo ? 'reply' : 'plain'
     })
     service.start()
     bot.onDispose(() => { service.close(); if (bot.shared.alarms === service) delete bot.shared.alarms })

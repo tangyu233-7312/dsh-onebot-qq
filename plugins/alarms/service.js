@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readJsonFile, writeJsonFileSync } from '../../platform/atomic.js'
+import { quoteFromTurn } from './private-quote.js'
 
 const ACTIVE = new Set(['scheduled', 'dispatching', 'queued', 'sending'])
 const BUSY = new Set(['dispatching', 'queued', 'sending'])
@@ -14,6 +15,7 @@ export function alarmSettings(raw = {}) {
   return {
     enabled: raw.enabled !== false, groups: raw.allowGroups !== false, private: raw.allowPrivate !== false,
     autonomous: raw.allowAutonomous !== false, mention: raw.mentionRequester !== false,
+    quotePrivate: raw.quotePrivate !== false,
     minSeconds: integer(raw.minDelaySeconds, 5, 1, 3600), maxDays: integer(raw.maxDelayDays, 30, 1, 365),
     perChat: integer(raw.maxPerChat, 20, 1, 200), total: integer(raw.maxTotal, 200, 1, 2000),
     graceMs: integer(raw.overdueGraceMinutes, 15, 0, 10080) * 60000,
@@ -30,6 +32,7 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
   now = Date.now, persist = writeJsonFileSync, log = console, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let db = { version: 1, alarms: [] }, timer = null, closed = false, ticking = false
   const inFlight = new Map()
+  const recalled = new Set() // 撤回可能先于本轮设钟。只留近期消息号，已保存的钟另行解除绑定。
   const observed = new Map() // 仅本进程在到点前在线观察过的钟；重启不继承补响资格
   try {
     const value = readJsonFile(file)
@@ -42,8 +45,14 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     const next = copy(db)
     const result = fn(next.alarms)
     const cutoff = now() - cfg().historyDays * 86400000
-    const active = next.alarms.filter(row => ACTIVE.has(row.status))
-    const history = next.alarms.filter(row => !ACTIVE.has(row.status) && (row.updatedAt || row.createdAt) >= cutoff)
+    const active = [], history = []
+    for (const row of next.alarms) {
+      if (ACTIVE.has(row.status)) active.push(row)
+      else if ((row.updatedAt || row.createdAt) >= cutoff) {
+        delete row.quote
+        history.push(row)
+      }
+    }
     next.alarms = [...active, ...history.slice(-Math.max(1, 4000 - active.length))]
     persist(file, next, { mode: 0o600 })
     db = next
@@ -92,7 +101,7 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     }
     return Math.round(ms)
   }
-  const view = row => ({ ...copy(row), at: new Date(row.dueAt).toISOString(),
+  const view = ({ quote, ...row }) => ({ ...copy(row), at: new Date(row.dueAt).toISOString(),
     localTime: new Intl.DateTimeFormat('zh-CN', { timeZone: cfg().timezone, dateStyle: 'full', timeStyle: 'long' }).format(row.dueAt), timezone: cfg().timezone })
   function actor(turn, recipient, { creating = false } = {}) {
     if (!turn?.chatKey) throw failure('alarm_scope', '必须在可信QQ会话轮次内操作闹钟')
@@ -149,6 +158,8 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     if (active.length >= c.total || active.filter(row => row.chatKey === turn.chatKey).length >= c.perChat) throw failure('alarm_limit', '待办闹钟已到控制台配置上限')
     const row = { id: randomUUID(), chatKey: turn.chatKey, ownerQq, note, dueAt, status: 'scheduled', version: 1,
       depth, createdAt: now(), updatedAt: now(), requestKey, requestFingerprint }
+    const quote = c.quotePrivate && quoteFromTurn(turn, ownerQq)
+    if (quote && !wasRecalled(row.chatKey, quote)) row.quote = copy(quote)
     commit(rows => { rows.push(row); return row })
     observe(row)
     return view(row)
@@ -169,6 +180,7 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     const row = commit(rows => {
       const next = rows.find(row => row.id === old.id)
       Object.assign(next, { version: next.version + 1, updatedAt: now(), status: cancel ? 'cancelled' : 'scheduled', dueAt, note })
+      if (note !== old.note || !cfg().quotePrivate) delete next.quote
       delete next.wakeAt
       delete next.dispatchDeadline
       delete next.deliveryClaimedAt
@@ -192,6 +204,32 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
   function needsMention(turn) {
     return Boolean(turn?.alarmId && cfg().mention && turn.chatKey?.startsWith('group:') && Number(turn.alarmOwnerQq) > 0)
   }
+  function wasRecalled(chat, quote) {
+    return [quote.id, quote.request].some(id => recalled.has(chat + '/' + id) || recalled.has('*/' + id))
+  }
+  function forgetQuote(chat, id) {
+    if (chat && !chat.startsWith('private:')) return
+    if (id != null) {
+      recalled.add((chat || '*') + '/' + id)
+      if (recalled.size > 512) recalled.delete(recalled.values().next().value)
+    }
+    const matches = row => row.quote && (!chat || row.chatKey === chat)
+      && (id == null || row.quote.id === Number(id) || row.quote.request === Number(id))
+    if (!db.alarms.some(matches)) return
+    const drop = rows => { for (const row of rows) if (matches(row)) delete row.quote }
+    try { commit(drop) } catch {
+      drop(db.alarms)
+      log.warn?.('[闹钟] 已停用本次引用，解除绑定未能保存')
+    }
+  }
+  function quoteFor(turn) {
+    const row = get(turn?.alarmId)
+    // 协议明确拒绝后如获准纠正，仅发送文字，避免重复使用可能失效的引用。
+    return row?.quote && row.deliveryClaimedAt == null && turn.chatKey === 'private:' + row.ownerQq && row.chatKey === turn.chatKey
+      && row.ownerQq === String(turn.alarmOwnerQq) && row.version === turn.alarmVersion
+      && cfg().quotePrivate && !wasRecalled(row.chatKey, row.quote) ? row.quote : null
+  }
+  const needsText = turn => needsMention(turn) || !!quoteFor(turn)
   function beginDelivery(id, version, target) {
     if (!valid(id, version, target)) return false
     commit(rows => Object.assign(rows.find(row => row.id === String(id)), { status: 'sending', deliveryClaimedAt: now(), updatedAt: now() }))
@@ -350,7 +388,8 @@ export function createAlarmService({ file, config = () => ({}), wake, online = (
     }, cfg().pollMs)
     timer?.unref?.()
   }
-  return { create, list, update: (a, t) => change(a, t), cancel: (a, t) => change(a, t, true), tick, start, valid, needsMention, beginDelivery, deliveryFailed, delivered,
+  return { create, list, update: (a, t) => change(a, t), cancel: (a, t) => change(a, t, true),
+    tick, start, valid, needsMention, needsText, quoteFor, forgetQuote, beginDelivery, deliveryFailed, delivered,
     snapshot: () => copy(db.alarms), settings: cfg,
     close() { closed = true; if (timer) clearTimer(timer); timer = null; observed.clear(); for (const job of [...inFlight.values()]) release(job) },
   }

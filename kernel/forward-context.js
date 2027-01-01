@@ -10,6 +10,7 @@ function forwardLimits(config, overrides) {
   return {
     maxCards: value('forwardMaxCards'), maxItems: value('forwardMaxItems'),
     perItemChars: value('forwardItemChars'), totalChars: value('forwardTotalChars'),
+    tailPercent: value('forwardTailPercent'),
     maxDepth: value('forwardDepth'), maxImages: value('forwardImages'),
     maxRequests: value('forwardRequests'), resolveMs: value('forwardResolveSec') * 1000,
     recentMs: value('forwardFollowUpMin') * 60_000, recentUsers: 20, ...overrides,
@@ -34,6 +35,45 @@ function imageIdentity(image) {
   return String(image?.url || image?.file || '')
 }
 
+// 条数和总字数各自可能先耗尽。有空间时两头都留，只有一个名额时按占比取舍。
+function tailShare(size, percent) {
+  const n = Math.round(size * percent / 100)
+  return size < 2 || percent === 0 || percent === 100 ? n : Math.min(size - 1, Math.max(1, n))
+}
+
+// 图片仍按实际展开的条目处理。文字从两端选，保留完整的来源标记，不能把末条的后半句接到前一人名下。
+function excerpt(lines, cap, stats) {
+  const budget = cap.totalChars + 1 // 每行计一个换行，最后一行不用
+  if (lines.reduce((sum, line) => sum + line.cost, 0) <= budget) return lines.map(line => line.text).join('\n')
+  stats.clipped = true
+  let first = 0, last = lines.length - 1
+  function take(fromEnd, left) {
+    const kept = []
+    while (first <= last && left > 1) {
+      // 两侧相遇时将剩余字数交给开头，避免同一条正文被截取两次。
+      if (fromEnd && first === last && tail < budget) break
+      const i = fromEnd ? last : first
+      const line = lines[i]
+      if (left < line.minChars) break
+      kept.push(clipChars(line.text, left - 1))
+      if (fromEnd) last--
+      else first++
+      left -= line.cost
+    }
+    return { kept, unused: Math.max(0, left) }
+  }
+  let tail = tailShare(budget, cap.tailPercent)
+  if (tail && tail < budget) {
+    const minHead = lines[0].minChars, minTail = lines.at(-1).minChars
+    if (lines.length === 1 || minHead + minTail > budget) tail = cap.tailPercent >= 50 ? budget : 0
+    else tail = Math.max(minTail, Math.min(tail, budget - minHead))
+  }
+  const end = take(true, tail)
+  const head = budget - tail
+  const start = take(false, head ? head + end.unused : 0)
+  return [...start.kept, ...end.kept.reverse()].join('\n')
+}
+
 /** 保留条目归属；正文裁剪不能把图片引用一起裁掉，嵌套及接口调用均有上限。 */
 export async function collectForwardMaterial(items, { onebot, sourceId = '-', limits, config, now = Date.now } = {}) {
   const cap = forwardLimits(config, limits)
@@ -41,7 +81,7 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
     omittedImages: 0, missingImages: 0, unavailable: 0, depthLimited: 0, omittedCards: 0 }
   const lines = [], images = [], seenImages = new Map(), fetched = new Map()
   const deadline = now() + cap.resolveMs
-  let chars = 0, requests = 0
+  let requests = 0
   async function readCard(id) {
     let timer
     try {
@@ -51,42 +91,49 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
       ])
     } catch { return null } finally { clearTimeout(timer) }
   }
-  const addLine = (line) => {
-    const left = cap.totalChars - chars
-    if (left <= 1) { stats.clipped = true; return }
-    const text = clipChars(line, left - 1)
-    if (text.length < line.length) stats.clipped = true
-    lines.push(text)
-    chars += text.length + 1
-  }
-  async function expand(item, label, depth, ancestors) {
-    if (depth > cap.maxDepth || ancestors.has(item) || (item?.id && ancestors.has(String(item.id)))) {
-      stats.depthLimited++; return
-    }
+  async function resolveList(item) {
     let list = listOf(item)
     if (!list.length && item?.id && onebot?.getForwardMsg) {
       const id = String(item.id)
       if (!fetched.has(id)) {
-        if (requests >= cap.maxRequests || now() >= deadline) { stats.unavailable++; return }
+        if (requests >= cap.maxRequests || now() >= deadline) { stats.unavailable++; return [] }
         requests++
         fetched.set(id, readCard(id))
       }
       list = listOf(await fetched.get(id))
     }
-    if (!list.length) { stats.unavailable++; return }
+    if (!list.length) stats.unavailable++
+    return list
+  }
+  async function expand(item, label, depth, ancestors, reserved, list) {
+    if (depth > cap.maxDepth || ancestors.has(item) || (item?.id && ancestors.has(String(item.id)))) {
+      stats.depthLimited++; return
+    }
+    if (stats.items + reserved >= cap.maxItems && !list && !listOf(item).length) { stats.omittedCards++; return }
+    list ??= await resolveList(item)
+    if (!list.length) return
     const next = new Set(ancestors).add(item)
     if (item?.id) next.add(String(item.id))
-    for (let i = 0; i < list.length; i++) {
-      if (stats.items >= cap.maxItems) { stats.omittedItems += list.length - i; break }
+    // 保留外层结尾的名额，避免开头一份很长的嵌套转发吃完整批额度。跳过的条目不解析、不取图。
+    const count = Math.min(list.length, cap.maxItems - stats.items - reserved)
+    const tail = tailShare(count, cap.tailPercent)
+    stats.omittedItems += list.length - count
+    for (let j = 0; j < count; j++) {
+      const keep = reserved + Math.min(tail, count - j - 1)
+      if (stats.items + keep >= cap.maxItems) { stats.omittedItems++; continue }
+      const i = j < count - tail ? j : list.length - count + j
       const entry = list[i], at = `${label}/第${i + 1}条`
       stats.items++
       const parsed = parseMessage(entry, null)
       const uid = Number(entry?.sender?.user_id ?? entry?.user_id) || ''
       const name = promptSpeakerName(entry?.sender?.card || entry?.sender?.nickname || uid || '?')
       const rawText = parsed.text || '[非文字]'
-      const body = clipChars(rawText, cap.perItemChars).replace(/\s+/g, ' ')
-      if (rawText.length > cap.perItemChars) stats.clipped = true
-      addLine(`[${at}][${name}${uid ? `(QQ:${uid})` : ''}]: ${promptMessageBody(body)}`)
+      const clipped = clipChars(rawText, cap.perItemChars)
+      if (rawText.length > clipped.length) stats.clipped = true
+      const body = promptMessageBody(clipped.replace(/\s+/g, ' '))
+      const prefix = `[${at}][${name}${uid ? `(QQ:${uid})` : ''}]: `
+      const prefixChars = Array.from(prefix).length
+      lines.push({ text: prefix + body, cost: prefixChars + Array.from(body).length + 1, minChars: prefixChars + 2 })
       // 图片标记与文字摘录分开记录；即使文字总预算已满，仍能正确关联已加载图片。
       const slots = imageSlots(parsed.rawSegments)
       for (let j = 0; j < parsed.images.length; j++) {
@@ -103,16 +150,24 @@ export async function collectForwardMaterial(items, { onebot, sourceId = '-', li
       }
       stats.images += slots.missing.length; stats.missingImages += slots.missing.length
       for (let n = 0; n < parsed.forwards.length; n++) {
-        await expand(parsed.forwards[n], `${at}/嵌套${n + 1}`, depth + 1, next)
+        await expand(parsed.forwards[n], `${at}/嵌套${n + 1}`, depth + 1, next, keep)
       }
     }
   }
   const cards = Array.isArray(items) ? items : []
-  stats.omittedCards = Math.max(0, cards.length - cap.maxCards)
-  for (let i = 0; i < Math.min(cards.length, cap.maxCards); i++) {
-    await expand(cards[i], `消息${sourceId}/转发${i + 1}`, 1, new Set())
+  const count = Math.min(cards.length, cap.maxCards, cap.maxItems)
+  stats.omittedCards = cards.length - count
+  // 多卡先取顶层。按实际长度给后面的卡片留名额，短卡用不完的份额归长卡。
+  const lists = []
+  if (count > 1 && cap.tailPercent) {
+    for (let i = 0; i < count; i++) lists.push(await resolveList(cards[i]))
   }
-  return { text: lines.join('\n'), images, stats }
+  for (let i = 0; i < count; i++) {
+    const share = Math.floor((cap.maxItems - stats.items) / (count - i))
+    const reserved = lists.slice(i + 1).reduce((n, list) => n + Math.min(share, list.length), 0)
+    await expand(cards[i], `消息${sourceId}/转发${i + 1}`, 1, new Set(), reserved, lists[i])
+  }
+  return { text: excerpt(lines, cap, stats), images, stats }
 }
 
 const FOLLOWUP = /转发|(?:这|那|刚才|上面|前面|第[一二三四五六七八九十\d]+).{0,20}(?:张|图)|(?:图片|图).{0,15}(?:看不|看得|能看|里面|上面)|看不见|看不到/
@@ -192,6 +247,7 @@ export function appendForwardStatus(ev, promptText = renderPromptText) {
   const notes = [`已展开${s.items}条`, `已解析范围发现${s.images}张图片`, `本轮成功加载${loaded}张`]
   if (s.clipped) notes.push('文字已截断，并非全文')
   if (s.omittedItems) notes.push(`另有${s.omittedItems}条未展开`)
+  if (s.omittedItems || s.clipped) notes.push('保留原序号，跳号处有省略')
   if (s.omittedCards) notes.push(`另有${s.omittedCards}份转发未展开`)
   if (s.omittedImages) notes.push(`${s.omittedImages}张因图片数量上限未加载`)
   if (s.missingImages) notes.push(`${s.missingImages}张缺少图片地址`)
